@@ -16,6 +16,18 @@
   - **Ctrl+C no longer leaves a shortened but playable MP4.** It leaves the
     `.part` file instead, and says how to continue. That is the trade for being
     able to resume at all.
+- **A download now needs about twice the final size in free space while it
+  runs**, because the pieces and the MP4 built from them are on disk together.
+  The quality picker and the space check both work from that peak rather than
+  from the size of the finished file, so an impossible choice is refused before
+  it starts instead of filling the disk two thirds of the way in.
+- **Running out of disk says so**, and what was fetched is kept, so freeing
+  space and re-running continues from there rather than starting over.
+- **Resuming survives a partial file shorter than its own record.** The record
+  now holds the byte offset each piece ended at, so whatever state the file is
+  left in, it is rewound to the last complete piece. Recording a single total
+  assumed the file could never be shorter than the record — which is exactly
+  what a failed write leaves behind, and it discarded the whole download.
 - **One failed piece is retried on its own**, four times with a widening delay,
   instead of a single bad response costing the whole transfer.
 - **`--connections <n>`** sets how many pieces are fetched at once, 1–16,

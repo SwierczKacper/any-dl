@@ -512,7 +512,12 @@ everything before them.
 The pieces accumulate in a `.part` file beside the output, along with a small
 file recording how far it got. Both disappear once the MP4 is written; if the
 download stops, both stay, and running the same command again continues from
-there. Progress is the count of what has been written against the duration you
+there.
+
+**This needs roughly twice the final size while it runs**, since the pieces and
+the MP4 built from them are on disk together until the last moment. The picker
+and the space check both account for that, so a quality that would not survive
+the assembly is flagged before it starts rather than two thirds of the way in. Progress is the count of what has been written against the duration you
 asked for, so the percentage and ETA are real rather than guessed.
 
 ```
@@ -648,10 +653,21 @@ No. Seeking happens at keyframe boundaries, so a cut can land a couple of second
 off. That's the trade-off for not re-encoding — pass the file through a re-encode
 afterwards if you need an exact cut.
 
+**How much free space do I need?**
+About twice the size of the finished file. The pieces are assembled into a
+`.part` file first, and ffmpeg writes the MP4 from it before the pieces are
+removed, so both exist at once. A 7-hour stream at 1080p60 is ~26 GB of video
+and therefore wants ~52 GB free.
+
+If you are on WSL, note that `df` inside Linux reports the virtual disk's own
+free space, which can be far more than the Windows drive backing it actually
+has. This tool can only see the former.
+
 **Can I resume an interrupted download?**
 Yes. Ctrl+C leaves a `.part` file beside the output and tells you so; run the
 same command again and it continues from the last piece it finished, re-fetching
-at most a couple of seconds. Change the quality or the `--from` / `--to` range
+at most a couple of seconds. Running out of disk is the same story: free some
+space and run it again. Change the quality or the `--from` / `--to` range
 and it starts again, because that is a different set of pieces.
 
 **Does `--connections` make it faster?**

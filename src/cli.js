@@ -61,7 +61,7 @@ export function buildFilename(media) {
  * exercise — roughly what the file will weigh. Variants arrive best-first, so
  * the first entry is both the recommendation and the initial selection.
  */
-export function qualityChoices(variants, seconds, freeBytes = null) {
+export function qualityChoices(variants, seconds, freeBytes = null, peakMultiplier = 1) {
 	const nameWidth = Math.max(...variants.map((variant) => variant.name.length));
 	const resolutionWidth = Math.max(
 		...variants.map((variant) => (variant.width && variant.height ? `${variant.width}x${variant.height}`.length : 7))
@@ -85,8 +85,11 @@ export function qualityChoices(variants, seconds, freeBytes = null) {
 		if (hasBitrate) columns.push(mbps.padStart(9), size.padStart(10));
 
 		// Flagging this in the list is the whole point — better than finding out
-		// when the disk fills up an hour into a download.
-		if (bytes != null && freeBytes != null && bytes > freeBytes) columns.push(' — not enough space');
+		// when the disk fills up an hour into a download. The size shown is the
+		// file's, but the space needed is the peak: a stream is assembled from
+		// pieces that sit beside the MP4 until it is written.
+		const needed = bytes == null ? null : bytes * peakMultiplier;
+		if (needed != null && freeBytes != null && needed > freeBytes) columns.push(' — not enough space');
 		else if (index === 0) columns.push(' (recommended)');
 
 		// trimEnd only: runs of spaces *between* columns are how the list stays
@@ -501,7 +504,7 @@ export async function run(argv) {
 	} else {
 		variant = await select({
 			message: freeBytes != null ? `Select quality (${formatBytes(freeBytes)} free)` : 'Select quality',
-			choices: qualityChoices(variants, sliceSeconds, freeBytes),
+			choices: qualityChoices(variants, sliceSeconds, freeBytes, media.masterUrl ? 2 : 1),
 			pageSize: 8,
 		});
 		if (!variant) {
@@ -514,16 +517,26 @@ export async function run(argv) {
 	const sourceUrl = variant ? variant.url : media.directUrl;
 	if (!sourceUrl) throw new UserFacingError('No downloadable stream URL found for this item.');
 
+	// A stream is assembled from its pieces before being remuxed, so the pieces and
+	// the finished MP4 briefly exist side by side. A clip is written straight out.
+	const isStream = Boolean(media.masterUrl && variant);
+
 	info(`Quality: ${c.bold(variant ? describeVariant(variant) : 'original (clip)')}`);
 
 	// Catches the case the picker cannot: an explicit --quality, or a clip whose
 	// size was never estimated.
 	const estimate = estimateBytes(variant, sliceSeconds);
-	const tooBig = estimate != null && freeBytes != null && estimate > freeBytes;
+	// Peak usage, not the final size: for a stream that is roughly twice, because
+	// the pieces are still on disk while ffmpeg writes the MP4 beside them. Warning
+	// against the final size alone is how a download fills a disk two thirds in.
+	const peakBytes = estimate == null ? null : isStream ? estimate * 2 : estimate;
+	const tooBig = peakBytes != null && freeBytes != null && peakBytes > freeBytes;
 
 	if (tooBig) {
 		warn(
-			`This needs about ${formatBytes(estimate)} but only ${formatBytes(freeBytes)} is free on ${outputDir}.`
+			isStream
+				? `This needs about ${formatBytes(peakBytes)} while it runs — ${formatBytes(estimate)} of pieces plus the MP4 built from them — but only ${formatBytes(freeBytes)} is free on ${outputDir}.`
+				: `This needs about ${formatBytes(peakBytes)} but only ${formatBytes(freeBytes)} is free on ${outputDir}.`
 		);
 
 		if (options.yes || !isInteractive()) {
@@ -560,7 +573,7 @@ export async function run(argv) {
 	// Keyed on the master playlist, not on having picked a variant: a Twitch clip
 	// has variants too, but each one is a finished MP4 rather than a playlist, so
 	// it goes straight to ffmpeg as before.
-	const result = media.masterUrl && variant
+	const result = isStream
 		? await downloadStream({
 				playlistUrl: sourceUrl,
 				outputPath,

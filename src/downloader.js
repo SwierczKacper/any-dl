@@ -22,7 +22,7 @@ import { UserFacingError } from './util.js';
 const DEFAULT_CONCURRENCY = 8;
 const ATTEMPTS = 4;
 const BACKOFF_MS = [500, 1500, 4000];
-const STATE_VERSION = 1;
+const STATE_VERSION = 2;
 // A small file written repeatedly costs more than it saves; a crash loses at
 // most this much work, which is recovered by truncating to the recorded size.
 const STATE_INTERVAL_MS = 2000;
@@ -108,7 +108,24 @@ function writeQueue(startIndex) {
 
 function write(stream, buffer) {
 	return new Promise((resolve, reject) => {
-		stream.write(buffer, (error) => (error ? reject(error) : resolve()));
+		stream.write(buffer, (error) => {
+			if (!error) {
+				resolve();
+				return;
+			}
+			// A full disk is the one failure here a user can act on, and the bare
+			// errno says nothing about the two files this needs room for.
+			if (error.code === 'ENOSPC') {
+				reject(
+					new UserFacingError(
+						'The disk is full.',
+						'What was fetched is kept, so freeing space and running the same command again continues from there. Note that assembling needs room for the pieces and the finished MP4 at once — about twice the final size.'
+					)
+				);
+				return;
+			}
+			reject(error);
+		});
 	});
 }
 
@@ -119,12 +136,17 @@ function closeStream(stream) {
 /**
  * Work out where to carry on from, given whatever is already on disk.
  *
- * The state file is written after the data it describes, so it can only ever
- * name a position at or behind the end of the partial file — never ahead of it.
- * Truncating to the recorded size therefore turns "somewhere in the middle of a
- * segment" into a clean boundary.
+ * The record holds the byte offset each segment ended at, so any partial file
+ * can be mapped back to a segment boundary: find the last offset the file
+ * actually reaches, truncate to it, and carry on from there.
+ *
+ * Recording only a single total was not enough. It assumed the state could
+ * never describe more than the file holds — true when the state is written
+ * after the data, but not when the write itself fails, which is exactly what a
+ * full disk does. That left the state ahead of the file and threw away hours of
+ * work rather than stepping back a few seconds.
  */
-async function resumePoint(target, stateFile, signature) {
+async function resumePoint(target, stateFile, signature, segments) {
 	let state;
 	try {
 		state = JSON.parse(await readFile(stateFile, 'utf8'));
@@ -133,6 +155,7 @@ async function resumePoint(target, stateFile, signature) {
 	}
 
 	if (state?.version !== STATE_VERSION || state.signature !== signature) return null;
+	if (!Array.isArray(state.offsets) || state.offsets.length === 0) return null;
 
 	let size;
 	try {
@@ -141,10 +164,19 @@ async function resumePoint(target, stateFile, signature) {
 		return null;
 	}
 
-	if (size < state.bytes) return null;
-	if (size > state.bytes) await truncate(target, state.bytes);
+	// The last boundary the file genuinely reaches. Anything past it is a
+	// half-written segment, whatever the record claims.
+	let completed = 0;
+	while (completed < state.offsets.length && state.offsets[completed] <= size) completed += 1;
+	if (completed === 0) return null;
 
-	return { completed: state.completed, bytes: state.bytes, seconds: state.seconds };
+	const bytes = state.offsets[completed - 1];
+	if (size !== bytes) await truncate(target, bytes);
+
+	const offsets = state.offsets.slice(0, completed);
+	const seconds = segments.slice(0, completed).reduce((total, segment) => total + segment.seconds, 0);
+
+	return { completed, bytes, seconds, offsets };
 }
 
 /**
@@ -169,13 +201,16 @@ export async function downloadSegments({
 	const signature = signatureOf(segments, totalSeconds ?? segments.reduce((total, s) => total + s.seconds, 0));
 	const wantedSeconds = segments.reduce((total, segment) => total + segment.seconds, 0);
 
-	const resumed = resume ? await resumePoint(target, stateFile, signature) : null;
+	const resumed = resume ? await resumePoint(target, stateFile, signature, segments) : null;
 	if (!resumed) await rm(target, { force: true });
 
 	const startIndex = resumed?.completed ?? 0;
 	let bytes = resumed?.bytes ?? 0;
 	let seconds = resumed?.seconds ?? 0;
 	let completed = startIndex;
+	// Where each finished segment ended, so a partial file can always be mapped
+	// back to a boundary — however it was cut short.
+	const offsets = resumed?.offsets ?? [];
 
 	if (startIndex >= segments.length) {
 		return { bytes, seconds, completed, interrupted: false, resumedFrom: startIndex };
@@ -206,7 +241,7 @@ export async function downloadSegments({
 	};
 
 	const saveState = async () => {
-		await writeFile(stateFile, JSON.stringify({ version: STATE_VERSION, signature, completed, bytes, seconds }));
+		await writeFile(stateFile, JSON.stringify({ version: STATE_VERSION, signature, offsets }));
 	};
 
 	const worker = async () => {
@@ -244,6 +279,7 @@ export async function downloadSegments({
 			bytes += buffer.length;
 			seconds += segment.seconds;
 			completed = index + 1;
+			offsets.push(bytes);
 			queue.advance();
 
 			// Reported before the await below: the counters are shared, and reading

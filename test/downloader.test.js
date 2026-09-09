@@ -154,8 +154,8 @@ test('downloadSegments leaves a resumable partial when a segment cannot be fetch
 
 			// Everything before the failure is on disk, and the state names it.
 			const state = JSON.parse(await readFile(`${target}.state`, 'utf8'));
-			assert.equal(state.completed, 3);
-			assert.equal((await stat(target)).size, state.bytes);
+			assert.equal(state.offsets.length, 3);
+			assert.equal((await stat(target)).size, state.offsets.at(-1));
 		}
 	);
 });
@@ -176,13 +176,7 @@ test('downloadSegments resumes where it stopped instead of starting again', asyn
 			await writeFile(target, partial);
 			await writeFile(
 				`${target}.state`,
-				JSON.stringify({
-					version: 1,
-					signature: `8:80:/0.ts`,
-					completed: 3,
-					bytes: partial.length,
-					seconds: 30,
-				})
+				JSON.stringify({ version: 2, signature: `8:80:/0.ts`, offsets: [64, 128, 192] })
 			);
 
 			const result = await downloadSegments({ segments, target, totalSeconds: 80, concurrency: 4 });
@@ -208,7 +202,7 @@ test('downloadSegments starts over when the partial belongs to a different video
 			await writeFile(target, Buffer.alloc(999, 'x'));
 			await writeFile(
 				`${target}.state`,
-				JSON.stringify({ version: 1, signature: 'something-else', completed: 2, bytes: 999, seconds: 20 })
+				JSON.stringify({ version: 2, signature: 'something-else', offsets: [500, 999] })
 			);
 
 			const result = await downloadSegments({ segments, target, concurrency: 2 });
@@ -236,11 +230,39 @@ test('downloadSegments truncates a partial that ran ahead of its recorded state'
 			await writeFile(target, Buffer.concat([clean, Buffer.alloc(20, 'z')]));
 			await writeFile(
 				`${target}.state`,
-				JSON.stringify({ version: 1, signature: '4:40:/0.ts', completed: 2, bytes: clean.length, seconds: 20 })
+				JSON.stringify({ version: 2, signature: '4:40:/0.ts', offsets: [64, 128] })
 			);
 
 			await downloadSegments({ segments, target, totalSeconds: 40, concurrency: 2 });
 
+			assert.deepEqual(await readFile(target), Buffer.concat(segments.map((s) => bodyFor(s.index))));
+		}
+	);
+});
+
+test('downloadSegments steps back to a boundary when the file is shorter than the record', async () => {
+	await withServer(
+		(request, response) => {
+			const index = Number(request.url.match(/(\d+)\.ts/)[1]);
+			response.end(bodyFor(index));
+		},
+		async ({ base, directory, requests }) => {
+			const target = join(directory, 'out.ts');
+			const segments = makeSegments(base, 6);
+
+			// A disk that filled up: the writes for segments 2 and 3 never landed, but
+			// the record naming them did. Losing everything here would throw away the
+			// two segments that are genuinely on disk.
+			await writeFile(target, Buffer.concat([0, 1].map(bodyFor)));
+			await writeFile(
+				`${target}.state`,
+				JSON.stringify({ version: 2, signature: '6:60:/0.ts', offsets: [64, 128, 192, 256] })
+			);
+
+			const result = await downloadSegments({ segments, target, totalSeconds: 60, concurrency: 2 });
+
+			assert.equal(result.resumedFrom, 2, 'should keep the two segments the file really holds');
+			assert.deepEqual(requests.sort(), ['/2.ts', '/3.ts', '/4.ts', '/5.ts']);
 			assert.deepEqual(await readFile(target), Buffer.concat(segments.map((s) => bodyFor(s.index))));
 		}
 	);

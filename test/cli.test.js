@@ -59,6 +59,22 @@ test('qualityChoices marks the first entry as recommended', () => {
 	assert.ok(!choices[1].name.includes('(recommended)'));
 });
 
+test('qualityChoices flags a variant that fits the disk but not the work it needs', () => {
+	// 1 hour of 1080p60 is ~3.6 GB, so 4 GB free is plenty for the file itself.
+	// Assembling a stream needs room for the pieces and the MP4 at once, which it
+	// is not — and saying so afterwards is no use to anyone.
+	const free = 4_000_000_000;
+
+	const asFile = qualityChoices(VARIANTS, 3600, free);
+	assert.ok(!asFile[0].name.includes('not enough space'));
+
+	const asStream = qualityChoices(VARIANTS, 3600, free, 2);
+	assert.match(asStream[0].name, /not enough space/);
+	// The size shown stays the size of the finished file, not the peak.
+	assert.match(asStream[0].name, /~3\.6 GB/);
+	assert.ok(!asStream[1].name.includes('not enough space'), '720p60 still fits twice over');
+});
+
 test('qualityChoices returns the variant itself as the value', () => {
 	assert.equal(qualityChoices(VARIANTS, 60)[1].value, VARIANTS[1]);
 });
