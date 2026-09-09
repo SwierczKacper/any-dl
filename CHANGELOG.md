@@ -28,6 +28,12 @@
   left in, it is rewound to the last complete piece. Recording a single total
   assumed the file could never be shorter than the record — which is exactly
   what a failed write leaves behind, and it discarded the whole download.
+- **The combining pass has its own progress bar.** It used to print
+  "Combining N parts…" and then sit there — on a 26 GB stream that is minutes of
+  apparent silence. It now shows position, size, rate and an ETA, the same
+  display the fetch uses. In `--progress json` it reports as a separate
+  `combining` event with the same fields, so a reader that only knows
+  `progress` is unaffected.
 - **One failed piece is retried on its own**, four times with a widening delay,
   instead of a single bad response costing the whole transfer.
 - **`--connections <n>`** sets how many pieces are fetched at once, 1–16,
@@ -39,9 +45,11 @@
   it selects the pieces that cover the range and trims the first one locally.
   Accuracy is unchanged — still keyframe-bound, as it was.
 
-`--json`, `--list --json` and `--progress json` are unchanged in shape.
-`--progress json` now updates as bytes arrive rather than once per piece, so it
-keeps its roughly-twice-a-second cadence on a slow connection too.
+`--json` and `--list --json` are unchanged, and `schemaVersion` stays at 1.
+Existing `--progress json` fields are unchanged too, with two additions: updates
+now come as bytes arrive rather than once per piece, so the roughly-twice-a-second
+cadence holds on a slow connection, and the combining pass emits its own
+`combining` event alongside `progress`. Filter on `event` if you do not want it.
 
 ## 4.1.0
 

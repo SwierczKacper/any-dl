@@ -459,7 +459,15 @@ any-dl <url> -q 720p60 --yes --progress json
 
 ```json
 {"event":"progress","seconds":28.288,"totalSeconds":30,"bytes":524336,"estimatedBytes":862500,"ratio":0.94293,"speed":11.5}
+{"event":"combining","seconds":12.0,"totalSeconds":30,"bytes":210411,"estimatedBytes":862500,"ratio":0.4,"speed":48.2}
 ```
+
+A stream is fetched and then combined into the MP4, and the two phases report
+separately: `progress` while the pieces are arriving, then `combining` for the
+pass that writes the file. Both carry the same fields and each counts from zero,
+so a reader that only knows `progress` should ignore other events rather than
+treat them as one run — otherwise the ratio appears to restart. Clips are a
+single file and emit `progress` only.
 
 Parse this rather than the human-readable display, which is free to change. In
 `--progress json` mode nothing else is written to stdout, so the stream is safe
@@ -529,9 +537,15 @@ When the last piece has arrived, the local file is copied into its MP4 container
 and the working files are removed:
 
 ```
-› Combining 49 parts…
-✓ Saved xqc - 2026-08-10 - LIVE DRAMA NEWS VIDEOS GAMES REACTS.mp4 (78.5 MB)
+› Combining 73 parts…
+  █████████████░░░░░░░░░░░   54.6%   ETA 00:00:04
+  00:06:33 / 00:12:00   153.0 MB / ~280.0 MB   92.4 MB/s
 ```
+
+This pass gets its own bar because on a long stream it is minutes of work, and a
+line that just says "combining" tells you nothing about how much longer. It
+reads from disk rather than the network, so it runs far faster than the fetch
+did.
 
 Reading left to right on the second line: how much of the requested range has
 been written, how large the file is against its projected final size, and the

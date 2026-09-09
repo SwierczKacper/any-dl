@@ -212,7 +212,7 @@ function parseTimeRange(options) {
  * multi-gigabyte transfer wants to know. It is smoothed, because raw deltas
  * between 200 ms repaints jump around too much to read.
  */
-function makeProgressReporter({ mode, totalSeconds, estimatedBytes }) {
+function makeProgressReporter({ mode, totalSeconds, estimatedBytes, event = 'progress', label = null }) {
 	if (mode === 'none') {
 		return { onProgress: undefined, done: () => {} };
 	}
@@ -229,7 +229,10 @@ function makeProgressReporter({ mode, totalSeconds, estimatedBytes }) {
 
 				process.stdout.write(
 					`${JSON.stringify({
-						event: 'progress',
+						// 'combining' is a second, shorter pass over the same range, so it is a
+						// separate event rather than more 'progress' lines — a reader that only
+						// knows the old shape never sees a ratio count up from zero twice.
+						event,
 						seconds: Number(stats.seconds.toFixed(3)),
 						totalSeconds: totalSeconds || null,
 						bytes: stats.bytes,
@@ -254,7 +257,7 @@ function makeProgressReporter({ mode, totalSeconds, estimatedBytes }) {
 				// this live, so the technical detail is worth keeping here even
 				// though it was dropped from the interactive display.
 				info(
-					`${formatDuration(stats.seconds)} · ${formatBytes(stats.bytes)} · ${stats.speed.toFixed(1)}x realtime`
+					`${label ? `${label}: ` : ''}${formatDuration(stats.seconds)} · ${formatBytes(stats.bytes)} · ${stats.speed.toFixed(1)}x realtime`
 				);
 			},
 			done: () => {},
@@ -326,7 +329,18 @@ function makeProgressReporter({ mode, totalSeconds, estimatedBytes }) {
  * `--progress json` promises one stream of positions — a second run of them
  * counting up from zero would look like the download had restarted.
  */
-async function downloadStream({ playlistUrl, outputPath, from, to, sliceSeconds, connections, faststart, reporter }) {
+async function downloadStream({
+	playlistUrl,
+	outputPath,
+	from,
+	to,
+	sliceSeconds,
+	connections,
+	faststart,
+	reporter,
+	progressMode,
+	estimatedBytes,
+}) {
 	const { segments, totalSeconds } = await getSegments(playlistUrl);
 	const { segments: wanted, leadingSeconds } = selectSegmentRange(segments, { from, to });
 	const partPath = `${outputPath}.part`;
@@ -357,6 +371,17 @@ async function downloadStream({ playlistUrl, outputPath, from, to, sliceSeconds,
 
 	info(`Combining ${fetched.completed} parts…`);
 
+	// Its own reporter, counting from zero: this pass reads the whole range again,
+	// and on a 26 GB file it is minutes of apparently nothing happening. Reusing
+	// the fetch reporter would make the bar jump backwards instead.
+	const combining = makeProgressReporter({
+		mode: progressMode,
+		totalSeconds: sliceSeconds > 0 ? sliceSeconds : fetched.seconds || null,
+		estimatedBytes,
+		event: 'combining',
+		label: 'Combining',
+	});
+
 	// Trimming happens here, against a local file, so it costs a seek rather than
 	// a walk through the stream. Only the first segment needs it: the fetch
 	// already stopped at the right place.
@@ -366,7 +391,10 @@ async function downloadStream({ playlistUrl, outputPath, from, to, sliceSeconds,
 		from: leadingSeconds > 0 ? leadingSeconds : null,
 		to: sliceSeconds > 0 && (from != null || to != null) ? leadingSeconds + sliceSeconds : null,
 		faststart,
+		onProgress: combining.onProgress,
 	});
+
+	combining.done();
 
 	await discardPartial(partPath);
 	return { ...result, seconds: result.seconds || fetched.seconds };
@@ -583,6 +611,8 @@ export async function run(argv) {
 				connections: options.connections,
 				faststart: options.faststart,
 				reporter,
+				progressMode: options.progress,
+				estimatedBytes: estimate,
 			})
 		: await download({
 				url: sourceUrl,
