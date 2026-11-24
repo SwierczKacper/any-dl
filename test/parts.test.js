@@ -43,6 +43,20 @@ test('parseSplit auto fits a part into half the free space, with room to spare',
 	assert.ok(seconds > 3600, `expected over an hour per part, got ${seconds}`);
 });
 
+test('a part planned by auto always passes the check that admits it', () => {
+	// The two used the same margin once, which put every planned part exactly on
+	// the limit: the first one was then refused by the check meant to let it in.
+	for (const freeGb of [8, 12, 20, 60, 200]) {
+		const freeBytes = freeGb * 1024 ** 3;
+		const seconds = parseSplit('auto', { bytesPerSecond: BYTES_PER_SECOND, freeBytes });
+		const estimate = seconds * BYTES_PER_SECOND;
+		assert.ok(
+			hasRoomFor(estimate, freeBytes),
+			`a part planned for ${freeGb} GB free was refused by hasRoomFor`
+		);
+	}
+});
+
 test('parseSplit refuses auto when the disk cannot hold a usable part', () => {
 	assert.throws(
 		() => parseSplit('auto', { bytesPerSecond: BYTES_PER_SECOND, freeBytes: 50 * 1024 ** 2 }),

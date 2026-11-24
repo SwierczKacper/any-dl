@@ -18,6 +18,15 @@ const REGISTRY_VERSION = 1;
 
 /** Keep a little back, so finishing a part never leaves the disk completely dry. */
 const FREE_SPACE_MARGIN = 0.9;
+/**
+ * Planning is stricter than the check that admits a part, deliberately.
+ *
+ * Sizing a part against the same margin it is later tested with puts it exactly
+ * on the limit, so anything occupying space in between — a `.part` left by an
+ * interrupted run, most obviously — makes the very first part fail the check
+ * that was supposed to have made room for it.
+ */
+const SPLIT_PLANNING_MARGIN = 0.8;
 // A part is on disk twice while ffmpeg writes the MP4 beside the pieces.
 const PEAK_MULTIPLIER = 2;
 
@@ -49,7 +58,7 @@ export function parseSplit(value, { bytesPerSecond = null, freeBytes = null } = 
 		}
 		// Halved for the peak, then trimmed again so the disk is never filled to
 		// the last byte. Everything about this number is deliberately pessimistic.
-		const budget = (freeBytes * FREE_SPACE_MARGIN) / PEAK_MULTIPLIER;
+		const budget = (freeBytes * SPLIT_PLANNING_MARGIN) / PEAK_MULTIPLIER;
 		const seconds = Math.floor(budget / bytesPerSecond);
 		if (seconds < 60) {
 			throw new UserFacingError(
