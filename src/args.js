@@ -66,6 +66,9 @@ Options
       --faststart       move the MP4 index to the front (extra pass, slow on big files)
       --connections <n> how many pieces to fetch at once, 1-16 (default: 8)
                         an interrupted download resumes when you run it again
+      --split <size>    save as several files instead of one: 2h, 10GB, or auto
+                        to fit the free disk. Stops when the disk fills up and
+                        continues from the next part when you run it again
   -y, --yes             no prompts: best quality, fail if it will not fit on disk,
                         and fail rather than ask which site a bare name means
       --json            print machine-readable metadata to stdout instead of downloading
@@ -115,6 +118,9 @@ export function parseArgs(argv) {
 		// Eight is where the measured gain stops improving; more connections only
 		// add handshakes. See downloader.js.
 		connections: 8,
+		// null means one file, as before. A value is parsed later, in parts.js,
+		// because "10GB" cannot be turned into a duration without the bitrate.
+		split: null,
 		faststart: false,
 		yes: false,
 		json: false,
@@ -169,6 +175,12 @@ export function parseArgs(argv) {
 					throw new UserFacingError('--connections must be a whole number between 1 and 16.');
 				}
 				options.connections = connections;
+				break;
+			}
+			case '--split': {
+				const split = takeValue();
+				if (!split) throw new UserFacingError('--split needs a value, e.g. 2h, 10GB, or auto.');
+				options.split = split;
 				break;
 			}
 			case '--channel-dir': options.channelDir = true; break;

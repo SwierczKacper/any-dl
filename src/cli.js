@@ -9,6 +9,17 @@ import { discardPartial, downloadSegments } from './downloader.js';
 import { download } from './ffmpeg.js';
 import { describeVariant, estimateBytes, getVariants, selectVariant } from './hls.js';
 import { getSegments, selectSegmentRange } from './segments.js';
+import {
+	hasRoomFor,
+	loadRegistry,
+	parseSplit,
+	partFilename,
+	planParts,
+	registryPath,
+	registrySignature,
+	removeRegistry,
+	saveRegistry,
+} from './parts.js';
 import { confirm, input, isInteractive, select } from './prompt.js';
 import { resolveProvider } from './providers/index.js';
 import {
@@ -400,6 +411,188 @@ async function downloadStream({
 	return { ...result, seconds: result.seconds || fetched.seconds };
 }
 
+/**
+ * Fetch one range into one file, and report what came of it.
+ *
+ * Pulled out of run() so --split can call it once per part: everything from the
+ * progress display to the empty-file check is identical whether a download is
+ * one file or the ninth of eighteen.
+ */
+async function fetchRange({ isStream, sourceUrl, outputPath, from, to, media, options, estimate, provider }) {
+	const sliceSeconds = (to ?? media.durationSec ?? 0) - (from ?? 0);
+
+	const reporter = makeProgressReporter({
+		mode: options.progress,
+		totalSeconds: sliceSeconds > 0 ? sliceSeconds : null,
+		estimatedBytes: estimate,
+	});
+
+	// A stream is a playlist of segments, and fetching them here rather than
+	// leaving it to ffmpeg is what allows an interrupted download to be resumed
+	// and a single failed piece to be retried.
+	//
+	// Keyed on the master playlist, not on having picked a variant: a Twitch clip
+	// has variants too, but each one is a finished MP4 rather than a playlist, so
+	// it goes straight to ffmpeg as before.
+	const result = isStream
+		? await downloadStream({
+				playlistUrl: sourceUrl,
+				outputPath,
+				from,
+				to,
+				sliceSeconds,
+				connections: options.connections,
+				faststart: options.faststart,
+				reporter,
+				progressMode: options.progress,
+				estimatedBytes: estimate,
+			})
+		: await download({
+				url: sourceUrl,
+				output: outputPath,
+				durationSec: media.durationSec,
+				from,
+				to,
+				faststart: options.faststart,
+				onProgress: reporter.onProgress,
+			});
+
+	reporter.done();
+
+	let size = 0;
+	try {
+		size = statSync(outputPath).size;
+	} catch {
+		// Nothing written — the error path below covers it.
+	}
+
+	// ffmpeg exits 0 even when it wrote no frames, which happens when a --from/--to
+	// range is shorter than the gap to the next keyframe. Don't call that a success.
+	if (!result.interrupted && result.seconds < MINIMUM_USEFUL_SECONDS) {
+		rmSync(outputPath, { force: true });
+		throw new UserFacingError(
+			'ffmpeg produced an empty file — nothing was downloaded.',
+			from != null || to != null
+				? 'The requested range is probably shorter than the distance to the next keyframe. Widen it (10 seconds or more) and try again.'
+				: `The stream may have been pruned by ${provider.label}. Retry, or try a different quality.`
+		);
+	}
+
+	return { ...result, size };
+}
+
+/**
+ * Download a stream as several files instead of one.
+ *
+ * Assembling a part needs twice its size on disk, so a 22-hour stream at
+ * 1080p60 — 87 GB — cannot be done in one piece on most machines. Taken in
+ * ranges it can: finish a part, move it off the disk, carry on.
+ *
+ * Which parts are finished is read from the register, never from which files
+ * are on disk, because moving the finished ones away is the entire point. The
+ * register is the one file that must not be deleted along with them.
+ */
+async function downloadInParts({ sourceUrl, outputDir, outputName, from, to, media, options, variant, provider }) {
+	const bytesPerSecond = variant?.bandwidth ? variant.bandwidth / 8 : null;
+	const splitSeconds = parseSplit(options.split, {
+		bytesPerSecond,
+		freeBytes: freeSpaceBytes(outputDir),
+	});
+
+	const rangeFrom = from ?? 0;
+	const rangeTo = to ?? media.durationSec;
+	if (!rangeTo) {
+		throw new UserFacingError(
+			'--split needs to know how long the video is, and this one does not say.',
+			'Give the range yourself with --from and --to.'
+		);
+	}
+
+	const registryFile = registryPath(join(outputDir, outputName));
+	const signature = registrySignature({
+		provider: provider.key,
+		id: media.id,
+		quality: variant?.name,
+		from: rangeFrom,
+		to: rangeTo,
+	});
+
+	let registry = await loadRegistry(registryFile, signature);
+	if (!registry) {
+		registry = {
+			version: 1,
+			signature,
+			quality: variant?.name ?? null,
+			parts: planParts({ from: rangeFrom, to: rangeTo, splitSeconds }).map((part) => ({ ...part, done: false })),
+		};
+		await saveRegistry(registryFile, registry);
+	}
+
+	const total = registry.parts.length;
+	const finished = registry.parts.filter((part) => part.done).length;
+
+	info(
+		finished > 0
+			? `${total} parts of about ${formatDuration(splitSeconds)}, ${finished} already done.`
+			: `Splitting into ${total} parts of about ${formatDuration(splitSeconds)}.`
+	);
+	process.stderr.write('\n');
+
+	for (const part of registry.parts) {
+		if (part.done) continue;
+
+		const estimate = estimateBytes(variant, part.to - part.from);
+		const freeBytes = freeSpaceBytes(outputDir);
+
+		// Checked before each part rather than once at the start: the disk fills
+		// up as parts accumulate, and stopping cleanly here is the whole design.
+		if (!hasRoomFor(estimate, freeBytes)) {
+			warn(
+				`Not enough space for part ${part.index} of ${total}: it needs about ${formatBytes(estimate * 2)} while it runs, and ${formatBytes(freeBytes)} is free.`
+			);
+			info('Move the finished parts somewhere else, then run the same command again.');
+			info(`What is done is remembered in ${registryFile} — keep that file.`);
+			return 75;
+		}
+
+		const name = partFilename(outputName, part.index, total);
+		const partPath = join(outputDir, name);
+
+		info(`${c.bold(`Part ${part.index}/${total}`)}   ${formatDuration(part.from)} → ${formatDuration(part.to)}`);
+
+		const result = await fetchRange({
+			isStream: true,
+			sourceUrl,
+			outputPath: partPath,
+			from: part.from,
+			to: part.to,
+			media,
+			options,
+			estimate,
+			provider,
+		});
+
+		if (result.interrupted) {
+			warn(`Stopped during part ${part.index} of ${total}.`);
+			info('Run the same command again — it continues from where it stopped.');
+			return 130;
+		}
+
+		part.done = true;
+		part.file = name;
+		part.bytes = result.size;
+		await saveRegistry(registryFile, registry);
+
+		success(`Part ${part.index}/${total}: ${c.bold(name)} (${formatBytes(result.size)})`);
+		process.stderr.write('\n');
+	}
+
+	// Nothing left to remember once every part is on disk.
+	await removeRegistry(registryFile);
+	success(`All ${total} parts saved in ${outputDir}`);
+	return 0;
+}
+
 export async function run(argv) {
 	const options = parseArgs(argv);
 
@@ -558,7 +751,10 @@ export async function run(argv) {
 	// the pieces are still on disk while ffmpeg writes the MP4 beside them. Warning
 	// against the final size alone is how a download fills a disk two thirds in.
 	const peakBytes = estimate == null ? null : isStream ? estimate * 2 : estimate;
-	const tooBig = peakBytes != null && freeBytes != null && peakBytes > freeBytes;
+	// Not asked when splitting: the whole stream is expected not to fit — that is
+	// the reason for splitting — and each part is checked against the free space
+	// of the moment, just before it starts.
+	const tooBig = !options.split && peakBytes != null && freeBytes != null && peakBytes > freeBytes;
 
 	if (tooBig) {
 		warn(
@@ -588,62 +784,31 @@ export async function run(argv) {
 		}
 	}
 
-	const reporter = makeProgressReporter({
-		mode: options.progress,
-		totalSeconds: sliceSeconds > 0 ? sliceSeconds : null,
-		estimatedBytes: estimate,
+	if (options.split && isStream) {
+		return downloadInParts({
+			sourceUrl,
+			outputDir,
+			outputName: requestedName,
+			from,
+			to,
+			media,
+			options,
+			variant,
+			provider,
+		});
+	}
+
+	const result = await fetchRange({
+		isStream,
+		sourceUrl,
+		outputPath,
+		from,
+		to,
+		media,
+		options,
+		estimate,
+		provider,
 	});
-
-	// A stream is a playlist of segments, and fetching them here rather than
-	// leaving it to ffmpeg is what allows an interrupted download to be resumed
-	// and a single failed piece to be retried.
-	//
-	// Keyed on the master playlist, not on having picked a variant: a Twitch clip
-	// has variants too, but each one is a finished MP4 rather than a playlist, so
-	// it goes straight to ffmpeg as before.
-	const result = isStream
-		? await downloadStream({
-				playlistUrl: sourceUrl,
-				outputPath,
-				from,
-				to,
-				sliceSeconds,
-				connections: options.connections,
-				faststart: options.faststart,
-				reporter,
-				progressMode: options.progress,
-				estimatedBytes: estimate,
-			})
-		: await download({
-				url: sourceUrl,
-				output: outputPath,
-				durationSec: media.durationSec,
-				from,
-				to,
-				faststart: options.faststart,
-				onProgress: reporter.onProgress,
-			});
-
-	reporter.done();
-
-	let size = 0;
-	try {
-		size = statSync(outputPath).size;
-	} catch {
-		// Nothing written — the error path below covers it.
-	}
-
-	// ffmpeg exits 0 even when it wrote no frames, which happens when a --from/--to
-	// range is shorter than the gap to the next keyframe. Don't call that a success.
-	if (!result.interrupted && result.seconds < MINIMUM_USEFUL_SECONDS) {
-		rmSync(outputPath, { force: true });
-		throw new UserFacingError(
-			'ffmpeg produced an empty file — nothing was downloaded.',
-			from != null || to != null
-				? 'The requested range is probably shorter than the distance to the next keyframe. Widen it (10 seconds or more) and try again.'
-				: `The stream may have been pruned by ${provider.label}. Retry, or try a different quality.`
-		);
-	}
 
 	if (result.interrupted) {
 		if (result.partial) {
@@ -655,10 +820,10 @@ export async function run(argv) {
 			return 130;
 		}
 
-		warn(`Stopped early. Partial file kept: ${outputPath} (${formatBytes(size)})`);
+		warn(`Stopped early. Partial file kept: ${outputPath} (${formatBytes(result.size)})`);
 		return 130;
 	}
 
-	success(`Saved ${c.bold(outputPath)} (${formatBytes(size)})`);
+	success(`Saved ${c.bold(outputPath)} (${formatBytes(result.size)})`);
 	return 0;
 }

@@ -16,6 +16,17 @@
   - **Ctrl+C no longer leaves a shortened but playable MP4.** It leaves the
     `.part` file instead, and says how to continue. That is the trade for being
     able to resume at all.
+- **`--split` saves a long stream as several files** instead of one, for when
+  the whole thing cannot fit: `--split 2h`, `--split 10GB`, or `--split auto` to
+  size the parts against the free disk. Parts are downloaded one after another
+  and it stops with exit code `75` when the next one will not fit; move the
+  finished parts away, run the same command again, and it continues.
+  - Which parts are done is kept in a `.parts.json` register beside the output,
+    deliberately not inferred from which files are on disk — moving finished
+    parts off the machine is the whole point, and a tool reading the directory
+    would fetch them all over again.
+  - A 22-hour stream at 1080p60 is 87 GB, and 174 GB while it assembles, so on
+    most machines this is the difference between possible and not.
 - **A download now needs about twice the final size in free space while it
   runs**, because the pieces and the MP4 built from them are on disk together.
   The quality picker and the space check both work from that peak rather than

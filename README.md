@@ -285,6 +285,7 @@ export ANY_DL_PROVIDER=twitch
 | `-n, --limit <n>` | how many entries to list (default: 20) |
 | `--faststart` | move the MP4 index to the front — nicer for streaming, slow on huge files |
 | `--connections <n>` | how many pieces to fetch at once, 1–16 (default: 8) |
+| `--split <size>` | save as several files: `2h`, `10GB`, or `auto` to fit the free disk |
 | `-y, --yes` | no prompts: takes the best quality, and fails rather than asking if it will not fit |
 | `--json` | print metadata + the direct stream URL to stdout instead of downloading; with `--list`, prints the whole listing as JSON |
 | `--progress <mode>` | `auto` (default), `json` for NDJSON on stdout, or `none` |
@@ -326,6 +327,7 @@ any-dl <url> --json | jq -r .sourceUrl
 | `0` | success |
 | `1` | error (bad arguments, VOD unavailable, ffmpeg failure, …) |
 | `130` | cancelled by the user (Ctrl+C, `q` in a picker, or "no" at a prompt) |
+| `75` | stopped because the disk is full (`--split`); free space and run it again |
 
 ### Choosing a quality
 
@@ -666,6 +668,27 @@ The question only exists because a name genuinely does not say where it lives.
 No. Seeking happens at keyframe boundaries, so a cut can land a couple of seconds
 off. That's the trade-off for not re-encoding — pass the file through a re-encode
 afterwards if you need an exact cut.
+
+**The file is bigger than my disk. Can I take it in pieces?**
+Yes — `--split` saves it as several files instead of one:
+
+```bash
+any-dl <url> --split auto      # parts sized to fit the free disk
+any-dl <url> --split 2h        # two hours per part
+any-dl <url> --split 10GB      # about ten gigabytes per part
+```
+
+It downloads parts one after another, and stops with exit code `75` when the
+disk can no longer hold the next one. Move the finished parts somewhere else and
+run **the same command again** — it carries on from the next part.
+
+What is done is recorded in a `.parts.json` file beside the output, not worked
+out from which files are present, precisely because you are going to move the
+finished parts away. **Keep that file** until everything is downloaded; delete
+the parts freely. It disappears by itself once the last part is written.
+
+A 22-hour stream at 1080p60 is 87 GB, and assembling it needs twice that at
+once — which is why one file is not always an option.
 
 **How much free space do I need?**
 About twice the size of the finished file. The pieces are assembled into a
