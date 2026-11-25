@@ -34,6 +34,12 @@ Want one that is not listed? Ask — the order is not fixed.
   — the length is unknown while it runs, so progress cannot be a percentage,
   the file has to stay playable if the stream drops or the machine sleeps, and
   on Twitch adverts are spliced into the same playlist as the broadcast.
+- **Re-cutting the parts still to come when the free space has changed.**
+  `--split` plans every part once, from the space available at the time, and a
+  register planned on a roomy disk then asks for parts that no longer fit — the
+  run stops with nothing left to do but edit the register by hand. The parts
+  already finished are fixed, but the remaining range could be split again
+  whenever a run starts.
 - **Cutting a clip out of a VOD** more directly than `--from` / `--to` — for
   example giving a length instead of an end timestamp.
 - **Naming files from a pattern** rather than the one built-in shape, so a

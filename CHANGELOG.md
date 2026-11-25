@@ -45,6 +45,18 @@
   display the fetch uses. In `--progress json` it reports as a separate
   `combining` event with the same fields, so a reader that only knows
   `progress` is unaffected.
+- **Two runs can no longer write the same download.** The output is locked for
+  the length of a run, and a second one stops with a message naming the process
+  that holds it. Without that they share the `.part` file, the resume state and
+  the parts register, and the last write wins: one run truncated the pieces the
+  other was still assembling, ffmpeg read a short file and exited successfully,
+  and a part missing half an hour of video was recorded as finished. A lock left
+  behind by a crash is checked and cleared rather than inherited.
+- **A finished file is measured against the pieces it was built from.** ffmpeg
+  exits 0 on a short read, so a result materially shorter than its input is now
+  a failure rather than a success; the pieces are kept so the next run can
+  finish the job. There was already such a check for a file with no frames at
+  all — this covers the case where most of it arrived.
 - **One failed piece is retried on its own**, four times with a widening delay,
   instead of a single bad response costing the whole transfer.
 - **`--connections <n>`** sets how many pieces are fetched at once, 1–16,

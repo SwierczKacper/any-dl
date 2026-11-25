@@ -201,3 +201,28 @@ export function download({ url, output, durationSec, from, to, faststart = false
 		});
 	});
 }
+
+/**
+ * How much shorter than its input a remux may legitimately come out.
+ *
+ * ffmpeg reports the last timestamp it wrote, which trails the true end of the
+ * output by a packet or two, and a trim lands on a keyframe rather than exactly
+ * where it was asked to. A few seconds of slack covers both.
+ */
+const REMUX_TOLERANCE_SECONDS = 15;
+const REMUX_TOLERANCE_RATIO = 0.01;
+
+/**
+ * Whether a remux wrote materially less video than it was given.
+ *
+ * `-c copy` is a byte shuffle: the output holds what the input held, so a
+ * shorter result means the input was not all there when ffmpeg read it. Worth
+ * checking because ffmpeg exits 0 on a short read — a concurrent run truncating
+ * the pieces mid-remux produced a part missing half an hour of video and
+ * reported success, with the length as the only trace.
+ */
+export function remuxFellShort(writtenSeconds, expectedSeconds) {
+	if (!(expectedSeconds > 0)) return false;
+	const tolerance = Math.max(REMUX_TOLERANCE_SECONDS, expectedSeconds * REMUX_TOLERANCE_RATIO);
+	return (writtenSeconds ?? 0) + tolerance < expectedSeconds;
+}

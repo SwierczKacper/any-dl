@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 
-import { buildArgs, download, findFfmpeg, isUsingBundledFfmpeg } from '../src/ffmpeg.js';
+import { buildArgs, download, findFfmpeg, isUsingBundledFfmpeg, remuxFellShort } from '../src/ffmpeg.js';
 
 const BASE = { url: 'https://cdn.example.com/playlist.m3u8', output: 'out.mp4' };
 
@@ -170,4 +170,25 @@ test('a system ffmpeg is not mistaken for the bundled one', { skip: SKIP_INTEGRA
 test('findFfmpeg returns something runnable', { skip: SKIP_INTEGRATION }, () => {
 	const probe = spawnSync(findFfmpeg(), ['-version'], { stdio: 'ignore' });
 	assert.equal(probe.status, 0);
+});
+
+test('remuxFellShort accepts the slack a stream copy really has', () => {
+	// ffmpeg reports the last timestamp it wrote, a packet or two behind the end.
+	assert.equal(remuxFellShort(4891, 4891), false);
+	assert.equal(remuxFellShort(4889.4, 4891), false);
+	// Longer than asked for is normal: segment boundaries do not land on the range.
+	assert.equal(remuxFellShort(4900, 4891), false);
+	// Nothing to compare against is nothing to object to.
+	assert.equal(remuxFellShort(10, 0), false);
+	assert.equal(remuxFellShort(10, null), false);
+});
+
+test('remuxFellShort catches a part truncated mid-remux', () => {
+	// The real case: a register said 01:21:31 and the file held 00:48:58, because
+	// a second run deleted the pieces while ffmpeg was still reading them.
+	assert.equal(remuxFellShort(2938, 4891), true);
+	assert.equal(remuxFellShort(0, 4891), true);
+	// The tolerance scales, but never below a floor that short ranges need.
+	assert.equal(remuxFellShort(100, 120), true);
+	assert.equal(remuxFellShort(110, 120), false);
 });

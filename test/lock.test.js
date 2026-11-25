@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { acquireLock } from '../src/lock.js';
+import { UserFacingError } from '../src/util.js';
+
+async function scratch() {
+	return mkdtemp(join(tmpdir(), 'any-dl-lock-'));
+}
+
+test('a lock is taken and given back', async () => {
+	const directory = await scratch();
+	try {
+		const target = join(directory, 'stream.mp4');
+		const lock = await acquireLock(target);
+
+		assert.equal(existsSync(`${target}.lock`), true);
+		const held = JSON.parse(await readFile(`${target}.lock`, 'utf8'));
+		assert.equal(held.pid, process.pid);
+
+		await lock.release();
+		assert.equal(existsSync(`${target}.lock`), false);
+
+		// Releasing twice is not an error: the exit handler may have been there first.
+		await lock.release();
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test('a second run on the same output is refused', async () => {
+	const directory = await scratch();
+	try {
+		const target = join(directory, 'stream.mp4');
+		const first = await acquireLock(target);
+		try {
+			// This process is alive, so the lock it wrote is genuinely held.
+			await assert.rejects(() => acquireLock(target), UserFacingError);
+		} finally {
+			await first.release();
+		}
+
+		// Once it is released the next run gets in.
+		const second = await acquireLock(target);
+		await second.release();
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test('a lock left by a crashed run is not inherited', async () => {
+	const directory = await scratch();
+	try {
+		const target = join(directory, 'stream.mp4');
+		// A pid that cannot be running: above every platform's maximum.
+		await writeFile(`${target}.lock`, JSON.stringify({ pid: 0x7fffffff, startedAt: '2026-01-01T00:00:00.000Z' }));
+
+		const lock = await acquireLock(target);
+		const held = JSON.parse(await readFile(`${target}.lock`, 'utf8'));
+		assert.equal(held.pid, process.pid, 'the dead owner should have been replaced');
+		await lock.release();
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test('an unreadable lock file does not block a run forever', async () => {
+	const directory = await scratch();
+	try {
+		const target = join(directory, 'stream.mp4');
+		// Half-written, or written by an older version: there is no owner to respect.
+		await writeFile(`${target}.lock`, 'not json');
+
+		const lock = await acquireLock(target);
+		await lock.release();
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test('two different outputs lock independently', async () => {
+	const directory = await scratch();
+	try {
+		const one = await acquireLock(join(directory, 'one.mp4'));
+		const two = await acquireLock(join(directory, 'two.mp4'));
+		await one.release();
+		await two.release();
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});

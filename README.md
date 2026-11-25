@@ -707,6 +707,18 @@ at most a couple of seconds. Running out of disk is the same story: free some
 space and run it again. Change the quality or the `--from` / `--to` range
 and it starts again, because that is a different set of pieces.
 
+**Can I run the same download twice at once?**
+No, and the tool now refuses to. Two runs share the `.part` file, the resume
+state and the parts register, and the last one to write any of them wins: one
+truncates the pieces the other is still assembling, ffmpeg reads a short file
+and exits successfully, and you get a part that is missing half an hour of video
+and recorded as finished. The second run stops with a message naming the process
+that holds the file. Use `--output` if you really want two copies.
+
+As a second net, the assembled file is measured against the pieces it was built
+from — a result materially shorter than its input is reported as a failure, and
+the pieces are kept so the next run can finish the job.
+
 **Does `--connections` make it faster?**
 Sometimes, and less than you would hope. On a fast line one connection already
 saturates it — eight was about 11% quicker end to end in testing here, and

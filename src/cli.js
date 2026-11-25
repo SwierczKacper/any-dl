@@ -6,8 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { HELP_TEXT, parseArgs } from './args.js';
 import { listingToJson, mediaToJson } from './contract.js';
 import { discardPartial, downloadSegments } from './downloader.js';
-import { download } from './ffmpeg.js';
+import { download, remuxFellShort } from './ffmpeg.js';
 import { describeVariant, estimateBytes, getVariants, selectVariant } from './hls.js';
+import { acquireLock } from './lock.js';
 import { getSegments, selectSegmentRange } from './segments.js';
 import {
 	hasRoomFor,
@@ -44,6 +45,7 @@ import {
 
 // Below this, ffmpeg wrote a container header and nothing else.
 const MINIMUM_USEFUL_SECONDS = 0.1;
+
 
 function readVersion() {
 	try {
@@ -406,6 +408,24 @@ async function downloadStream({
 	});
 
 	combining.done();
+
+	// ffmpeg exits 0 on a short read, so what it wrote is measured against what
+	// it was given. A second run truncating the pieces mid-remux has exactly this
+	// shape, and its only symptom was a file half an hour shorter than the range
+	// it claimed to hold — recorded as finished, with nothing in the output to
+	// suggest otherwise. The lock makes that case rare; this makes it visible.
+	const available = Math.max(0, fetched.seconds - leadingSeconds);
+	const expected = (from != null || to != null) && sliceSeconds > 0 ? Math.min(sliceSeconds, available) : available;
+
+	if (remuxFellShort(result.seconds, expected)) {
+		// The pieces stay: they are a valid prefix, so the next run carries on from
+		// where this one got to instead of fetching the range again.
+		rmSync(outputPath, { force: true });
+		throw new UserFacingError(
+			`Combining produced ${formatDuration(result.seconds)} of video out of ${formatDuration(expected)} of segments.`,
+			'The pieces are kept, so running the same command again finishes the job. If another copy of this download is running, stop that first.'
+		);
+	}
 
 	await discardPartial(partPath);
 	return { ...result, seconds: result.seconds || fetched.seconds };
@@ -784,46 +804,53 @@ export async function run(argv) {
 		}
 	}
 
-	if (options.split && isStream) {
-		return downloadInParts({
+	// One writer per download: the requested name, not the deduplicated path,
+	// because two runs of the same command must land on the same lock.
+	const lock = await acquireLock(join(outputDir, requestedName));
+	try {
+		if (options.split && isStream) {
+			return await downloadInParts({
+				sourceUrl,
+				outputDir,
+				outputName: requestedName,
+				from,
+				to,
+				media,
+				options,
+				variant,
+				provider,
+			});
+		}
+
+		const result = await fetchRange({
+			isStream,
 			sourceUrl,
-			outputDir,
-			outputName: requestedName,
+			outputPath,
 			from,
 			to,
 			media,
 			options,
-			variant,
+			estimate,
 			provider,
 		});
-	}
 
-	const result = await fetchRange({
-		isStream,
-		sourceUrl,
-		outputPath,
-		from,
-		to,
-		media,
-		options,
-		estimate,
-		provider,
-	});
+		if (result.interrupted) {
+			if (result.partial) {
+				// Kept deliberately, and named so it is obvious it is not the finished
+				// file. Running the same command again picks up from here.
+				const partialSize = statSync(result.partial).size;
+				warn(`Stopped after ${formatDuration(result.seconds)} (${formatBytes(partialSize)}).`);
+				info('Run the same command again to resume from here.');
+				return 130;
+			}
 
-	if (result.interrupted) {
-		if (result.partial) {
-			// Kept deliberately, and named so it is obvious it is not the finished
-			// file. Running the same command again picks up from here.
-			const partialSize = statSync(result.partial).size;
-			warn(`Stopped after ${formatDuration(result.seconds)} (${formatBytes(partialSize)}).`);
-			info('Run the same command again to resume from here.');
+			warn(`Stopped early. Partial file kept: ${outputPath} (${formatBytes(result.size)})`);
 			return 130;
 		}
 
-		warn(`Stopped early. Partial file kept: ${outputPath} (${formatBytes(result.size)})`);
-		return 130;
+		success(`Saved ${c.bold(outputPath)} (${formatBytes(result.size)})`);
+		return 0;
+	} finally {
+		await lock.release();
 	}
-
-	success(`Saved ${c.bold(outputPath)} (${formatBytes(result.size)})`);
-	return 0;
 }
