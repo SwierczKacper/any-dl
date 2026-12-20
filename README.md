@@ -138,7 +138,8 @@ This one:
   a Chrome you already have on disk
 - **Real progress reporting**, because it knows the VOD duration up front
 - **Grabs just a slice** of an 8-hour stream with `--from` / `--to`
-- **Understands both old and new Kick links**, including the new UUIDv7 ids
+- **Keeps up with Kick's video API**, which moved to new VOD ids and a new
+  playback endpoint in December 2026, the change that broke other Kick tools
 - **Reads Twitch without a browser at all**, and without the persisted-query
   hashes that break other tools whenever Twitch changes its schema
 - **Never overwrites** an existing file
@@ -497,13 +498,15 @@ rotates them whenever the schema moves and every client pinned to an old hash
 fails on the same afternoon. Sending the query itself costs one larger request
 and survives those changes.
 
-**2. Handle each site's id scheme.** Kick migrated VOD ids to **UUIDv7**, and its
-old `api/v1/video/<id>` endpoint returns nothing for the new ones. Conveniently,
-the first 48 bits of a UUIDv7 are a millisecond timestamp — and for a VOD that
-timestamp is exactly the stream's start time. So when a new-style id isn't
-recognised, the tool decodes that timestamp and matches it against the channel's
-VOD listing to find the same stream. This is why a new-style Kick link needs the
-channel in the URL. Twitch has no such history: its ids are plain numbers.
+**2. Ask each site for the stream.** In December 2026 Kick gave every VOD a new
+id and stopped putting the stream URL in its listings: the old endpoints now
+return an empty `source` or a 404. The site's own player instead posts to
+`web.kick.com/api/v1/stream/<id>/playback`, and so does this tool. The answer
+offers a playlist behind an ad-insertion proxy, but its thumbnail URL points into
+the plain recording, and the master playlist sits right next to it. That one is
+what gets downloaded: the stream exactly as it was recorded, with nothing spliced
+in. The ids are UUIDv7, whose first 48 bits are the stream's start time, which
+fills in the date when the listing cannot be read. Twitch ids are plain numbers.
 
 **3. Pick a quality.** The metadata leads to an HLS master playlist — on Kick's
 CDN directly, on Twitch via a signed playback token. Either way it is parsed
@@ -569,7 +572,7 @@ terminal, where the reader is a log rather than a person:
 ```
 bin/any-dl.js           entry point and top-level error handling
 src/providers/          one module per supported site, plus the registry
-src/providers/kick.js   Kick endpoints, link parsing, UUIDv7 fallback
+src/providers/kick.js   Kick endpoints, link parsing, playback requests
 src/providers/twitch.js Twitch GraphQL, link parsing, playback tokens
 src/contract.js         the machine-readable output shapes, built explicitly
 src/http.js             plain HTTP, for everything that needs no browser
@@ -630,12 +633,12 @@ typical; an 8-hour 1080p60 VOD is roughly 25–30 GB.
 ## FAQ
 
 **My other Kick downloader stopped working — why?**
-Kick moved VOD ids to **UUIDv7** (links now look like
-`019fdd44-f600-7184-bf35-ff795a9b372c` rather than
-`d3498feb-7e9a-413e-a5b0-f006f3b2c902`), and the old `api/v1/video/<id>`
-endpoint returns nothing for them. Tools written before that change fail on any
-link copied from the browser today. This one handles both schemes — see
-[How it works](#how-it-works) for the trick that makes it possible.
+In December 2026 Kick gave its VODs new ids and stopped returning a stream URL
+from the endpoints most tools read: the channel listing now carries an empty
+`source`, and `api/v1/video/<id>` answers 404. This tool asks the player's own
+playback endpoint instead. See [How it works](#how-it-works). Links copied before
+the change carry the old ids and no longer resolve; open the VOD on Kick again
+for its current link.
 
 **Does this work on live streams?**
 No — this is for finished VODs and clips.
@@ -655,10 +658,6 @@ already gone from what it serves, so nothing downstream can recover it.
 **Why are Twitch clips listed by views rather than by date?**
 It is the only ordering Twitch's clips endpoint reliably accepts — it is also
 what its own clips tab shows. Each entry still displays its date.
-
-**Why does a bare new-style id fail?**
-The UUIDv7 fallback needs to know which channel to search. Pass the full link.
-This is a Kick quirk; Twitch ids are plain numbers and work bare.
 
 **A bare channel name now asks which site — can I stop that?**
 Yes: name the site (`any-dl twitch somechannel`), or set `ANY_DL_PROVIDER` once.
@@ -773,7 +772,7 @@ where you live, consult a qualified lawyer.
 
 **Unofficial and unstable.** Neither site provides a public API for this, so the tool
 relies on endpoints that can change or disappear without notice — as already happened
-once with Kick's move to UUIDv7 ids. Expect occasional breakage.
+twice with Kick's changes to its video ids and endpoints. Expect occasional breakage.
 
 If you represent either site and would like this project changed or taken down,
 please open an issue.

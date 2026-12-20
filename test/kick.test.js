@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { parseTarget } from '../src/providers/kick.js';
+import { masterUrlFromPlayback, normalizeVod, parseTarget, playbackRequestBody } from '../src/providers/kick.js';
 
 test('parseTarget reads a channel VOD link', () => {
 	assert.deepEqual(parseTarget('https://kick.com/xmerghani/videos/019fdd44-f600-7184-bf35-ff795a9b372c'), {
@@ -68,4 +68,57 @@ test('parseTarget rejects empty and malformed input', () => {
 	assert.throws(() => parseTarget(''), /No channel or link given/);
 	assert.throws(() => parseTarget('   '), /No channel or link given/);
 	assert.throws(() => parseTarget('some channel name'), /neither a valid Kick link nor a channel name/);
+});
+
+test('masterUrlFromPlayback takes the plain IVS playlist next to the thumbnails', () => {
+	const playback = {
+		playback_url: {
+			thumbnail:
+				'https://stream.kick.com/3c81249a5ce0/ivs/v1/196233775518/xIvQ0qriELLr/2026/11/21/15/7/VJ2TVmmzCKu0/media/thumbnails/thumbnail-sheet-{index}.webp',
+			vod: 'https://web.kick.com/api/v1/stream/manifest.m3u8?init=abc',
+		},
+	};
+	assert.equal(
+		masterUrlFromPlayback(playback),
+		'https://stream.kick.com/3c81249a5ce0/ivs/v1/196233775518/xIvQ0qriELLr/2026/11/21/15/7/VJ2TVmmzCKu0/media/hls/master.m3u8'
+	);
+});
+
+test('masterUrlFromPlayback falls back to the proxied playlist when the thumbnail has another shape', () => {
+	const playback = { playback_url: { thumbnail: 'https://example.test/x.webp', vod: 'https://web.kick.com/m.m3u8?init=abc' } };
+	assert.equal(masterUrlFromPlayback(playback), 'https://web.kick.com/m.m3u8?init=abc');
+	assert.equal(masterUrlFromPlayback({}), null);
+});
+
+test('playbackRequestBody carries the sections the endpoint refuses to do without', () => {
+	const body = playbackRequestBody('01a1fea6-0aa8-70d0-9d93-735aa4f9ee8d', 'xmerghani');
+	assert.deepEqual(Object.keys(body), ['video_player', 'video_session', 'user_session']);
+	assert.equal(body.video_session.url_path, 'xmerghani/videos/01a1fea6-0aa8-70d0-9d93-735aa4f9ee8d');
+	assert.equal(body.video_player.player.player_software, 'IVS Player');
+});
+
+test('normalizeVod reads a web API listing entry, where duration is in seconds', () => {
+	const vod = normalizeVod(
+		{
+			id: '01a1fea6-0aa8-70d0-9d93-735aa4f9ee8d',
+			title: ' GTA VI MARATHON [DAY 4] ',
+			channel: { slug: 'xmerghani' },
+			start_time: '2026-11-21T15:07:37Z',
+			duration: 55200,
+			viewer_count: 157683,
+			category: { name: 'Just Sleeping' },
+		},
+		'fallback'
+	);
+	assert.deepEqual(vod, {
+		kind: 'vod',
+		id: '01a1fea6-0aa8-70d0-9d93-735aa4f9ee8d',
+		title: 'GTA VI MARATHON [DAY 4]',
+		channel: 'xmerghani',
+		startTime: '2026-11-21T15:07:37Z',
+		durationSec: 55200,
+		views: 157683,
+		category: 'Just Sleeping',
+		masterUrl: null,
+	});
 });

@@ -2,6 +2,14 @@
 
 ## 4.2.0
 
+- **Kick VODs download again.** In December 2026 Kick gave its VODs new ids and
+  stopped returning a stream URL from the endpoints this tool read: listings
+  came back with an empty source ("No VODs found") and single VODs with a 404.
+  The tool now lists a channel through `web.kick.com` and asks the player's own
+  playback endpoint for the stream, then downloads the plain recording rather
+  than the ad-inserting proxy the site's player uses. Neither step needs a
+  browser; Chrome is still used once per channel to look up its numeric id, and
+  for clips.
 - **An interrupted download can be resumed.** Stop it with Ctrl+C, or lose the
   connection, and running the same command again carries on from the last piece
   it finished rather than starting the file over.
