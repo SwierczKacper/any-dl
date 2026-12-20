@@ -10,6 +10,10 @@
   than the ad-inserting proxy the site's player uses. Neither step needs a
   browser; Chrome is still used once per channel to look up its numeric id, and
   for clips.
+- **Downloads no longer fail with a bare "fetch failed" on a busy connection.**
+  Node 20 gives each connection attempt 250 ms; with an upload running beside a
+  download, round trips reach half a second and every request failed. The
+  window is now 2.5 s, which costs nothing on an idle link.
 - **An interrupted download can be resumed.** Stop it with Ctrl+C, or lose the
   connection, and running the same command again carries on from the last piece
   it finished rather than starting the file over.
