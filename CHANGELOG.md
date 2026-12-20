@@ -14,6 +14,11 @@
   Node 20 gives each connection attempt 250 ms; with an upload running beside a
   download, round trips reach half a second and every request failed. The
   window is now 2.5 s, which costs nothing on an idle link.
+- **A failed write no longer crashes with a stack trace.** The file stream's
+  `error` event had no listener, so a full disk ended the process before the
+  friendly "The disk is full" message could appear. Write failures now stop the
+  download cleanly, keep what was fetched for resuming, and explain `ENOMEM`,
+  which WSL returns for Windows drives (`/mnt/c`, …) when memory is short.
 - **An interrupted download can be resumed.** Stop it with Ctrl+C, or lose the
   connection, and running the same command again carries on from the last piece
   it finished rather than starting the file over.

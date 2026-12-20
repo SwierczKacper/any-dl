@@ -106,31 +106,45 @@ function writeQueue(startIndex) {
 	};
 }
 
+/**
+ * Turn a failed write into something a user can act on. What was written before
+ * it stays valid — the resume state only ever names data already on disk — so
+ * every case ends with the same advice: fix the cause, run the command again.
+ */
+export function writeFailure(error) {
+	if (error?.code === 'ENOSPC') {
+		// A full disk is the common one, and the bare errno says nothing about the
+		// two files this needs room for.
+		return new UserFacingError(
+			'The disk is full.',
+			'What was fetched is kept, so freeing space and running the same command again continues from there. Note that assembling needs room for the pieces and the finished MP4 at once — about twice the final size.'
+		);
+	}
+	if (error?.code === 'ENOMEM') {
+		// Seen writing to a Windows drive from WSL (/mnt/c, /mnt/g …) while other
+		// programs had the memory: the 9p file system refuses the write rather than
+		// waiting. Nothing is wrong with the download itself.
+		return new UserFacingError(
+			'Writing the download failed: the system ran out of memory (ENOMEM).',
+			'What was fetched is kept; run the same command again once memory is free. Under WSL, saving to the Linux file system instead of a /mnt/<drive> path avoids this.'
+		);
+	}
+	return new UserFacingError(
+		`Writing the download failed: ${error?.code ?? error?.message ?? error}.`,
+		'What was fetched is kept, so running the same command again continues from there.'
+	);
+}
+
 function write(stream, buffer) {
 	return new Promise((resolve, reject) => {
-		stream.write(buffer, (error) => {
-			if (!error) {
-				resolve();
-				return;
-			}
-			// A full disk is the one failure here a user can act on, and the bare
-			// errno says nothing about the two files this needs room for.
-			if (error.code === 'ENOSPC') {
-				reject(
-					new UserFacingError(
-						'The disk is full.',
-						'What was fetched is kept, so freeing space and running the same command again continues from there. Note that assembling needs room for the pieces and the finished MP4 at once — about twice the final size.'
-					)
-				);
-				return;
-			}
-			reject(error);
-		});
+		stream.write(buffer, (error) => (error ? reject(writeFailure(error)) : resolve()));
 	});
 }
 
 function closeStream(stream) {
-	return new Promise((resolve) => stream.end(resolve));
+	// A stream that has failed is already closed, and end() on it may never call back.
+	if (stream.destroyed) return Promise.resolve();
+	return new Promise((resolve) => stream.end(() => resolve()));
 }
 
 /**
@@ -217,6 +231,11 @@ export async function downloadSegments({
 	}
 
 	const stream = createWriteStream(target, { flags: resumed ? 'a' : 'w' });
+	// A failed write is reported through the write callback below, but the stream
+	// emits 'error' as well, and with no listener that event kills the process
+	// with a stack trace — which is how a full disk used to end, before any of the
+	// careful handling here could run.
+	stream.on('error', () => {});
 	const queue = writeQueue(startIndex);
 	const started = Date.now();
 	const resumedSeconds = seconds;
@@ -275,7 +294,13 @@ export async function downloadSegments({
 				return;
 			}
 
-			await write(stream, buffer);
+			try {
+				await write(stream, buffer);
+			} catch (error) {
+				failure ??= error;
+				queue.advance();
+				return;
+			}
 			bytes += buffer.length;
 			seconds += segment.seconds;
 			completed = index + 1;

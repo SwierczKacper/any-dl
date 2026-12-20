@@ -315,3 +315,58 @@ test('downloadSegments reports progress that grows monotonically', async () => {
 		}
 	);
 });
+
+test('writeFailure turns a full disk into advice about the space it needs', async () => {
+	const { writeFailure } = await import('../src/downloader.js');
+	const error = writeFailure(Object.assign(new Error('no space'), { code: 'ENOSPC' }));
+	assert.equal(error.name, 'UserFacingError');
+	assert.equal(error.message, 'The disk is full.');
+	assert.match(error.hint, /twice the final size/);
+});
+
+test('writeFailure explains ENOMEM, which WSL gives for Windows drives under memory pressure', async () => {
+	const { writeFailure } = await import('../src/downloader.js');
+	const error = writeFailure(Object.assign(new Error('nomem'), { code: 'ENOMEM' }));
+	assert.equal(error.name, 'UserFacingError');
+	assert.match(error.message, /ran out of memory/);
+	assert.match(error.hint, /run the same command again/);
+});
+
+test('writeFailure names any other errno and still says the download can continue', async () => {
+	const { writeFailure } = await import('../src/downloader.js');
+	const error = writeFailure(Object.assign(new Error('io'), { code: 'EIO' }));
+	assert.equal(error.name, 'UserFacingError');
+	assert.match(error.message, /EIO/);
+	assert.match(error.hint, /continues from there/);
+});
+
+test('downloadSegments reports a failed write instead of crashing on the stream error', async () => {
+	const fs = await import('node:fs');
+	const { syncBuiltinESMExports } = await import('node:module');
+	const { Writable } = await import('node:stream');
+	const original = fs.default.createWriteStream;
+	// A file system that refuses every write, as 9p does under memory pressure.
+	// The stream also emits 'error', which used to kill the process outright.
+	fs.default.createWriteStream = () =>
+		new Writable({
+			write(_chunk, _encoding, callback) {
+				callback(Object.assign(new Error('ENOMEM: not enough memory, write'), { code: 'ENOMEM' }));
+			},
+		});
+	syncBuiltinESMExports();
+
+	try {
+		await withServer(
+			(request, response) => response.end(bodyFor(1)),
+			async ({ base, directory }) => {
+				await assert.rejects(
+					downloadSegments({ segments: makeSegments(base, 6), target: join(directory, 'out.ts'), concurrency: 3 }),
+					(error) => error.name === 'UserFacingError' && /ran out of memory/.test(error.message)
+				);
+			}
+		);
+	} finally {
+		fs.default.createWriteStream = original;
+		syncBuiltinESMExports();
+	}
+});
