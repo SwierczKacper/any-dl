@@ -10,6 +10,8 @@ name: Publish to npm
 #
 # This requires a trusted publisher configured on npmjs.com for this package,
 # pointing at this repository and this filename (publish.yml).
+# Giving it the environment name npm as well makes the registry accept only
+# runs that went through that environment's approval.
 on:
   push:
     tags: ['v*']
@@ -18,12 +20,33 @@ jobs:
   publish:
     runs-on: ubuntu-latest
 
+    # The npm environment only accepts v* tags and waits for the maintainer to
+    # approve the run (Actions > the run > Review deployments). A pushed tag on
+    # its own is therefore not enough to put a version on the registry.
+    environment: npm
+
     permissions:
       contents: read
       id-token: write # the OIDC token that stands in for a publish credential
 
     steps:
       - uses: actions/checkout@v5
+        with:
+          # Full history, so the check below can see whether main contains it.
+          fetch-depth: 0
+
+      # Publish only what has already landed on main through a pull request.
+      # A tag can point at any commit, including one that was never reviewed or
+      # tested, and whatever it points at is what would reach the registry.
+      - name: Check the tagged commit is on main
+        run: |
+          COMMIT="$(git rev-parse HEAD)"
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$COMMIT" origin/main; then
+            echo "::error::Tag $GITHUB_REF_NAME points at $COMMIT, which is not on main"
+            exit 1
+          fi
+          echo "$COMMIT is on main"
 
       - uses: actions/setup-node@v5
         with:
