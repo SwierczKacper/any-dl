@@ -1,5 +1,96 @@
 # Changelog
 
+## 4.2.0
+
+- **Kick VODs download again.** In December 2026 Kick gave its VODs new ids and
+  stopped returning a stream URL from the endpoints this tool read: listings
+  came back with an empty source ("No VODs found") and single VODs with a 404.
+  The tool now lists a channel through `web.kick.com` and asks the player's own
+  playback endpoint for the stream, then downloads the plain recording rather
+  than the ad-inserting proxy the site's player uses. Neither step needs a
+  browser; Chrome is still used once per channel to look up its numeric id, and
+  for clips.
+- **Downloads no longer fail with a bare "fetch failed" on a busy connection.**
+  Node 20 gives each connection attempt 250 ms; with an upload running beside a
+  download, round trips reach half a second and every request failed. The
+  window is now 2.5 s, which costs nothing on an idle link.
+- **A failed write no longer crashes with a stack trace.** The file stream's
+  `error` event had no listener, so a full disk ended the process before the
+  friendly "The disk is full" message could appear. Write failures now stop the
+  download cleanly, keep what was fetched for resuming, and explain `ENOMEM`,
+  which WSL returns for Windows drives (`/mnt/c`, …) when memory is short.
+- **An interrupted download can be resumed.** Stop it with Ctrl+C, or lose the
+  connection, and running the same command again carries on from the last piece
+  it finished rather than starting the file over.
+  - A stream is a playlist of ten-second pieces, and those are now fetched here
+    instead of by ffmpeg, which is what makes the rest of this possible. ffmpeg
+    still writes the MP4, by copying the finished local file — there is no
+    re-encoding, and the result is byte-for-byte what it was before.
+  - The pieces accumulate in a `.part` file next to the output, with a small
+    file recording the position. Both are removed once the MP4 is written.
+  - Changing the quality or the `--from` / `--to` range starts again, because
+    that is a different set of pieces.
+  - **Ctrl+C no longer leaves a shortened but playable MP4.** It leaves the
+    `.part` file instead, and says how to continue. That is the trade for being
+    able to resume at all.
+- **`--split` saves a long stream as several files** instead of one, for when
+  the whole thing cannot fit: `--split 2h`, `--split 10GB`, or `--split auto` to
+  size the parts against the free disk. Parts are downloaded one after another
+  and it stops with exit code `75` when the next one will not fit; move the
+  finished parts away, run the same command again, and it continues.
+  - Which parts are done is kept in a `.parts.json` register beside the output,
+    deliberately not inferred from which files are on disk — moving finished
+    parts off the machine is the whole point, and a tool reading the directory
+    would fetch them all over again.
+  - A 22-hour stream at 1080p60 is 87 GB, and 174 GB while it assembles, so on
+    most machines this is the difference between possible and not.
+- **A download now needs about twice the final size in free space while it
+  runs**, because the pieces and the MP4 built from them are on disk together.
+  The quality picker and the space check both work from that peak rather than
+  from the size of the finished file, so an impossible choice is refused before
+  it starts instead of filling the disk two thirds of the way in.
+- **Running out of disk says so**, and what was fetched is kept, so freeing
+  space and re-running continues from there rather than starting over.
+- **Resuming survives a partial file shorter than its own record.** The record
+  now holds the byte offset each piece ended at, so whatever state the file is
+  left in, it is rewound to the last complete piece. Recording a single total
+  assumed the file could never be shorter than the record — which is exactly
+  what a failed write leaves behind, and it discarded the whole download.
+- **The combining pass has its own progress bar.** It used to print
+  "Combining N parts…" and then sit there — on a 26 GB stream that is minutes of
+  apparent silence. It now shows position, size, rate and an ETA, the same
+  display the fetch uses. In `--progress json` it reports as a separate
+  `combining` event with the same fields, so a reader that only knows
+  `progress` is unaffected.
+- **Two runs can no longer write the same download.** The output is locked for
+  the length of a run, and a second one stops with a message naming the process
+  that holds it. Without that they share the `.part` file, the resume state and
+  the parts register, and the last write wins: one run truncated the pieces the
+  other was still assembling, ffmpeg read a short file and exited successfully,
+  and a part missing half an hour of video was recorded as finished. A lock left
+  behind by a crash is checked and cleared rather than inherited.
+- **A finished file is measured against the pieces it was built from.** ffmpeg
+  exits 0 on a short read, so a result materially shorter than its input is now
+  a failure rather than a success; the pieces are kept so the next run can
+  finish the job. There was already such a check for a file with no frames at
+  all — this covers the case where most of it arrived.
+- **One failed piece is retried on its own**, four times with a widening delay,
+  instead of a single bad response costing the whole transfer.
+- **`--connections <n>`** sets how many pieces are fetched at once, 1–16,
+  default 8. Be sceptical of it: on a fast line one connection already saturates
+  it, and eight measured about 11% quicker end to end here, with sixteen no
+  better than eight. It helps where round trips rather than bandwidth are the
+  limit. The reason to fetch pieces individually is resuming and retrying.
+- `--from` no longer reads through everything before the position it was given;
+  it selects the pieces that cover the range and trims the first one locally.
+  Accuracy is unchanged — still keyframe-bound, as it was.
+
+`--json` and `--list --json` are unchanged, and `schemaVersion` stays at 1.
+Existing `--progress json` fields are unchanged too, with two additions: updates
+now come as bytes arrive rather than once per piece, so the roughly-twice-a-second
+cadence holds on a slow connection, and the combining pass emits its own
+`combining` event alongside `progress`. Filter on `event` if you do not want it.
+
 ## 4.1.0
 
 - A clip's quality can now be chosen, where the site serves more than one. Kick

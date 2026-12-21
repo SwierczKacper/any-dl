@@ -138,10 +138,15 @@ This one:
   a Chrome you already have on disk
 - **Real progress reporting**, because it knows the VOD duration up front
 - **Grabs just a slice** of an 8-hour stream with `--from` / `--to`
-- **Understands both old and new Kick links**, including the new UUIDv7 ids
+- **Keeps up with Kick's video API**, which moved to new VOD ids and a new
+  playback endpoint in December 2026, the change that broke other Kick tools
 - **Reads Twitch without a browser at all**, and without the persisted-query
   hashes that break other tools whenever Twitch changes its schema
-- **Never overwrites** an existing file, and leaves a playable MP4 on Ctrl+C
+- **Never overwrites** an existing file
+- **Resumes an interrupted download** — stop it with Ctrl+C, run the same
+  command again, and it carries on from the piece it reached
+- **Retries a single failed piece** rather than losing hours of transfer to one
+  bad response
 
 ---
 
@@ -280,6 +285,8 @@ export ANY_DL_PROVIDER=twitch
 | `-l, --list` | print the channel's VODs/clips and exit |
 | `-n, --limit <n>` | how many entries to list (default: 20) |
 | `--faststart` | move the MP4 index to the front — nicer for streaming, slow on huge files |
+| `--connections <n>` | how many pieces to fetch at once, 1–16 (default: 8) |
+| `--split <size>` | save as several files: `2h`, `10GB`, or `auto` to fit the free disk |
 | `-y, --yes` | no prompts: takes the best quality, and fails rather than asking if it will not fit |
 | `--json` | print metadata + the direct stream URL to stdout instead of downloading; with `--list`, prints the whole listing as JSON |
 | `--progress <mode>` | `auto` (default), `json` for NDJSON on stdout, or `none` |
@@ -321,6 +328,7 @@ any-dl <url> --json | jq -r .sourceUrl
 | `0` | success |
 | `1` | error (bad arguments, VOD unavailable, ffmpeg failure, …) |
 | `130` | cancelled by the user (Ctrl+C, `q` in a picker, or "no" at a prompt) |
+| `75` | stopped because the disk is full (`--split`); free space and run it again |
 
 ### Choosing a quality
 
@@ -454,7 +462,15 @@ any-dl <url> -q 720p60 --yes --progress json
 
 ```json
 {"event":"progress","seconds":28.288,"totalSeconds":30,"bytes":524336,"estimatedBytes":862500,"ratio":0.94293,"speed":11.5}
+{"event":"combining","seconds":12.0,"totalSeconds":30,"bytes":210411,"estimatedBytes":862500,"ratio":0.4,"speed":48.2}
 ```
+
+A stream is fetched and then combined into the MP4, and the two phases report
+separately: `progress` while the pieces are arriving, then `combining` for the
+pass that writes the file. Both carry the same fields and each counts from zero,
+so a reader that only knows `progress` should ignore other events rather than
+treat them as one run — otherwise the ratio appears to restart. Clips are a
+single file and emit `progress` only.
 
 Parse this rather than the human-readable display, which is free to change. In
 `--progress json` mode nothing else is written to stdout, so the stream is safe
@@ -482,28 +498,59 @@ rotates them whenever the schema moves and every client pinned to an old hash
 fails on the same afternoon. Sending the query itself costs one larger request
 and survives those changes.
 
-**2. Handle each site's id scheme.** Kick migrated VOD ids to **UUIDv7**, and its
-old `api/v1/video/<id>` endpoint returns nothing for the new ones. Conveniently,
-the first 48 bits of a UUIDv7 are a millisecond timestamp — and for a VOD that
-timestamp is exactly the stream's start time. So when a new-style id isn't
-recognised, the tool decodes that timestamp and matches it against the channel's
-VOD listing to find the same stream. This is why a new-style Kick link needs the
-channel in the URL. Twitch has no such history: its ids are plain numbers.
+**2. Ask each site for the stream.** In December 2026 Kick gave every VOD a new
+id and stopped putting the stream URL in its listings: the old endpoints now
+return an empty `source` or a 404. The site's own player instead posts to
+`web.kick.com/api/v1/stream/<id>/playback`, and so does this tool. The answer
+offers a playlist behind an ad-insertion proxy, but its thumbnail URL points into
+the plain recording, and the master playlist sits right next to it. That one is
+what gets downloaded: the stream exactly as it was recorded, with nothing spliced
+in. The ids are UUIDv7, whose first 48 bits are the stream's start time, which
+fills in the date when the listing cannot be read. Twitch ids are plain numbers.
 
 **3. Pick a quality.** The metadata leads to an HLS master playlist — on Kick's
 CDN directly, on Twitch via a signed playback token. Either way it is parsed
 into variants (typically 1080p60 / 720p60 / 480p30 / 360p30 / 160p30), sorted by
 bitrate, and `--quality` selects one. Clips are plain MP4s and skip this step.
 
-**4. Download.** ffmpeg copies the chosen variant into an MP4 with `-c copy`, so
-there is **no re-encoding**: bit-for-bit the same video and audio the site served.
-Progress comes from ffmpeg's `-progress pipe:1` output, and since the VOD duration
-is known in advance, the percentage and ETA are real rather than guessed.
+**4. Download.** A stream is not one file: it is a playlist of ten-second pieces.
+Those pieces are fetched here — several at once, written strictly in order — and
+ffmpeg is then handed the finished local file to copy into an MP4 with `-c copy`,
+so there is **no re-encoding**: bit-for-bit the same video and audio the site
+served. Because the pieces are fetched here rather than by ffmpeg, a download can
+stop and be resumed, one bad response costs one piece instead of the whole
+transfer, and `--from` picks the right pieces instead of reading through
+everything before them.
+
+The pieces accumulate in a `.part` file beside the output, along with a small
+file recording how far it got. Both disappear once the MP4 is written; if the
+download stops, both stay, and running the same command again continues from
+there.
+
+**This needs roughly twice the final size while it runs**, since the pieces and
+the MP4 built from them are on disk together until the last moment. The picker
+and the space check both account for that, so a quality that would not survive
+the assembly is flagged before it starts rather than two thirds of the way in. Progress is the count of what has been written against the duration you
+asked for, so the percentage and ETA are real rather than guessed.
 
 ```
   █████████░░░░░░░░░░░░░░░   35.6%   ETA 00:00:43
   00:21:22 / 01:00:00   1.2 GB / ~3.4 GB   89.0 MB/s
 ```
+
+When the last piece has arrived, the local file is copied into its MP4 container
+and the working files are removed:
+
+```
+› Combining 73 parts…
+  █████████████░░░░░░░░░░░   54.6%   ETA 00:00:04
+  00:06:33 / 00:12:00   153.0 MB / ~280.0 MB   92.4 MB/s
+```
+
+This pass gets its own bar because on a long stream it is minutes of work, and a
+line that just says "combining" tells you nothing about how much longer. It
+reads from disk rather than the network, so it runs far faster than the fetch
+did.
 
 Reading left to right on the second line: how much of the requested range has
 been written, how large the file is against its projected final size, and the
@@ -511,8 +558,8 @@ transfer rate. The projected size is extrapolated from bytes actually received
 rather than the playlist's advertised bitrate, so it sharpens as the download
 proceeds. On a terminal under 72 columns this collapses to a single compact line.
 
-ffmpeg also reports a multiple of realtime — how many seconds of video it writes
-per second of waiting. That drives the ETA but is not displayed, since it means
+There is also a multiple of realtime — how many seconds of video arrive per
+second of waiting. That drives the ETA but is not displayed, since it means
 nothing without knowing what it measures. It does appear when output is not a
 terminal, where the reader is a log rather than a person:
 
@@ -525,13 +572,15 @@ terminal, where the reader is a log rather than a person:
 ```
 bin/any-dl.js           entry point and top-level error handling
 src/providers/          one module per supported site, plus the registry
-src/providers/kick.js   Kick endpoints, link parsing, UUIDv7 fallback
+src/providers/kick.js   Kick endpoints, link parsing, playback requests
 src/providers/twitch.js Twitch GraphQL, link parsing, playback tokens
 src/contract.js         the machine-readable output shapes, built explicitly
 src/http.js             plain HTTP, for everything that needs no browser
 src/browser.js          Chrome detection + reading the Cloudflare-protected API
 src/hls.js              master playlist parsing and quality selection
-src/ffmpeg.js          ffmpeg detection, download, progress parsing
+src/segments.js         media playlist parsing and range selection
+src/downloader.js       fetching segments, in order, with resume and retry
+src/ffmpeg.js          ffmpeg detection, remux, progress parsing
 src/prompt.js          arrow-key list picker and prompts (no dependencies)
 src/cli.js             orchestration
 src/args.js            argument parsing
@@ -584,12 +633,12 @@ typical; an 8-hour 1080p60 VOD is roughly 25–30 GB.
 ## FAQ
 
 **My other Kick downloader stopped working — why?**
-Kick moved VOD ids to **UUIDv7** (links now look like
-`019fdd44-f600-7184-bf35-ff795a9b372c` rather than
-`d3498feb-7e9a-413e-a5b0-f006f3b2c902`), and the old `api/v1/video/<id>`
-endpoint returns nothing for them. Tools written before that change fail on any
-link copied from the browser today. This one handles both schemes — see
-[How it works](#how-it-works) for the trick that makes it possible.
+In December 2026 Kick gave its VODs new ids and stopped returning a stream URL
+from the endpoints most tools read: the channel listing now carries an empty
+`source`, and `api/v1/video/<id>` answers 404. This tool asks the player's own
+playback endpoint instead. See [How it works](#how-it-works). Links copied before
+the change carry the old ids and no longer resolve; open the VOD on Kick again
+for its current link.
 
 **Does this work on live streams?**
 No — this is for finished VODs and clips.
@@ -610,10 +659,6 @@ already gone from what it serves, so nothing downstream can recover it.
 It is the only ordering Twitch's clips endpoint reliably accepts — it is also
 what its own clips tab shows. Each entry still displays its date.
 
-**Why does a bare new-style id fail?**
-The UUIDv7 fallback needs to know which channel to search. Pass the full link.
-This is a Kick quirk; Twitch ids are plain numbers and work bare.
-
 **A bare channel name now asks which site — can I stop that?**
 Yes: name the site (`any-dl twitch somechannel`), or set `ANY_DL_PROVIDER` once.
 The question only exists because a name genuinely does not say where it lives.
@@ -623,9 +668,63 @@ No. Seeking happens at keyframe boundaries, so a cut can land a couple of second
 off. That's the trade-off for not re-encoding — pass the file through a re-encode
 afterwards if you need an exact cut.
 
+**The file is bigger than my disk. Can I take it in pieces?**
+Yes — `--split` saves it as several files instead of one:
+
+```bash
+any-dl <url> --split auto      # parts sized to fit the free disk
+any-dl <url> --split 2h        # two hours per part
+any-dl <url> --split 10GB      # about ten gigabytes per part
+```
+
+It downloads parts one after another, and stops with exit code `75` when the
+disk can no longer hold the next one. Move the finished parts somewhere else and
+run **the same command again** — it carries on from the next part.
+
+What is done is recorded in a `.parts.json` file beside the output, not worked
+out from which files are present, precisely because you are going to move the
+finished parts away. **Keep that file** until everything is downloaded; delete
+the parts freely. It disappears by itself once the last part is written.
+
+A 22-hour stream at 1080p60 is 87 GB, and assembling it needs twice that at
+once — which is why one file is not always an option.
+
+**How much free space do I need?**
+About twice the size of the finished file. The pieces are assembled into a
+`.part` file first, and ffmpeg writes the MP4 from it before the pieces are
+removed, so both exist at once. A 7-hour stream at 1080p60 is ~26 GB of video
+and therefore wants ~52 GB free.
+
+If you are on WSL, note that `df` inside Linux reports the virtual disk's own
+free space, which can be far more than the Windows drive backing it actually
+has. This tool can only see the former.
+
 **Can I resume an interrupted download?**
-Not currently. Ctrl+C finalises the container so the partial file stays playable,
-but restarting begins from the beginning (or use `--from` to skip ahead).
+Yes. Ctrl+C leaves a `.part` file beside the output and tells you so; run the
+same command again and it continues from the last piece it finished, re-fetching
+at most a couple of seconds. Running out of disk is the same story: free some
+space and run it again. Change the quality or the `--from` / `--to` range
+and it starts again, because that is a different set of pieces.
+
+**Can I run the same download twice at once?**
+No, and the tool now refuses to. Two runs share the `.part` file, the resume
+state and the parts register, and the last one to write any of them wins: one
+truncates the pieces the other is still assembling, ffmpeg reads a short file
+and exits successfully, and you get a part that is missing half an hour of video
+and recorded as finished. The second run stops with a message naming the process
+that holds the file. Use `--output` if you really want two copies.
+
+As a second net, the assembled file is measured against the pieces it was built
+from — a result materially shorter than its input is reported as a failure, and
+the pieces are kept so the next run can finish the job.
+
+**Does `--connections` make it faster?**
+Sometimes, and less than you would hope. On a fast line one connection already
+saturates it — eight was about 11% quicker end to end in testing here, and
+sixteen was no better than eight. It earns its keep where round trips rather
+than bandwidth are the limit. The reason to fetch pieces individually is
+resuming and retrying, not speed; `--connections 1` is a perfectly reasonable
+setting.
 
 **Why Chrome instead of a scraping library?**
 Because a library that gets through Cloudflare needs a real browser engine anyway.
@@ -673,7 +772,7 @@ where you live, consult a qualified lawyer.
 
 **Unofficial and unstable.** Neither site provides a public API for this, so the tool
 relies on endpoints that can change or disappear without notice — as already happened
-once with Kick's move to UUIDv7 ids. Expect occasional breakage.
+twice with Kick's changes to its video ids and endpoints. Expect occasional breakage.
 
 If you represent either site and would like this project changed or taken down,
 please open an issue.

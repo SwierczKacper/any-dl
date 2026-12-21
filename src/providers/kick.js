@@ -1,5 +1,6 @@
 import { fetchJson } from '../browser.js';
-import { isUuid, parseTimestamp, UserFacingError, uuidV7Timestamp } from '../util.js';
+import { getJson, postJson } from '../http.js';
+import { isUuid, UserFacingError, uuidV7Timestamp } from '../util.js';
 
 const API_BASE = 'https://kick.com/api';
 
@@ -80,79 +81,162 @@ function parseUrl(rawUrl) {
 	throw new UserFacingError(`Could not tell what this link points at: ${rawUrl}`);
 }
 
-/** Shape the different Kick payloads into one consistent object. */
-function normalizeVod({ id, source, livestream, channelName }) {
-	const durationMs = Number(livestream?.duration) || 0;
+/**
+ * Kick's web API. Unlike `kick.com/api`, it answers an ordinary request — no
+ * browser needed — provided it carries the header the site's own front end
+ * sends.
+ */
+const WEB_API = 'https://web.kick.com/api/v1';
+// The user-agent is deliberately not a browser's. Cloudflare in front of this
+// host checks that a client claiming to be Chrome also negotiates TLS like
+// Chrome, and Node's does not — a Chrome user-agent from Node gets a 403, while
+// an honest generic one is let through.
+const WEB_HEADERS = { 'x-app-platform': 'web', 'User-Agent': 'Mozilla/5.0' };
 
+/**
+ * The body the Kick player posts to ask for a VOD's playback URLs. Every field
+ * here is one the endpoint insists on: drop one and it answers 400. The values
+ * describe a player with no ad SDKs, which is what we are.
+ */
+export function playbackRequestBody(id, channel) {
 	return {
-		kind: 'vod',
-		id,
-		title: livestream?.session_title?.trim() || 'Untitled stream',
-		channel: channelName || livestream?.channel?.slug || livestream?.channel?.user?.username || 'kick',
-		startTime: livestream?.start_time || livestream?.created_at || null,
-		durationSec: durationMs > 0 ? durationMs / 1000 : null,
-		views: Number(livestream?.views ?? livestream?.viewer_count) || 0,
-		category: livestream?.categories?.[0]?.name || null,
-		masterUrl: source || livestream?.source || null,
+		video_player: {
+			player: {
+				player_name: 'web',
+				player_version: 'web',
+				player_software: 'IVS Player',
+				player_software_version: '1.56.2',
+			},
+			mux_sdk: { sdk_available: false },
+			pal_sdk: { sdk_available: false, nonce: '' },
+			datazoom_sdk: { sdk_available: false, datazoom_sdk_version: '', om_sdk_version: '' },
+			google_ads_sdk: { sdk_available: false },
+			ima_sdk: { sdk_available: false },
+		},
+		video_session: {
+			page_type: 'video',
+			player_remote_played: false,
+			enable_sampling: false,
+			url_path: channel ? `${channel}/videos/${id}` : `videos/${id}`,
+			autoplay_behaviour: 'click',
+			play_muted: false,
+			viewer_connection_type: '',
+		},
+		user_session: {
+			session_id: '',
+			player_device_id: 'unknown',
+			browser_lang: 'en',
+			non_personalised_ads: true,
+			gdpr: 0,
+		},
 	};
 }
 
-/** How far apart a UUIDv7 timestamp and a listed start_time may be and still count as the same stream. */
-const START_TIME_TOLERANCE_MS = 10_000;
-
-export async function getVideo(id, { channel } = {}) {
-	const data = await fetchJson(`${API_BASE}/v1/video/${encodeURIComponent(id)}`);
-
-	if (data?.source) {
-		return normalizeVod({ id: data.uuid ?? id, source: data.source, livestream: data.livestream });
-	}
-
-	// Newer links carry a UUIDv7 that the v1 endpoint does not know. Its embedded
-	// timestamp is the stream's start time, so we can find the same VOD in the
-	// channel listing instead.
-	const startedAt = uuidV7Timestamp(id);
-	if (startedAt && channel) {
-		const match = await findVodByStartTime(channel, startedAt);
-		if (match) return match;
-	}
-
-	throw new UserFacingError(
-		`VOD ${id} has no playable source.`,
-		startedAt && !channel
-			? 'Use the full link that includes the channel name, e.g. https://kick.com/<channel>/videos/<id>.'
-			: 'It may be private, deleted, or already pruned by Kick.'
-	);
+/**
+ * The plain IVS master playlist behind a playback answer.
+ *
+ * The answer's `vod` URL goes through an ad-insertion proxy whose playlists
+ * expire with the session. Its `thumbnail` URL, though, points into the same
+ * IVS recording as the old `source` field did — `…/media/thumbnails/…` sits
+ * next to `…/media/hls/master.m3u8` — and that playlist is the untouched
+ * recording, served to anyone. Fall back to the proxied URL only if the
+ * thumbnail ever stops having that shape.
+ */
+export function masterUrlFromPlayback(playback) {
+	const urls = playback?.playback_url ?? {};
+	const match = /^(https:\/\/[^?#]+\/media\/)thumbnails\//.exec(urls.thumbnail ?? '');
+	if (match) return `${match[1]}hls/master.m3u8`;
+	return urls.vod || null;
 }
 
-async function findVodByStartTime(channel, startedAt) {
-	const candidates = await getChannelVods(channel, { limit: 100 });
+async function requestPlayback(id, channel) {
+	try {
+		return await postJson(`${WEB_API}/stream/${encodeURIComponent(id)}/playback`, playbackRequestBody(id, channel), {
+			headers: { ...WEB_HEADERS, 'Content-Type': 'application/json' },
+		});
+	} catch (err) {
+		if (err.status === 400 || err.status === 404) {
+			throw new UserFacingError(
+				`VOD ${id} was not found on Kick.`,
+				'It may be private or deleted, or it expired — Kick keeps VODs for about 30 days.'
+			);
+		}
+		throw err;
+	}
+}
 
-	return candidates.find((vod) => {
-		const listed = parseTimestamp(vod.startTime);
-		return listed != null && Math.abs(listed.getTime() - startedAt.getTime()) <= START_TIME_TOLERANCE_MS;
-	});
+/** Shape a web API listing entry into the provider's common object. */
+export function normalizeVod(entry, channelName) {
+	return {
+		kind: 'vod',
+		id: entry.id,
+		title: entry.title?.trim() || 'Untitled stream',
+		channel: entry.channel?.slug || channelName || 'kick',
+		startTime: entry.start_time || null,
+		durationSec: Number(entry.duration) > 0 ? Number(entry.duration) : null,
+		views: Number(entry.viewer_count) || 0,
+		category: entry.category?.name || null,
+		masterUrl: null,
+	};
+}
+
+/** Kick's numeric channel id, which the web API wants in place of the slug. */
+async function channelId(channel) {
+	const data = await fetchJson(`${API_BASE}/v2/channels/${encodeURIComponent(channel)}`);
+	if (!data?.id) throw new UserFacingError(`Channel "${channel}" not found on Kick.`);
+	return data.id;
+}
+
+async function listVods(id) {
+	const data = await getJson(`${WEB_API}/channels/${id}/videos`, { headers: WEB_HEADERS });
+	return Array.isArray(data?.data) ? data.data : [];
+}
+
+export async function getVideo(id, { channel } = {}) {
+	const playback = await requestPlayback(id, channel);
+	const masterUrl = masterUrlFromPlayback(playback);
+	if (!masterUrl) throw new UserFacingError(`VOD ${id} has no playable source.`);
+
+	const session = playback.video_session ?? {};
+	const slug = channel || session.video_series;
+
+	// The playback answer has the title and length but not the start time or the
+	// view count; the channel listing has both, so use it when it can be had.
+	let listed;
+	if (session.creator_id) {
+		listed = (await listVods(session.creator_id).catch(() => [])).find((entry) => entry.id === id);
+	}
+	if (listed) return { ...normalizeVod(listed, slug), masterUrl };
+
+	// A Kick VOD id is a UUIDv7 whose timestamp is the stream's start time.
+	const startedAt = uuidV7Timestamp(id);
+	return {
+		kind: 'vod',
+		id,
+		title: session.video_title?.trim() || 'Untitled stream',
+		channel: slug || 'kick',
+		startTime: startedAt ? startedAt.toISOString() : null,
+		durationSec: Number(session.video_duration) > 0 ? Number(session.video_duration) : null,
+		views: 0,
+		category: null,
+		masterUrl,
+	};
+}
+
+/** A listing carries no stream URL; only the item actually chosen pays for one. */
+export async function resolvePlayable(media) {
+	if (media.masterUrl) return media;
+	const masterUrl = masterUrlFromPlayback(await requestPlayback(media.id, media.channel));
+	if (!masterUrl) throw new UserFacingError(`VOD ${media.id} has no playable source.`);
+	return { ...media, masterUrl };
 }
 
 export async function getChannelVods(channel, { limit = 20 } = {}) {
-	const data = await fetchJson(
-		`${API_BASE}/v2/channels/${encodeURIComponent(channel)}/videos?cursor=0&sort=date&time=all`
-	);
-
-	if (!Array.isArray(data)) {
-		throw new UserFacingError(`Channel "${channel}" not found, or it has no VODs.`);
-	}
-
-	return data
+	const entries = await listVods(await channelId(channel));
+	return entries
+		.filter((entry) => entry.id && !entry.is_live)
 		.slice(0, limit)
-		.map((entry) =>
-			normalizeVod({
-				id: entry.video?.uuid,
-				source: entry.source,
-				livestream: entry,
-				channelName: channel,
-			})
-		)
-		.filter((vod) => vod.masterUrl);
+		.map((entry) => normalizeVod(entry, channel));
 }
 
 export async function getChannelClips(channel, { limit = 20 } = {}) {
