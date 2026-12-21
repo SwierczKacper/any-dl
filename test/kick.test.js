@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { masterUrlFromPlayback, normalizeVod, parseTarget, playbackRequestBody } from '../src/providers/kick.js';
+import { ivsMasterFromSegment, masterUrlFromPlayback, normalizeVod, parseTarget, playbackRequestBody } from '../src/providers/kick.js';
 
 test('parseTarget reads a channel VOD link', () => {
 	assert.deepEqual(parseTarget('https://kick.com/xmerghani/videos/019fdd44-f600-7184-bf35-ff795a9b372c'), {
@@ -84,10 +84,20 @@ test('masterUrlFromPlayback takes the plain IVS playlist next to the thumbnails'
 	);
 });
 
-test('masterUrlFromPlayback falls back to the proxied playlist when the thumbnail has another shape', () => {
-	const playback = { playback_url: { thumbnail: 'https://example.test/x.webp', vod: 'https://web.kick.com/m.m3u8?init=abc' } };
-	assert.equal(masterUrlFromPlayback(playback), 'https://web.kick.com/m.m3u8?init=abc');
+test('masterUrlFromPlayback returns null when the thumbnail is missing or has another shape', () => {
+	// Seen on real VODs: an empty thumbnail. The proxy is read instead.
+	assert.equal(masterUrlFromPlayback({ playback_url: { thumbnail: '', vod: 'https://web.kick.com/m.m3u8?init=abc' } }), null);
+	assert.equal(masterUrlFromPlayback({ playback_url: { thumbnail: 'https://example.test/x.webp' } }), null);
 	assert.equal(masterUrlFromPlayback({}), null);
+});
+
+test('ivsMasterFromSegment finds the recording from a segment the proxy points at', () => {
+	assert.equal(
+		ivsMasterFromSegment('https://stream.kick.com/3c81249a5ce0/ivs/v1/196233775518/DsuAwCgUc9Bh/2026/12/19/19/34/vdzLpEZjMQAb/media/hls/1080p60/0.ts'),
+		'https://stream.kick.com/3c81249a5ce0/ivs/v1/196233775518/DsuAwCgUc9Bh/2026/12/19/19/34/vdzLpEZjMQAb/media/hls/master.m3u8'
+	);
+	assert.equal(ivsMasterFromSegment('https://ads.example.test/creative/seg1.ts'), null);
+	assert.equal(ivsMasterFromSegment(null), null);
 });
 
 test('playbackRequestBody carries the sections the endpoint refuses to do without', () => {

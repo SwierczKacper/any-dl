@@ -503,7 +503,9 @@ id and stopped putting the stream URL in its listings: the old endpoints now
 return an empty `source` or a 404. The site's own player instead posts to
 `web.kick.com/api/v1/stream/<id>/playback`, and so does this tool. The answer
 offers a playlist behind an ad-insertion proxy, but its thumbnail URL points into
-the plain recording, and the master playlist sits right next to it. That one is
+the plain recording, and the master playlist sits right next to it. Some VODs
+come back without a thumbnail; for those the proxy's own playlist is read, since
+its segments point straight into the same recording. Either way, that recording is
 what gets downloaded: the stream exactly as it was recorded, with nothing spliced
 in. The ids are UUIDv7, whose first 48 bits are the stream's start time, which
 fills in the date when the listing cannot be read. Twitch ids are plain numbers.
