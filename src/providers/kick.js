@@ -1,5 +1,5 @@
 import { fetchJson } from '../browser.js';
-import { getJson, postJson } from '../http.js';
+import { getJson, getText, postJson } from '../http.js';
 import { isUuid, UserFacingError, uuidV7Timestamp } from '../util.js';
 
 const API_BASE = 'https://kick.com/api';
@@ -133,20 +133,57 @@ export function playbackRequestBody(id, channel) {
 }
 
 /**
- * The plain IVS master playlist behind a playback answer.
+ * The plain IVS master playlist behind a playback answer, when the answer says
+ * where it is.
  *
  * The answer's `vod` URL goes through an ad-insertion proxy whose playlists
  * expire with the session. Its `thumbnail` URL, though, points into the same
  * IVS recording as the old `source` field did — `…/media/thumbnails/…` sits
  * next to `…/media/hls/master.m3u8` — and that playlist is the untouched
- * recording, served to anyone. Fall back to the proxied URL only if the
- * thumbnail ever stops having that shape.
+ * recording, served to anyone. Some VODs come back with no thumbnail at all;
+ * for those this returns null and `ivsMasterFromProxy` reads the proxy instead.
  */
 export function masterUrlFromPlayback(playback) {
 	const urls = playback?.playback_url ?? {};
 	const match = /^(https:\/\/[^?#]+\/media\/)thumbnails\//.exec(urls.thumbnail ?? '');
-	if (match) return `${match[1]}hls/master.m3u8`;
-	return urls.vod || null;
+	return match ? `${match[1]}hls/master.m3u8` : null;
+}
+
+/** `…/media/hls/<quality>/<n>.ts` → `…/media/hls/master.m3u8`, or null. */
+export function ivsMasterFromSegment(segmentUrl) {
+	const match = /^(https:\/\/[^?#]+\/media\/hls\/)[^/?#]+\/[^/?#]+\.ts(?:[?#]|$)/.exec(segmentUrl ?? '');
+	return match ? `${match[1]}master.m3u8` : null;
+}
+
+/** The first media URI in a playlist, resolved against where it came from. */
+function firstUri(playlist, base) {
+	const line = playlist.split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
+	return line ? new URL(line, base).href : null;
+}
+
+/**
+ * Find the IVS recording by reading the proxy's own playlists: its segment URLs
+ * point straight into it. Costs two small requests, and only for VODs whose
+ * playback answer carries no thumbnail. If the shape ever changes, the proxy
+ * URL itself is still playable — just with whatever the proxy inserts.
+ */
+async function ivsMasterFromProxy(vodUrl) {
+	if (!vodUrl) return null;
+	try {
+		// web.kick.com refuses a Chrome user-agent from a client whose TLS does not
+		// look like Chrome, which Node's does not.
+		const options = { headers: { 'User-Agent': WEB_HEADERS['User-Agent'] } };
+		const variant = firstUri(await getText(vodUrl, options), vodUrl);
+		if (!variant) return vodUrl;
+		const segment = firstUri(await getText(variant, options), variant);
+		return ivsMasterFromSegment(segment) ?? vodUrl;
+	} catch {
+		return vodUrl;
+	}
+}
+
+async function playableMaster(playback) {
+	return masterUrlFromPlayback(playback) ?? (await ivsMasterFromProxy(playback?.playback_url?.vod));
 }
 
 async function requestPlayback(id, channel) {
@@ -194,7 +231,7 @@ async function listVods(id) {
 
 export async function getVideo(id, { channel } = {}) {
 	const playback = await requestPlayback(id, channel);
-	const masterUrl = masterUrlFromPlayback(playback);
+	const masterUrl = await playableMaster(playback);
 	if (!masterUrl) throw new UserFacingError(`VOD ${id} has no playable source.`);
 
 	const session = playback.video_session ?? {};
@@ -226,7 +263,7 @@ export async function getVideo(id, { channel } = {}) {
 /** A listing carries no stream URL; only the item actually chosen pays for one. */
 export async function resolvePlayable(media) {
 	if (media.masterUrl) return media;
-	const masterUrl = masterUrlFromPlayback(await requestPlayback(media.id, media.channel));
+	const masterUrl = await playableMaster(await requestPlayback(media.id, media.channel));
 	if (!masterUrl) throw new UserFacingError(`VOD ${media.id} has no playable source.`);
 	return { ...media, masterUrl };
 }

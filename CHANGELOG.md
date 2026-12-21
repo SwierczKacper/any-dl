@@ -1,5 +1,14 @@
 # Changelog
 
+## 4.2.1
+
+- **Kick VODs without a thumbnail download again.** Some playback answers carry
+  no thumbnail, which is where 4.2.0 found the plain recording; it then fell
+  back to the ad-insertion proxy, which refuses Node's requests with HTTP 403.
+  The recording is now found through the proxy's playlist instead, whose
+  segments point straight into it. This is what kept the weekly live check
+  failing.
+
 ## 4.2.0
 
 - **Kick VODs download again.** In December 2026 Kick gave its VODs new ids and
