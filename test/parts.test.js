@@ -10,6 +10,7 @@ import {
 	parseSplit,
 	partFilename,
 	planParts,
+	registryComplete,
 	registryPath,
 	registrySignature,
 	saveRegistry,
@@ -176,4 +177,12 @@ test('a register survives its parts being moved away', async () => {
 	} finally {
 		await rm(directory, { recursive: true, force: true });
 	}
+});
+
+test('registryComplete is true only when every part is done', () => {
+	const parts = (...done) => ({ parts: done.map((d, i) => ({ index: i + 1, done: d })) });
+	assert.equal(registryComplete(parts(true, true, true)), true);
+	assert.equal(registryComplete(parts(true, false, true)), false);
+	assert.equal(registryComplete({ parts: [] }), false);
+	assert.equal(registryComplete(null), false);
 });

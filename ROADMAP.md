@@ -26,13 +26,6 @@ Want one that is not listed? Ask — the order is not fixed.
 
 ## Features
 
-- **Telling a finished `--split` run from one that never started.** The parts
-  register is deleted once every part is saved, so a script driving the tool
-  sees the same thing after success as before the first run, and a wrapper that
-  checks the register to decide what to do next starts the whole stream again.
-  Keeping the register with every part marked done, or leaving a small marker
-  beside the parts, would let a caller tell the two apart without parsing
-  messages meant for people.
 - **Recording a stream while it is still live**, rather than waiting for the
   broadcast to end and become a VOD. The natural companion is waiting for a
   channel to come online and starting by itself, which turns the tool into

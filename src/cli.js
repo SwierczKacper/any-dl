@@ -18,7 +18,7 @@ import {
 	planParts,
 	registryPath,
 	registrySignature,
-	removeRegistry,
+	registryComplete,
 	saveRegistry,
 } from './parts.js';
 import { confirm, input, isInteractive, select } from './prompt.js';
@@ -551,6 +551,15 @@ async function downloadInParts({ sourceUrl, outputDir, outputName, from, to, med
 	const total = registry.parts.length;
 	const finished = registry.parts.filter((part) => part.done).length;
 
+	// A finished run keeps its register, so running the same command again does
+	// not quietly fetch the whole stream a second time — and a script driving the
+	// tool can tell "finished" from "never started".
+	if (registryComplete(registry)) {
+		success(`All ${total} parts were already saved.`);
+		info(`To download them again, delete ${registryFile} and run the same command.`);
+		return 0;
+	}
+
 	info(
 		finished > 0
 			? `${total} parts of about ${formatDuration(splitSeconds)}, ${finished} already done.`
@@ -607,8 +616,8 @@ async function downloadInParts({ sourceUrl, outputDir, outputName, from, to, med
 		process.stderr.write('\n');
 	}
 
-	// Nothing left to remember once every part is on disk.
-	await removeRegistry(registryFile);
+	registry.complete = true;
+	await saveRegistry(registryFile, registry);
 	success(`All ${total} parts saved in ${outputDir}`);
 	return 0;
 }
