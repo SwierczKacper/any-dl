@@ -79,8 +79,24 @@ function parseProgressChunk(text) {
 	return stats;
 }
 
+/**
+ * The details written into the MP4 itself, so a file moved out of its folder
+ * still says what it is: title, channel, the day it was streamed and the page it
+ * came from. ffmpeg maps these onto the MP4 tags players show (title, artist,
+ * date, comment). A part of a split download says which part it is.
+ */
+export function fileMetadata({ title, channel, startTime, webUrl, part = null, parts = null }) {
+	const date = typeof startTime === 'string' ? startTime.slice(0, 10) : null;
+	return {
+		title: part && parts ? `${title ?? ''} (part ${part}/${parts})`.trim() : title,
+		artist: channel,
+		date: /^\d{4}-\d{2}-\d{2}$/.test(date ?? '') ? date : null,
+		comment: webUrl,
+	};
+}
+
 /** Exported so the argument construction — notably the --from/--to maths — is testable. */
-export function buildArgs({ url, output, from, to, faststart }) {
+export function buildArgs({ url, output, from, to, faststart, metadata }) {
 	const args = ['-hide_banner', '-loglevel', 'error'];
 
 	// Long VODs are streamed over HTTP for hours; survive transient drops. These
@@ -105,6 +121,10 @@ export function buildArgs({ url, output, from, to, faststart }) {
 	args.push('-c', 'copy');
 	if (faststart) args.push('-movflags', '+faststart');
 
+	for (const [key, value] of Object.entries(metadata ?? {})) {
+		if (value != null && value !== '') args.push('-metadata', `${key}=${value}`);
+	}
+
 	args.push('-progress', 'pipe:1', '-nostats', '-y', output);
 
 	return args;
@@ -116,9 +136,9 @@ export function buildArgs({ url, output, from, to, faststart }) {
  * onProgress receives { seconds, bytes, speed, ratio } where ratio is null
  * when the total duration is unknown.
  */
-export function download({ url, output, durationSec, from, to, faststart = false, onProgress }) {
+export function download({ url, output, durationSec, from, to, faststart = false, metadata, onProgress }) {
 	const ffmpegPath = requireFfmpeg();
-	const args = buildArgs({ url, output, from, to, faststart });
+	const args = buildArgs({ url, output, from, to, faststart, metadata });
 
 	const expectedDuration =
 		to != null ? to - (from ?? 0) : durationSec != null ? durationSec - (from ?? 0) : null;

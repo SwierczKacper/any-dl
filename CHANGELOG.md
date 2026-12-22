@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **The title, channel, stream date and source link are written into the MP4.**
+  Players and file managers show them, and a file moved out of its folder still
+  says what it is. Parts of a `--split` download carry "(part 3/21)" in the
+  title.
 - **Running a finished `--split` download again no longer starts it over.** The
   parts register used to be deleted once the last part was saved, so the same
   command afterwards fetched the whole stream a second time. It now stays,

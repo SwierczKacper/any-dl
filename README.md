@@ -147,6 +147,8 @@ This one:
   command again, and it carries on from the piece it reached
 - **Retries a single failed piece** rather than losing hours of transfer to one
   bad response
+- **Labels the file itself** with the title, channel, stream date and source
+  link, so it still says what it is after being moved or renamed
 
 ---
 

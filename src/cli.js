@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { HELP_TEXT, parseArgs } from './args.js';
 import { listingToJson, mediaToJson } from './contract.js';
 import { discardPartial, downloadSegments } from './downloader.js';
-import { download, remuxFellShort } from './ffmpeg.js';
+import { download, fileMetadata, remuxFellShort } from './ffmpeg.js';
 import { describeVariant, estimateBytes, getVariants, selectVariant } from './hls.js';
 import { acquireLock } from './lock.js';
 import { getSegments, selectSegmentRange } from './segments.js';
@@ -353,6 +353,7 @@ async function downloadStream({
 	reporter,
 	progressMode,
 	estimatedBytes,
+	metadata,
 }) {
 	const { segments, totalSeconds } = await getSegments(playlistUrl);
 	const { segments: wanted, leadingSeconds } = selectSegmentRange(segments, { from, to });
@@ -404,6 +405,7 @@ async function downloadStream({
 		from: leadingSeconds > 0 ? leadingSeconds : null,
 		to: sliceSeconds > 0 && (from != null || to != null) ? leadingSeconds + sliceSeconds : null,
 		faststart,
+		metadata,
 		onProgress: combining.onProgress,
 	});
 
@@ -438,7 +440,8 @@ async function downloadStream({
  * progress display to the empty-file check is identical whether a download is
  * one file or the ninth of eighteen.
  */
-async function fetchRange({ isStream, sourceUrl, outputPath, from, to, media, options, estimate, provider }) {
+async function fetchRange({ isStream, sourceUrl, outputPath, from, to, media, options, estimate, provider, part = null, parts = null }) {
+	const metadata = fileMetadata({ ...media, webUrl: provider.webUrl(media), part, parts });
 	const sliceSeconds = (to ?? media.durationSec ?? 0) - (from ?? 0);
 
 	const reporter = makeProgressReporter({
@@ -466,6 +469,7 @@ async function fetchRange({ isStream, sourceUrl, outputPath, from, to, media, op
 				reporter,
 				progressMode: options.progress,
 				estimatedBytes: estimate,
+				metadata,
 			})
 		: await download({
 				url: sourceUrl,
@@ -474,6 +478,7 @@ async function fetchRange({ isStream, sourceUrl, outputPath, from, to, media, op
 				from,
 				to,
 				faststart: options.faststart,
+				metadata,
 				onProgress: reporter.onProgress,
 			});
 
@@ -599,6 +604,8 @@ async function downloadInParts({ sourceUrl, outputDir, outputName, from, to, med
 			options,
 			estimate,
 			provider,
+			part: part.index,
+			parts: total,
 		});
 
 		if (result.interrupted) {

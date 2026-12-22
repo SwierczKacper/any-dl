@@ -48,8 +48,6 @@ Want one that is not listed? Ask — the order is not fixed.
 - **Chapters.** A Twitch VOD is marked up with what was played and when, and
   those markers are there for the asking — enough to list them, to jump to one,
   or to cut a long stream into a file per game.
-- **Writing the details into the file itself**, so a title, a date and the
-  original link survive being moved out of the folder they were downloaded to.
 - **Completions for the shell**, so channels, flags and quality names can be
   finished with Tab.
 - **Batch input** — a file of links, or every VOD on a channel.

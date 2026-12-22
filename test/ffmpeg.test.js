@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 
-import { buildArgs, download, findFfmpeg, isUsingBundledFfmpeg, remuxFellShort } from '../src/ffmpeg.js';
+import { buildArgs, download, fileMetadata, findFfmpeg, isUsingBundledFfmpeg, remuxFellShort } from '../src/ffmpeg.js';
 
 const BASE = { url: 'https://cdn.example.com/playlist.m3u8', output: 'out.mp4' };
 
@@ -191,4 +191,21 @@ test('remuxFellShort catches a part truncated mid-remux', () => {
 	// The tolerance scales, but never below a floor that short ranges need.
 	assert.equal(remuxFellShort(100, 120), true);
 	assert.equal(remuxFellShort(110, 120), false);
+});
+
+test('buildArgs writes the metadata it is given and skips empty values', () => {
+	const args = buildArgs({ ...BASE, metadata: { title: 'Day 4', artist: 'xmerghani', date: null, comment: '' } });
+	const pairs = args.flatMap((arg, i) => (arg === '-metadata' ? [args[i + 1]] : []));
+	assert.deepEqual(pairs, ['title=Day 4', 'artist=xmerghani']);
+	// Before the output, or ffmpeg would treat them as options for nothing.
+	assert.ok(args.indexOf('-metadata') < args.indexOf('out.mp4'));
+});
+
+test('fileMetadata names the title, channel, stream day and source page', () => {
+	assert.deepEqual(
+		fileMetadata({ title: 'GTA VI', channel: 'xmerghani', startTime: '2026-11-21T15:07:00Z', webUrl: 'https://kick.com/x/videos/1' }),
+		{ title: 'GTA VI', artist: 'xmerghani', date: '2026-11-21', comment: 'https://kick.com/x/videos/1' }
+	);
+	assert.equal(fileMetadata({ title: 'GTA VI', part: 3, parts: 21 }).title, 'GTA VI (part 3/21)');
+	assert.equal(fileMetadata({ title: 'x', startTime: null }).date, null);
 });
