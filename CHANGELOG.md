@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Running a finished `--split` download again no longer starts it over.** The
+  parts register used to be deleted once the last part was saved, so the same
+  command afterwards fetched the whole stream a second time. It now stays,
+  marked complete, the run says all parts were already saved, and a script can
+  read it to tell a finished run from one that never started. Delete it to
+  download again.
+
 ## 4.2.1
 
 - **Kick VODs without a thumbnail download again.** Some playback answers carry

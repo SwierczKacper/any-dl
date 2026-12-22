@@ -686,7 +686,10 @@ run **the same command again** — it carries on from the next part.
 What is done is recorded in a `.parts.json` file beside the output, not worked
 out from which files are present, precisely because you are going to move the
 finished parts away. **Keep that file** until everything is downloaded; delete
-the parts freely. It disappears by itself once the last part is written.
+the parts freely. Once the last part is written it stays behind, marked
+complete: running the same command again then says so instead of downloading
+the stream a second time, and a script can read it to tell a finished run from
+one that never started. Delete it to download everything again.
 
 A 22-hour stream at 1080p60 is 87 GB, and assembling it needs twice that at
 once — which is why one file is not always an option.

@@ -163,6 +163,11 @@ export async function saveRegistry(path, registry) {
 	await writeFile(path, `${JSON.stringify(registry, null, 2)}\n`);
 }
 
+/** Every part saved: the register a finished run leaves behind. */
+export function registryComplete(registry) {
+	return Boolean(registry?.parts?.length) && registry.parts.every((part) => part.done);
+}
+
 export async function removeRegistry(path) {
 	await rm(path, { force: true });
 }
