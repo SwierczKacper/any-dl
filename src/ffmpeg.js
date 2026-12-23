@@ -87,12 +87,14 @@ function parseProgressChunk(text) {
  * The details written into the MP4 itself, so a file moved out of its folder
  * still says what it is: title, channel, the day it was streamed and the page it
  * came from. ffmpeg maps these onto the MP4 tags players show (title, artist,
- * date, comment). A part of a split download says which part it is.
+ * date, comment). A part of a split download says which part it is, and a part
+ * cut at a chapter also says which game it holds.
  */
-export function fileMetadata({ title, channel, startTime, webUrl, part = null, parts = null }) {
+export function fileMetadata({ title, channel, startTime, webUrl, part = null, parts = null, chapter = null }) {
 	const date = typeof startTime === 'string' ? startTime.slice(0, 10) : null;
+	const which = chapter ? `part ${part}/${parts}: ${chapter}` : `part ${part}/${parts}`;
 	return {
-		title: part && parts ? `${title ?? ''} (part ${part}/${parts})`.trim() : title,
+		title: part && parts ? `${title ?? ''} (${which})`.trim() : title,
 		artist: channel,
 		date: /^\d{4}-\d{2}-\d{2}$/.test(date ?? '') ? date : null,
 		comment: webUrl,

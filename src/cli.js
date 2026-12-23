@@ -15,8 +15,10 @@ import { getSegments, selectSegmentRange } from './segments.js';
 import {
 	hasRoomFor,
 	loadRegistry,
+	isChapterSplit,
 	parseSplit,
 	partFilename,
+	planChapterParts,
 	planParts,
 	registryPath,
 	registrySignature,
@@ -450,8 +452,21 @@ async function downloadStream({
  * progress display to the empty-file check is identical whether a download is
  * one file or the ninth of eighteen.
  */
-async function fetchRange({ isStream, sourceUrl, outputPath, from, to, media, options, estimate, provider, part = null, parts = null }) {
-	const metadata = fileMetadata({ ...media, webUrl: provider.webUrl(media), part, parts });
+async function fetchRange({
+	isStream,
+	sourceUrl,
+	outputPath,
+	from,
+	to,
+	media,
+	options,
+	estimate,
+	provider,
+	part = null,
+	parts = null,
+	chapter = null,
+}) {
+	const metadata = fileMetadata({ ...media, webUrl: provider.webUrl(media), part, parts, chapter });
 	const sliceSeconds = (to ?? media.durationSec ?? 0) - (from ?? 0);
 	// Measured against the whole VOD; the file starts at `from`, so they move with
 	// it, and a part keeps only the ones that fall inside it.
@@ -533,11 +548,14 @@ async function fetchRange({ isStream, sourceUrl, outputPath, from, to, media, op
  * register is the one file that must not be deleted along with them.
  */
 async function downloadInParts({ sourceUrl, outputDir, outputName, from, to, media, options, variant, provider }) {
+	const byChapter = isChapterSplit(options.split);
 	const bytesPerSecond = variant?.bandwidth ? variant.bandwidth / 8 : null;
-	const splitSeconds = parseSplit(options.split, {
-		bytesPerSecond,
-		freeBytes: freeSpaceBytes(outputDir),
-	});
+	const splitSeconds = byChapter
+		? null
+		: parseSplit(options.split, {
+				bytesPerSecond,
+				freeBytes: freeSpaceBytes(outputDir),
+			});
 
 	const rangeFrom = from ?? 0;
 	const rangeTo = to ?? media.durationSec;
@@ -555,6 +573,7 @@ async function downloadInParts({ sourceUrl, outputDir, outputName, from, to, med
 		quality: variant?.name,
 		from: rangeFrom,
 		to: rangeTo,
+		mode: byChapter ? 'chapters' : null,
 	});
 
 	let registry = await loadRegistry(registryFile, signature);
@@ -563,7 +582,10 @@ async function downloadInParts({ sourceUrl, outputDir, outputName, from, to, med
 			version: 1,
 			signature,
 			quality: variant?.name ?? null,
-			parts: planParts({ from: rangeFrom, to: rangeTo, splitSeconds }).map((part) => ({ ...part, done: false })),
+			parts: (byChapter
+				? planChapterParts({ chapters: media.chapters, from: rangeFrom, to: rangeTo })
+				: planParts({ from: rangeFrom, to: rangeTo, splitSeconds })
+			).map((part) => ({ ...part, done: false })),
 		};
 		await saveRegistry(registryFile, registry);
 	}
@@ -580,11 +602,8 @@ async function downloadInParts({ sourceUrl, outputDir, outputName, from, to, med
 		return 0;
 	}
 
-	info(
-		finished > 0
-			? `${total} parts of about ${formatDuration(splitSeconds)}, ${finished} already done.`
-			: `Splitting into ${total} parts of about ${formatDuration(splitSeconds)}.`
-	);
+	const shape = byChapter ? ', one per chapter' : ` of about ${formatDuration(splitSeconds)}`;
+	info(finished > 0 ? `${total} parts${shape}, ${finished} already done.` : `Splitting into ${total} parts${shape}.`);
 	process.stderr.write('\n');
 
 	for (const part of registry.parts) {
@@ -604,10 +623,13 @@ async function downloadInParts({ sourceUrl, outputDir, outputName, from, to, med
 			return 75;
 		}
 
-		const name = partFilename(outputName, part.index, total);
+		// The title comes from the register, so a resumed run names the remaining
+		// parts exactly as the first run planned them.
+		const name = partFilename(outputName, part.index, total, part.title);
 		const partPath = join(outputDir, name);
 
-		info(`${c.bold(`Part ${part.index}/${total}`)}   ${formatDuration(part.from)} → ${formatDuration(part.to)}`);
+		const game = part.title ? `   ${part.title}` : '';
+		info(`${c.bold(`Part ${part.index}/${total}`)}   ${formatDuration(part.from)} → ${formatDuration(part.to)}${game}`);
 
 		const result = await fetchRange({
 			isStream: true,
@@ -621,6 +643,7 @@ async function downloadInParts({ sourceUrl, outputDir, outputName, from, to, med
 			provider,
 			part: part.index,
 			parts: total,
+			chapter: part.title ?? null,
 		});
 
 		if (result.interrupted) {
@@ -734,6 +757,12 @@ export async function run(argv) {
 		throw new UserFacingError(
 			`--from (${formatDuration(from)}) is past the end of the video (${formatDuration(media.durationSec)}).`
 		);
+	}
+
+	// Planned once here only to fail early: a VOD with nothing to split by should
+	// say so before the quality picker and the confirmation, not after them.
+	if (isChapterSplit(options.split)) {
+		planChapterParts({ chapters: media.chapters, from: from ?? 0, to: to ?? media.durationSec ?? null });
 	}
 
 	const outputDir = resolveOutputDir({

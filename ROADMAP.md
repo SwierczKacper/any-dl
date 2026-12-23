@@ -42,10 +42,10 @@ Want one that is not listed? Ask — the order is not fixed.
   whenever a run starts.
 - **Cutting a clip out of a VOD** more directly than `--from` / `--to` — for
   example giving a length instead of an end timestamp.
-- **Cutting a stream into a file per game.** Twitch's chapters are already
-  read, listed and written into the MP4; what remains is using them to choose
-  the range — a part per chapter, or "just the Exodus bit" by name instead of
-  by timestamps.
+- **Choosing a range by chapter name.** `--split chapters` already saves a file
+  per game; what remains is picking one game — "just the Exodus bit" — by name
+  instead of by timestamps, which would also let `--split chapters` keep only
+  some of the games.
 - **Completing more channel names with Tab.** Completion now offers the
   channels already downloaded into their own folder under `$ANY_DL_DIR`
   (`--channel-dir`, or a template starting with `{channel}/`); channels saved
@@ -98,6 +98,9 @@ Not planned — things worth looking into, kept here so they are not lost. Each
 needs someone to work out whether it is possible and whether it is worth doing
 before it becomes anything more than a line in this section.
 
+- **Chapters for Kick.** Kick has no chapter markers, so `--split chapters`
+  works on Twitch only. A channel's category changes while it is live, and
+  whether any trace of that survives into the VOD has not been looked into.
 - **Reaching a broadcast that is no longer listed.** Deleted and unlisted
   streams often stay on the CDN for a while after they stop being linked
   anywhere, and other tools go looking for them by reconstructing the address

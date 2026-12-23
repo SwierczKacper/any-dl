@@ -1,5 +1,6 @@
 import { readFile, writeFile, rm } from 'node:fs/promises';
-import { UserFacingError } from './util.js';
+import { chaptersInRange } from './chapters.js';
+import { sanitizeFilename, UserFacingError } from './util.js';
 
 /**
  * Splitting one long download into several files.
@@ -47,7 +48,7 @@ const UNITS = {
  */
 export function parseSplit(value, { bytesPerSecond = null, freeBytes = null } = {}) {
 	const wanted = String(value ?? '').trim().toLowerCase();
-	if (!wanted) throw new UserFacingError('--split needs a value, e.g. 2h, 10GB, or auto.');
+	if (!wanted) throw new UserFacingError('--split needs a value, e.g. 2h, 10GB, auto, or chapters.');
 
 	if (wanted === 'auto') {
 		if (!bytesPerSecond || !freeBytes) {
@@ -95,7 +96,7 @@ export function parseSplit(value, { bytesPerSecond = null, freeBytes = null } = 
 
 	throw new UserFacingError(
 		`--split does not understand "${value}".`,
-		'Use a duration (2h, 90m), a size (10GB), or auto.'
+		'Use a duration (2h, 90m), a size (10GB), auto, or chapters.'
 	);
 }
 
@@ -130,9 +131,76 @@ export function planParts({ from = 0, to, splitSeconds }) {
 	return parts;
 }
 
-/** Identifies the download a register belongs to, so an unrelated one is refused. */
-export function registrySignature({ provider, id, quality, from, to }) {
-	return [provider, id, quality ?? 'default', Math.round(from ?? 0), Math.round(to ?? 0)].join(':');
+/** `--split chapters`: one part per chapter instead of one per stretch of time. */
+export function isChapterSplit(value) {
+	return String(value ?? '').trim().toLowerCase() === 'chapters';
+}
+
+// A chapter this short is a game picked and dropped again a moment later. As a
+// file of its own it is hardly worth having, and one shorter than the gap
+// between keyframes comes out of ffmpeg empty, which would stop the run.
+const SHORTEST_CHAPTER_PART = 10;
+
+/**
+ * Cut [from, to) at the chapter boundaries: one part per chapter, each carrying
+ * the chapter's title so the file can be named after the game.
+ *
+ * Chapters are measured against the whole VOD, and so are the parts — the same
+ * shape planParts() produces, so the rest of the machinery cannot tell them
+ * apart. A chapter cut by either edge of the range is shortened, not dropped,
+ * and one under SHORTEST_CHAPTER_PART is folded into its neighbour.
+ */
+export function planChapterParts({ chapters, from = 0, to = null }) {
+	if (!chapters?.length) {
+		throw new UserFacingError(
+			'This video has no chapters to split by.',
+			'Twitch only marks chapters when the game changes during a stream, and Kick has none. Split by time instead, e.g. --split 2h.'
+		);
+	}
+
+	const start = from ?? 0;
+	const inRange = chaptersInRange(chapters, { from: start, to }).map((chapter) => ({
+		title: chapter.title,
+		from: start + chapter.startSec,
+		to: start + chapter.startSec + chapter.durationSec,
+	}));
+
+	if (inRange.length === 0) {
+		throw new UserFacingError(
+			'None of the chapters fall inside the --from / --to range.',
+			'Widen the range, or split by time instead, e.g. --split 2h.'
+		);
+	}
+
+	const parts = [];
+	for (const chapter of inRange) {
+		const previous = parts.at(-1);
+		if (previous && chapter.to - chapter.from < SHORTEST_CHAPTER_PART) {
+			previous.to = chapter.to;
+		} else if (previous && previous.to - previous.from < SHORTEST_CHAPTER_PART) {
+			// Only the first part can still be this short: everything after it was
+			// folded backwards already. It goes forwards into the next one instead.
+			previous.to = chapter.to;
+			previous.title = chapter.title;
+		} else {
+			parts.push({ ...chapter });
+		}
+	}
+
+	return parts.map((part, i) => ({ index: i + 1, from: part.from, to: part.to, title: part.title }));
+}
+
+/**
+ * Identifies the download a register belongs to, so an unrelated one is refused.
+ *
+ * `mode` is only added for a plan that is not by time. A time-based signature
+ * must stay exactly what it has always been, or every register already on disk
+ * would stop matching and its download would start over.
+ */
+export function registrySignature({ provider, id, quality, from, to, mode = null }) {
+	const fields = [provider, id, quality ?? 'default', Math.round(from ?? 0), Math.round(to ?? 0)];
+	if (mode) fields.push(mode);
+	return fields.join(':');
 }
 
 export function registryPath(outputPath) {
@@ -177,11 +245,16 @@ export async function removeRegistry(path) {
  *
  * Numbers are padded to the width of the largest, so the parts sort correctly
  * in a file manager — which is how they will be watched.
+ *
+ * A part cut at a chapter adds the chapter's title: "<base> - part 03 -
+ * Exodus.mp4". Without a title the name is exactly what it has always been —
+ * registers and finished parts on disk are matched by it.
  */
-export function partFilename(baseName, index, total) {
+export function partFilename(baseName, index, total, title = null) {
 	const base = baseName.replace(/\.mp4$/i, '');
 	const width = Math.max(2, String(total).length);
-	return `${base} - part ${String(index).padStart(width, '0')}.mp4`;
+	const label = title ? sanitizeFilename(title, 60, '') : '';
+	return `${base} - part ${String(index).padStart(width, '0')}${label ? ` - ${label}` : ''}.mp4`;
 }
 
 /** Whether there is room for one more part, given what it is expected to weigh. */
