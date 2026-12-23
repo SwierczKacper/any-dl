@@ -159,10 +159,11 @@ This one:
   match
 - **Saves a file per game** with `--split chapters`: each Twitch chapter
   becomes its own part, named and titled after the game
-- **Downloads in bulk** — every VOD of a channel with `--all`, or a file of
-  links with `--batch`. What is already saved is skipped, so running the same
-  command again fetches only what is new, and one broken link does not stop
-  the rest
+- **Downloads in bulk** — every VOD of a channel with `--all`, every clip
+  with `--clips --all` (by views or by date, above a view count, within a
+  period), or a file of links with `--batch`. What is already saved is
+  skipped, so running the same command again fetches only what is new, and
+  one broken link does not stop the rest
 - **Takes a stream bigger than your disk in parts** with `--split`, and when
   the free space changes halfway, `--replan` re-cuts only the parts still to
   come
@@ -344,9 +345,12 @@ export ANY_DL_PROVIDER=twitch
 | `--to <time>` | stop at this position |
 | `--clips` | work on the channel's clips instead of its VODs |
 | `-l, --list` | print the channel's VODs/clips and exit |
-| `-n, --limit <n>` | how many entries to list (default: 20); with `--all`, take only the newest n |
-| `--all` | download every VOD of a channel, oldest first, skipping the ones already saved — see [Downloading in bulk](#downloading-in-bulk) |
-| `--since <date>` | with `--all`, only VODs from this date on (`YYYY-MM-DD`, local time) |
+| `-n, --limit <n>` | how many entries to list (default: 20); with `--all`, take only the newest n (with `--clips`, the first n in `--sort` order) |
+| `--all` | download every VOD of a channel, oldest first, skipping the ones already saved; with `--clips`, every clip — see [Downloading in bulk](#downloading-in-bulk) |
+| `--since <date>` | with `--all` or `--clips`, only VODs or clips from this date on (`YYYY-MM-DD`, local time) |
+| `--sort <order>` | with `--clips`: `views` (default, most viewed first) or `date` (newest first) — Twitch lists by views only, see [A channel's clips](#a-channels-clips) |
+| `--period <p>` | with `--clips`: `day`, `week`, `month` or `all` (default; with `--since`, the shortest period that reaches back to it) |
+| `--min-views <n>` | with `--clips`: only clips with at least n views |
 | `-a, --batch <file>` | download every link in a file, one per line; blank lines and `#` comments are skipped, `-` reads stdin |
 | `--faststart` | move the MP4 index to the front — nicer for streaming, slow on huge files |
 | `--connections <n>` | how many pieces to fetch at once, 1–16 (default: 8) |
@@ -389,6 +393,9 @@ any-dl kick xqc --list -n 10
 # Everything a channel streamed this month; run it again tomorrow for the new ones
 any-dl twitch somechannel --all --since 2026-12-01 -q 720p60 -d ~/Videos
 
+# This month's clips with at least 1,000 views, most viewed first
+any-dl kick somechannel --clips --all --period month --min-views 1000 -d ~/Videos
+
 # A list of links, one per line
 any-dl --batch links.txt -d ~/Videos
 
@@ -401,7 +408,8 @@ any-dl <url> --json | jq -r .sourceUrl
 Two ways to hand over more than one item. **`--batch <file>`** takes a text
 file of links, one per line — blank lines and lines starting with `#` are
 skipped, and `-` reads the list from stdin. **`--all`** takes every VOD a
-channel still has listed:
+channel still has listed, or with `--clips` its clips (see
+[A channel's clips](#a-channels-clips)):
 
 ```bash
 any-dl --batch links.txt -d ~/Videos -q 720p60
@@ -475,8 +483,89 @@ and the next one adds the new ones at the end. `--limit n` keeps the newest n �
 the same ones `--list -n n` shows — and `--since` drops anything that started
 before that date, read in local time like the dates in file names. Twitch lists
 at most a channel's newest 100 VODs and refuses to page further, which `--all`
-says when it happens. `--all` works on VODs only; clips are a different
-problem — see the [roadmap](ROADMAP.md).
+says when it happens.
+
+#### A channel's clips
+
+`--clips --all` takes a channel's clips, narrowed and ordered: `--sort views`
+(the default, most viewed first) or `--sort date` (newest first),
+`--min-views n` for a floor, `--period day|week|month|all` for the sites' own
+buckets, and `--since YYYY-MM-DD` on top of that. `--limit n` keeps the first n
+in that order. The same options work with `--clips --list`, which shows exactly
+what `--all` would take.
+
+```bash
+any-dl twitch xqc --clips --all --sort date --period week --min-views 20000 -n 2 -d ~/Videos
+```
+
+```
+› Fetching clips for xqc (past week, newest first, at least 20,000 views)…
+! Twitch cannot list clips by date, so these are the most viewed of the period (at most 100), put in date order here.
+› 2 of the 91 clips listed match --min-views/--since/--limit.
+› 2 items to download.
+› No --quality given, so each item is taken in the best quality it has.
+
+› [1/2] 2026-12-19 BAND (57,256 views)
+
+› BAND
+› 2026-12-19 23:31 · 00:00:29 · Just Chatting · 57,256 views
+› File:    ~/Videos/xqc - 2026-12-19 - BAND [TangentialSarcasticGrouseRickroll-AdAofb-7MbFT0jPx].mp4
+
+› Quality: 1080p
+✓ Saved ~/Videos/xqc - 2026-12-19 - BAND [TangentialSarcasticGrouseRickroll-AdAofb-7MbFT0jPx].mp4 (26.2 MB)
+
+› [2/2] 2026-12-19 ANALYZE (48,030 views)
+
+› ANALYZE
+› 2026-12-19 23:10 · 00:00:41 · Just Chatting · 48,030 views
+› File:    ~/Videos/xqc - 2026-12-19 - ANALYZE [SolidPluckyCheetahDxCat-WGOlqmXG90xEC657].mp4
+
+› Quality: 1080p
+› 00:00:31 · 28.8 MB · 6.8x realtime
+✓ Saved ~/Videos/xqc - 2026-12-19 - ANALYZE [SolidPluckyCheetahDxCat-WGOlqmXG90xEC657].mp4 (37.5 MB)
+
+✓ Done: 2 saved, 0 already present, 0 failed (of 2).
+```
+
+Running it again passes over what is there:
+
+```
+› Fetching clips for xqc (past week, newest first, at least 20,000 views)…
+! Twitch cannot list clips by date, so these are the most viewed of the period (at most 100), put in date order here.
+› 2 of the 91 clips listed match --min-views/--since/--limit.
+› 2 items to download.
+› No --quality given, so each item is taken in the best quality it has.
+
+› [1/2] 2026-12-19 BAND (57,256 views)
+› Already saved: ~/Videos/xqc - 2026-12-19 - BAND [TangentialSarcasticGrouseRickroll-AdAofb-7MbFT0jPx].mp4
+
+› [2/2] 2026-12-19 ANALYZE (48,030 views)
+› Already saved: ~/Videos/xqc - 2026-12-19 - ANALYZE [SolidPluckyCheetahDxCat-WGOlqmXG90xEC657].mp4
+
+✓ Done: 0 saved, 2 already present, 0 failed (of 2).
+```
+
+"All clips" is not the same thing on both sites, and the tool says which limit
+is the site's:
+
+- **Kick** sorts by views or by date and pages through everything, a page of 20
+  at a time with a short pause between pages. With `--min-views` on a views
+  listing, or `--since` on a date listing, it stops as soon as the rest cannot
+  qualify. If Kick starts refusing requests part way (HTTP 429), the run waits
+  and retries, then carries on with what it listed and says how far it got.
+- **Twitch** sorts by views only — asking it for newest first is refused — and
+  gives only the first page, at most 100 clips of a period: the next page is
+  answered with an integrity check that needs a signed request from its own
+  player. `--sort date` therefore re-orders those 100, and says so; when more
+  clips would have qualified than the page holds, the run says that too.
+  Picking a narrower `--period` reaches clips the all-time list never shows,
+  which is why `--since` on its own picks the shortest period that covers it.
+
+Clip titles repeat — an evening's clips are often all called the same — so in
+bulk a clip's file name carries its id: `<channel> - <date> - <title> [<id>]`.
+Without it the second clip of the same name would be taken for the first and
+skipped. Your own `--output-template` is used as given, with a warning if it
+has no `{id}`.
 
 In a batch file every line has to be a single VOD or clip: a link, or an id
 with the site named in front (`any-dl twitch --batch ids.txt`). A bare channel
@@ -869,7 +958,7 @@ src/ffmpeg.js          ffmpeg detection, remux, progress parsing
 src/chapters.js        fitting chapters to a range, and the file ffmpeg reads them from
 src/prompt.js          arrow-key list picker and prompts (no dependencies)
 src/cli.js             orchestration, for one item or a batch of them
-src/batch.js           --batch and --all: the list, the order, what is already saved
+src/batch.js           --batch and --all: the list, the order, clip filters, what is already saved
 src/args.js            argument parsing and the option table
 src/completion.js      bash, zsh and fish completion, generated from that table
 src/ui.js              colours and formatting
@@ -945,8 +1034,10 @@ Twitch mutes sections of a VOD when it detects copyrighted music. The audio is
 already gone from what it serves, so nothing downstream can recover it.
 
 **Why are Twitch clips listed by views rather than by date?**
-It is the only ordering Twitch's clips endpoint reliably accepts — it is also
-what its own clips tab shows. Each entry still displays its date.
+It is the only ordering Twitch's clips endpoint accepts — asking for newest
+first is answered with an error — and it is what its own clips tab shows.
+`--sort date` re-orders the most-viewed clips it does return, and says so;
+`--period` and `--since` narrow which clips those are. Kick lists both ways.
 
 **A bare channel name now asks which site — can I stop that?**
 Yes: name the site (`any-dl twitch somechannel`), or set `ANY_DL_PROVIDER` once.

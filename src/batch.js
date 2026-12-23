@@ -82,6 +82,118 @@ export function selectChannelItems(items, { since = null, limit = null } = {}) {
 	return kept.reverse().map((entry) => entry.item);
 }
 
+/** How a channel's clips can be ordered, and the periods the sites list them by. */
+export const CLIP_SORTS = ['views', 'date'];
+export const CLIP_PERIODS = ['day', 'week', 'month', 'all'];
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+// The windows the sites' period buckets cover, counted back from now. A month
+// is taken as 30 days, which is what both sites' listings show in practice.
+const PERIOD_MS = { day: DAY_MS, week: 7 * DAY_MS, month: 30 * DAY_MS };
+
+/**
+ * The narrowest period that still reaches back to `since`, so asking for clips
+ * since last Monday asks the site for the past week rather than all time. That
+ * matters most on Twitch, where only the first 100 of a period can be had: the
+ * most-viewed 100 of all time are mostly years old and say nothing about last
+ * week.
+ */
+export function periodForSince(since, now = new Date()) {
+	if (!since) return 'all';
+	const back = now.getTime() - since.getTime();
+	for (const period of ['day', 'week', 'month']) {
+		if (back <= PERIOD_MS[period]) return period;
+	}
+	return 'all';
+}
+
+/**
+ * The period and order to ask a site for, and what to tell the user about the
+ * difference between that and what was asked.
+ *
+ * `listing` is the provider's `clipListing`: the sorts it can do, the periods
+ * it has, and `cap` when only so many clips of a period can be reached at all.
+ * A sort the site cannot do is still honoured, by sorting what it does return
+ * — but that is a different thing from the site's own order, and is said so.
+ */
+export function planClipListing(listing, { sort = 'views', period = null, since = null, now = new Date() } = {}) {
+	const sorts = listing?.sorts ?? ['views'];
+	const periods = listing?.periods ?? CLIP_PERIODS;
+	const wanted = period ?? periodForSince(since, now);
+	const notes = [];
+
+	const sitePeriod = periods.includes(wanted) ? wanted : 'all';
+	const siteSort = sorts.includes(sort) ? sort : sorts[0];
+
+	if (siteSort !== sort) {
+		const cap = listing?.cap ? ` (at most ${listing.cap})` : '';
+		notes.push(
+			`${listing?.label ?? 'This site'} cannot list clips by ${sort}, so these are the most viewed of the period${cap}, put in ${sort} order here.`
+		);
+	}
+	return { sort: siteSort, period: sitePeriod, notes };
+}
+
+/**
+ * Which of a channel's clips to take, and in what order.
+ *
+ * --since drops clips made before that date, and undated ones with it;
+ * --min-views drops those with fewer views. The rest are put in --sort order —
+ * most viewed first, or newest first — and --limit keeps the first n. So
+ * "--sort views --limit 10" is the ten most viewed that pass the filters, and
+ * "--sort date --limit 10" the ten newest.
+ */
+export function selectClips(items, { sort = 'views', minViews = 0, since = null, limit = null } = {}) {
+	const entries = items.map((item, index) => ({
+		item,
+		index,
+		time: parseTimestamp(item.startTime)?.getTime() ?? null,
+		views: Number(item.views) || 0,
+	}));
+
+	let kept = entries.filter((entry) => entry.views >= (minViews ?? 0));
+	if (since) kept = kept.filter((entry) => entry.time != null && entry.time >= since.getTime());
+
+	const byDate = (a, b) => (b.time ?? -Infinity) - (a.time ?? -Infinity);
+	kept = [...kept].sort(
+		sort === 'date'
+			? (a, b) => byDate(a, b) || b.views - a.views || a.index - b.index
+			: (a, b) => b.views - a.views || byDate(a, b) || a.index - b.index
+	);
+	if (limit != null) kept = kept.slice(0, limit);
+	return kept.map((entry) => entry.item);
+}
+
+/**
+ * Whether a listing sorted by the site can stop asking for more pages.
+ *
+ * Only an order the site itself applies lets anything be concluded from the
+ * last clip of a page: sorted by views, once a page ends below --min-views
+ * nothing after it can qualify; sorted by date, once a page ends before
+ * --since nothing after it is recent enough. And once --limit clips have
+ * passed the filters, the first n are known, because the order will not
+ * change. Exported for testing.
+ */
+export function clipPagingDone(clips, { sort = 'views', minViews = 0, since = null, limit = null } = {}) {
+	const last = clips[clips.length - 1];
+	if (!last) return false;
+	if (sort === 'views' && minViews > 0 && (Number(last.views) || 0) < minViews) return true;
+	if (sort === 'date' && since) {
+		const time = parseTimestamp(last.startTime)?.getTime();
+		if (time != null && time < since.getTime()) return true;
+	}
+	if (limit != null && selectClips(clips, { sort, minViews, since }).length >= limit) return true;
+	return false;
+}
+
+/**
+ * The name a clip gets in --all --clips when no --output-template says
+ * otherwise. Clip titles repeat — a channel's clips of one evening are often
+ * all called the same thing — so a name without the id would take the second
+ * for the first and skip it as already saved.
+ */
+export const BULK_CLIP_TEMPLATE = '{channel} - {date} - {title} [{id}]';
+
 /**
  * Whether a download is already on disk, so a batch can pass it by.
  *

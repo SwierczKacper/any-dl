@@ -130,7 +130,7 @@ test('parseArgs reads --all with --since and --limit', () => {
 });
 
 test('parseArgs refuses combinations a batch cannot honour', () => {
-	assert.throws(() => parseArgs(['x', '--since', '2026-12-01']), /--since only applies to --all/);
+	assert.throws(() => parseArgs(['x', '--since', '2026-12-01']), /--since applies to --all, or to a channel's clips/);
 	assert.throws(() => parseArgs(['x', '--all', '-a', 'f']), /use one of them/);
 	assert.throws(() => parseArgs(['x', '--all', '-o', 'one.mp4']), (err) => /--output-template/.test(err.hint));
 	assert.throws(() => parseArgs(['-a', 'f', '-o', 'one.mp4']), /--output names one file/);
@@ -138,7 +138,34 @@ test('parseArgs refuses combinations a batch cannot honour', () => {
 	assert.throws(() => parseArgs(['-a', 'f', '--json']), /--json cannot be combined with --batch/);
 	assert.throws(() => parseArgs(['-a', 'f', '--qualities']), /--qualities cannot be combined/);
 	assert.throws(() => parseArgs(['-a', 'f', '-n', '2']), /--limit does not apply to --batch/);
-	assert.throws(() => parseArgs(['x', '--all', '--clips']), /does not work with --clips/);
+});
+
+test('parseArgs reads --clips --all with --sort, --period and --min-views', () => {
+	const options = parseArgs(['kick', 'xqc', '--clips', '--all', '--sort', 'date', '--period', 'week', '--min-views', '500']);
+	assert.equal(options.all, true);
+	assert.equal(options.clips, true);
+	assert.equal(options.sort, 'date');
+	assert.equal(options.period, 'week');
+	assert.equal(options.minViews, 500);
+
+	const defaults = parseArgs(['x', '--clips', '--all']);
+	assert.equal(defaults.sort, null);
+	assert.equal(defaults.period, null);
+	assert.equal(defaults.minViews, 0);
+
+	// --since now narrows a clip listing too, with or without --all.
+	assert.equal(parseArgs(['x', '--clips', '--list', '--since', '2026-12-01']).since.getDate(), 1);
+	assert.equal(parseArgs(['x', '--clips', '--sort=VIEWS']).sort, 'views');
+});
+
+test('parseArgs refuses the clip options without --clips, and bad values', () => {
+	assert.throws(() => parseArgs(['x', '--all', '--min-views', '10']), /--min-views applies to a channel's clips; add --clips/);
+	assert.throws(() => parseArgs(['x', '--sort', 'date']), /--sort applies to a channel's clips/);
+	assert.throws(() => parseArgs(['x', '--list', '--period', 'week']), /--period applies to a channel's clips/);
+	assert.throws(() => parseArgs(['x', '--clips', '--sort', 'likes']), /--sort must be one of: views, date/);
+	assert.throws(() => parseArgs(['x', '--clips', '--period', 'year']), /--period must be one of: day, week, month, all/);
+	assert.throws(() => parseArgs(['x', '--clips', '--min-views', '-1']), /--min-views must be a whole number/);
+	assert.throws(() => parseArgs(['x', '--clips', '--min-views', '1.5']), /--min-views must be a whole number/);
 });
 
 test('--replan needs --split, and is off unless asked for', () => {

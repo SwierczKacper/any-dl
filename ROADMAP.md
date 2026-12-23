@@ -50,23 +50,12 @@ Want one that is not listed? Ask — the order is not fixed.
 - **Quality names from the VOD itself in completion.** Tab offers the ladder
   both sites usually encode at; the variants a particular VOD really has are
   only known after fetching its playlist.
-- **Downloading a channel's clips in bulk**, ordered and narrowed rather than
-  taken as they come: by views or by date, above a view count, or within a
-  period. What the sites give differs, and the difference is the awkward part:
-  - Kick sorts by date or by views and pages through the lot, so "all of them"
-    is genuinely reachable there.
-  - Twitch sorts by views only — asking it for newest-first is refused — and
-    only the first page is available at all. Paging further is answered with an
-    integrity challenge, which is a signed-request problem rather than a
-    missing feature.
-  - Both offer periods in coarse buckets (a week, a month, all time) rather
-    than arbitrary date ranges.
-
-  So an honest version of this filters on top of what each site returns, tells
-  you when a limit is the site's rather than the tool's, and does not pretend
-  "all clips" means the same thing everywhere. `--all` already does this for
-  VODs — oldest first, skipping what is on disk — and refuses `--clips` for
-  exactly these reasons; this is where `--all --clips` would come from.
+- **Reaching a channel's clips past the first 100 on Twitch.** `--clips
+  --all` takes at most the 100 most-viewed clips of a period there, because
+  the next page is answered with an integrity check, and Twitch refuses to
+  list clips newest first at all. A narrower `--period` reaches different
+  clips, but "every clip" of a busy channel is out of reach until the signed
+  request the web player makes is understood. Kick has no such limit.
 - **Reaching a channel's VODs past the newest 100 on Twitch.** `--all` takes
   what the listing returns, and Twitch's listing stops at one page of 100:
   asking for the next page meets the same integrity challenge as clips. Rare
@@ -114,16 +103,17 @@ before it becomes anything more than a line in this section.
   URLs, it breaks whenever a site changes how it names things, and it is a
   different thing from reading a public page — worth a decision about whether
   it belongs here at all before any of it is written.
-- **Fetching only the clips you do not already have.** Ask for a channel's
-  clips and get the ones missing rather than the whole list again. The obvious
-  design is a file recording what was taken before, and that is the part worth
-  thinking about twice: nothing is written outside the output directory today,
-  and a record kept elsewhere is immediately wrong the moment a file is moved,
-  renamed or deleted. The cheaper version now exists for VODs: `--all` and
-  `--batch` skip whatever is already on disk under the name a download would
-  use, with no state kept anywhere. Clips would get the same once `--all`
-  covers them; if that turns out not to be enough, the reasons will say what a
-  record needs to hold.
+- **Fetching only the clips you do not already have, without listing them
+  all again.** `--clips --all` skips what is on disk, but on Kick it still
+  pages through the whole listing to find out what is new. Stopping at the
+  first page that holds nothing but saved clips would make a daily re-run
+  cheap on a date listing; whether that is safe when clips are deleted or
+  their view counts move between runs is the part to think through.
+- **Kick's channel lookup without a browser.** The clip listing itself needs
+  no browser any more, but the numeric channel id it is keyed on still comes
+  from `kick.com/api/v2/channels/<slug>`, read through Chrome.
+  `kick.com/api/v1/channels/<slug>` answered a plain request in December
+  2026; if that holds, Kick's channel listings would not need Chrome at all.
 - **Saving a stream's chat alongside the video.** A VOD replays its chat in the
   browser, so the messages exist somewhere and can be fetched — as a file next
   to the MP4 at first, and perhaps burned into the picture later. Twitch does

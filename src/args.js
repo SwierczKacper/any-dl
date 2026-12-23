@@ -1,4 +1,4 @@
-import { parseSince } from './batch.js';
+import { CLIP_PERIODS, CLIP_SORTS, parseSince } from './batch.js';
 import { validateTemplate } from './naming.js';
 import { UserFacingError } from './util.js';
 
@@ -31,8 +31,11 @@ export const OPTIONS = [
 	{ name: '--clips', description: 'work on the clips of a channel instead of its VODs' },
 	{ name: '--list', short: '-l', description: 'list the VODs or clips of a channel and exit' },
 	{ name: '--limit', short: '-n', value: 'n', description: 'how many entries to list, or to take with --all' },
-	{ name: '--all', description: 'download every VOD of a channel, oldest first, skipping ones already saved' },
-	{ name: '--since', value: 'date', description: 'with --all, only VODs from this date on (YYYY-MM-DD)' },
+	{ name: '--all', description: 'download every VOD (or with --clips, every clip) of a channel, skipping ones already saved' },
+	{ name: '--since', value: 'date', description: 'only VODs or clips from this date on (YYYY-MM-DD)' },
+	{ name: '--sort', value: 'order', values: CLIP_SORTS, description: 'with --clips: views or date' },
+	{ name: '--period', value: 'p', values: CLIP_PERIODS, description: 'with --clips: day, week, month or all' },
+	{ name: '--min-views', value: 'n', description: 'with --clips: only clips with at least n views' },
 	{ name: '--batch', short: '-a', value: 'file', values: 'file', description: 'download every link in a file, one per line (- for stdin)' },
 	{ name: '--faststart', description: 'move the MP4 index to the front' },
 	{ name: '--connections', value: 'n', description: 'how many pieces to fetch at once, 1-16' },
@@ -95,11 +98,19 @@ Options
                         (or press c in the picker to swap between the two)
   -l, --list            list the channel's VODs/clips and exit
   -n, --limit <n>       how many entries to list (default: 20); with --all,
-                        take only the newest n
+                        take only the newest n (the first n with --clips)
       --all             download every VOD of the channel, oldest first.
                         Files already saved are skipped, so running it again
-                        fetches only the new ones
-      --since <date>    with --all, only VODs from this date on (YYYY-MM-DD)
+                        fetches only the new ones. With --clips, every clip,
+                        in --sort order
+      --since <date>    with --all or --clips, only VODs or clips from this
+                        date on (YYYY-MM-DD)
+      --sort <order>    with --clips: views (default, most viewed first) or
+                        date (newest first). Twitch lists by views only, so
+                        date there re-orders its most viewed
+      --period <p>      with --clips: day, week, month or all (default; with
+                        --since, the shortest period that reaches back to it)
+      --min-views <n>   with --clips: only clips with at least n views
   -a, --batch <file>    download every link in a file, one per line; blank
                         lines and # comments are skipped, - reads stdin.
                         Files already saved are skipped, and a link that
@@ -138,6 +149,7 @@ Examples
   any-dl kick somechannel --quality 720p60 --dir ~/Videos
   any-dl twitch somechannel --list
   any-dl twitch somechannel --all --since 2026-12-01 --dir ~/Videos
+  any-dl kick somechannel --clips --all --period month --min-views 1000
   any-dl --batch links.txt --dir ~/Videos --quality 720p60
   any-dl <url> --dir ~/Videos --channel-dir
   any-dl <url> --dir ~/Videos --output-template "{channel}/{date} - {title} [{quality}]"
@@ -173,6 +185,11 @@ export function parseArgs(argv) {
 		// --all: every VOD of a channel. --since narrows it to a date onwards.
 		all: false,
 		since: null,
+		// Clip listings: the order, the site's period bucket, and a view floor.
+		// null for sort and period means the defaults chosen in batch.js.
+		sort: null,
+		period: null,
+		minViews: 0,
 		// --batch: a file of links (or "-" for stdin), downloaded one after another.
 		batch: null,
 		// Eight is where the measured gain stops improving; more connections only
@@ -230,6 +247,14 @@ export function parseArgs(argv) {
 			case '--batch': options.batch = takeValue(); break;
 			case '--since': options.since = parseSince(takeValue()); break;
 			case '--all': options.all = true; break;
+			case '--sort': options.sort = oneOf('--sort', takeValue(), CLIP_SORTS); break;
+			case '--period': options.period = oneOf('--period', takeValue(), CLIP_PERIODS); break;
+			case '--min-views': {
+				const minViews = Number(takeValue());
+				if (!Number.isInteger(minViews) || minViews < 0) throw new UserFacingError('--min-views must be a whole number, 0 or more.');
+				options.minViews = minViews;
+				break;
+			}
 			case '--limit': {
 				const limit = Number(takeValue());
 				if (!Number.isInteger(limit) || limit < 1) throw new UserFacingError('--limit must be a positive integer.');
@@ -357,13 +382,34 @@ export function parseArgs(argv) {
 	return options;
 }
 
+function oneOf(flag, value, allowed) {
+	const wanted = String(value).trim().toLowerCase();
+	if (!allowed.includes(wanted)) throw new UserFacingError(`${flag} must be one of: ${allowed.join(', ')}`);
+	return wanted;
+}
+
 /**
  * The combinations --batch and --all cannot honour, refused before anything is
  * fetched rather than half-done item by item.
  */
 function checkBulkOptions(options) {
-	if (options.since && !options.all) {
-		throw new UserFacingError('--since only applies to --all.', 'Example: any-dl twitch somechannel --all --since 2026-12-01');
+	if (options.since && !options.all && !options.clips) {
+		throw new UserFacingError(
+			'--since applies to --all, or to a channel\'s clips.',
+			'Example: any-dl twitch somechannel --all --since 2026-12-01'
+		);
+	}
+	for (const [flag, set] of [
+		['--sort', options.sort != null],
+		['--period', options.period != null],
+		['--min-views', options.minViews > 0],
+	]) {
+		if (set && !options.clips) {
+			throw new UserFacingError(
+				`${flag} applies to a channel's clips; add --clips.`,
+				'Example: any-dl kick somechannel --clips --all --min-views 1000'
+			);
+		}
 	}
 
 	const bulk = options.batch ? '--batch' : options.all ? '--all' : null;
@@ -387,11 +433,5 @@ function checkBulkOptions(options) {
 	}
 	if (options.batch && options.limit != null) {
 		throw new UserFacingError('--limit does not apply to --batch.', 'Every line of the file is downloaded; remove the ones you do not want.');
-	}
-	if (options.all && options.clips) {
-		throw new UserFacingError(
-			'--all downloads VODs; it does not work with --clips yet.',
-			'The sites list clips by views, a page at a time, so "every clip" is not the same thing on each. Download clips by link, or list them with --clips --list.'
-		);
 	}
 }

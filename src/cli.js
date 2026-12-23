@@ -4,7 +4,15 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 import { DEFAULT_LIST_LIMIT, HELP_TEXT, parseArgs } from './args.js';
-import { alreadySaved, readBatchList, selectChannelItems, summarizeBatch } from './batch.js';
+import {
+	alreadySaved,
+	BULK_CLIP_TEMPLATE,
+	planClipListing,
+	readBatchList,
+	selectChannelItems,
+	selectClips,
+	summarizeBatch,
+} from './batch.js';
 import { completionScript } from './completion.js';
 import { chaptersInRange } from './chapters.js';
 import { listingToJson, mediaToJson } from './contract.js';
@@ -157,12 +165,14 @@ async function resolveMedia(target, provider, options) {
 
 	for (;;) {
 		const label = clips ? 'clips' : 'VODs';
-		info(`Fetching ${label} for ${c.bold(target.channel)}…`);
-
 		const limit = options.limit ?? DEFAULT_LIST_LIMIT;
-		const items = clips
-			? await provider.getChannelClips(target.channel, { limit })
-			: await provider.getChannelVods(target.channel, { limit });
+		let items;
+		if (clips) {
+			({ items } = await listChannelClips(provider, target.channel, options, limit));
+		} else {
+			info(`Fetching ${label} for ${c.bold(target.channel)}…`);
+			items = await provider.getChannelVods(target.channel, { limit });
+		}
 
 		if (items.length === 0) {
 			// Only a fresh run has nothing to fall back to. Having switched, the
@@ -214,6 +224,46 @@ async function resolveMedia(target, provider, options) {
 		if (chosen !== SWITCH_KIND) return chosen;
 		clips = !clips;
 	}
+}
+
+const PERIOD_WORDS = { day: 'past day', week: 'past week', month: 'past month', all: 'all time' };
+
+/**
+ * A channel's clips, narrowed and ordered by --sort, --period, --since and
+ * --min-views — for the listing, the picker and --all alike, so --list shows
+ * exactly what --all would take.
+ *
+ * The site is asked for the period and order it can do; whatever it cannot is
+ * done here, on what it returned, and said out loud. So is a listing that
+ * ended for the site's reasons rather than ours (Twitch's single page, Kick
+ * refusing further pages), unless --limit was met anyway and nothing that
+ * would have been taken is missing.
+ */
+async function listChannelClips(provider, channel, options, limit) {
+	const sort = options.sort ?? 'views';
+	const plan = planClipListing(provider.clipListing, { sort, period: options.period, since: options.since });
+
+	const scope = [PERIOD_WORDS[plan.period], sort === 'date' ? 'newest first' : 'most viewed first'];
+	if (options.minViews > 0) scope.push(`at least ${options.minViews.toLocaleString('en-US')} views`);
+	info(`Fetching clips for ${c.bold(channel)} (${scope.join(', ')})…`);
+	for (const note of plan.notes) warn(note);
+
+	const limits = [];
+	const listed = await provider.getChannelClips(channel, {
+		limit,
+		sort: plan.sort,
+		period: plan.period,
+		minViews: options.minViews,
+		since: options.since,
+		onLimit: (message) => limits.push(message),
+		onProgress: ({ pages, clips }) => {
+			if (pages % 10 === 0) info(`Listed ${clips.toLocaleString('en-US')} clips so far (${pages} pages)…`);
+		},
+	});
+
+	const items = selectClips(listed, { sort, minViews: options.minViews, since: options.since, limit });
+	if (limit == null || items.length < limit) for (const message of limits) warn(message);
+	return { items, listed, period: plan.period };
 }
 
 /**
@@ -1166,6 +1216,8 @@ async function batchItems(options) {
 		);
 	}
 
+	if (options.clips) return clipBatchItems(provider, target.channel, options);
+
 	info(`Fetching VODs for ${c.bold(target.channel)}…`);
 	const listed = await provider.getChannelVods(target.channel, { limit: Infinity });
 	const items = selectChannelItems(listed, { since: options.since, limit: options.limit });
@@ -1185,6 +1237,25 @@ async function batchItems(options) {
 	}));
 }
 
+/** --all --clips: the clips listChannelClips settles on, in its order. */
+async function clipBatchItems(provider, channel, options) {
+	const { items, listed, period } = await listChannelClips(provider, channel, options, options.limit);
+
+	if (listed.length === 0) {
+		info(`${provider.label} lists no clips for ${channel} (${PERIOD_WORDS[period]}).`);
+		return [];
+	}
+	if (items.length !== listed.length) {
+		info(`${items.length} of the ${listed.length} clips listed match --min-views/--since/--limit.`);
+	}
+
+	return items.map((media) => ({
+		label: `${formatDate(media.startTime).slice(0, 10)} ${media.title} (${media.views.toLocaleString('en-US')} views)`,
+		media,
+		provider,
+	}));
+}
+
 /**
  * --batch and --all: the single-item path, once per item, without ever asking.
  *
@@ -1199,6 +1270,16 @@ async function runBatch(options) {
 	// download that does not fit fails, and no picker is ever drawn.
 	const itemOptions = { ...options, yes: true };
 	const json = options.progress === 'json';
+
+	// Clip titles repeat, so in bulk a clip's name carries its id, or the second
+	// "LOL" of an evening would be taken for the first and skipped. A template
+	// given by the user is respected, with a word if it leaves the id out.
+	if (options.all && options.clips) {
+		if (!options.outputTemplate) itemOptions.outputTemplate = BULK_CLIP_TEMPLATE;
+		else if (!templateUses(options.outputTemplate, 'id')) {
+			warn('--output-template has no {id}: clips with the same title and date get the same name, and only the first is saved.');
+		}
+	}
 
 	const items = await batchItems(options);
 	if (items.length === 0) {

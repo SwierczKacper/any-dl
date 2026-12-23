@@ -415,13 +415,39 @@ export async function getChannelVods(channel, { limit = 20 } = {}) {
 	return edgesOf(data.user, channel, 'videos').map((video) => normalizeVod(video, channel));
 }
 
-export async function getChannelClips(channel, { limit = 20 } = {}) {
-	// Sorted by views rather than by date: it is the only ordering the clips
-	// connection reliably accepts, and it is what Twitch's own clips tab shows.
+/**
+ * What Twitch's clip listing can do, read by planClipListing in batch.js. Only
+ * by views: asking for CREATED_AT_DESC or _ASC is answered with "service
+ * error". Only the first page: asking for the next one, with the cursor the
+ * first page hands out, fails with "failed integrity check" — that needs a
+ * signed request from the web player, not a different query. So at most the
+ * 100 most-viewed clips of each period can be had.
+ */
+export const clipListing = { label, sorts: ['views'], periods: ['day', 'week', 'month', 'all'], cap: 100 };
+
+const CLIP_PERIOD = { day: 'LAST_DAY', week: 'LAST_WEEK', month: 'LAST_MONTH', all: 'ALL_TIME' };
+const PERIOD_WORDS = { day: 'the past day', week: 'the past week', month: 'the past month', all: 'all time' };
+
+/**
+ * Exported for testing: how many clips to ask for. A plain listing asks for
+ * what it shows. Anything that filters or re-orders afterwards asks for the
+ * whole first page, since that is all there will ever be to choose from.
+ */
+export function clipPageSize({ limit = 20, minViews = 0, since = null, sort = 'views' } = {}) {
+	if (limit == null || minViews > 0 || since || sort !== 'views') return clipListing.cap;
+	return pageSize(limit);
+}
+
+export async function getChannelClips(
+	channel,
+	{ limit = 20, period = 'all', minViews = 0, since = null, sort = 'views', onLimit = null } = {}
+) {
+	const first = clipPageSize({ limit: limit === Infinity ? null : limit, minViews, since, sort });
 	const data = await gql(
-		`query ($login: String!, $first: Int!) {
+		`query ($login: String!, $first: Int!, $period: ClipsPeriod!) {
 			user(login: $login) {
-				clips(first: $first, criteria: { period: ALL_TIME, sort: VIEWS_DESC }) {
+				clips(first: $first, criteria: { period: $period, sort: VIEWS_DESC }) {
+					pageInfo { hasNextPage }
 					edges {
 						node {
 							slug title durationSeconds createdAt viewCount
@@ -432,8 +458,17 @@ export async function getChannelClips(channel, { limit = 20 } = {}) {
 				}
 			}
 		}`,
-		{ login: channel, first: pageSize(limit) }
+		{ login: channel, first, period: CLIP_PERIOD[period] ?? 'ALL_TIME' }
 	);
 
-	return edgesOf(data.user, channel, 'clips').map((clip) => normalizeClip(clip, channel));
+	const clips = edgesOf(data.user, channel, 'clips').map((clip) => normalizeClip(clip, channel));
+
+	// Said only when the cap is what ended the list. Whether that matters — a
+	// --limit already met does not miss anything — is for the caller to judge.
+	if (first >= clipListing.cap && data.user.clips?.pageInfo?.hasNextPage) {
+		onLimit?.(
+			`Twitch lists only the ${clipListing.cap} most-viewed clips of ${PERIOD_WORDS[period] ?? PERIOD_WORDS.all}; the rest cannot be reached without a signed request from Twitch's own player.`
+		);
+	}
+	return clips;
 }
