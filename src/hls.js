@@ -1,7 +1,7 @@
 import { getText } from './http.js';
 import { UserFacingError } from './util.js';
 
-function parseAttributes(line) {
+export function parseAttributes(line) {
 	const attributes = {};
 	// Split on commas that are not inside quotes.
 	for (const pair of line.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/)) {

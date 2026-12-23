@@ -22,6 +22,7 @@ export function matchUrl(url) {
 /** The page a human would open for this item — the listing prints it. */
 export function webUrl(media) {
 	if (media.kind === 'clip') return `https://kick.com/${media.channel}?clip=${media.id}`;
+	if (media.kind === 'live') return `https://kick.com/${media.channel}`;
 	return `https://kick.com/${media.channel}/videos/${media.id}`;
 }
 
@@ -419,6 +420,71 @@ export function normalizeClip(clip, channelName) {
 		directUrl: clip.playback_url || clip.clip_url || clip.video_url || null,
 		masterUrl: null,
 	};
+}
+
+/** Shape the channel's livestream answer into the common object, `kind: 'live'`. */
+export function normalizeLive(live, channel) {
+	return {
+		kind: 'live',
+		id: String(live.id),
+		title: live.session_title?.trim() || 'Untitled stream',
+		channel,
+		startTime: live.created_at || null,
+		durationSec: null,
+		views: Number(live.viewers) || 0,
+		category: live.category?.name || null,
+		masterUrl: live.playback_url || null,
+	};
+}
+
+/**
+ * Read `kick.com/api` without a browser when Cloudflare allows it, and with one
+ * when it does not.
+ *
+ * Seen in December 2026: a plain request whose user-agent does not claim to be
+ * Chrome is answered — the same TLS-fingerprint rule as web.kick.com — but only
+ * for a handful of requests before Cloudflare starts answering 429 ("Request
+ * blocked by security policy"). Waiting for a channel to go live asks once a
+ * minute for hours, and starting a Chrome for every one of those would be a
+ * heavy way to ask a yes-or-no question, so the cheap path is tried first.
+ */
+async function kickApi(path) {
+	try {
+		return await getJson(`${API_BASE}${path}`, { headers: { 'User-Agent': WEB_HEADERS['User-Agent'] }, timeout: 15_000 });
+	} catch (err) {
+		if (err.status === 404) throw err;
+		if (err.status != null && err.status !== 403 && err.status !== 429) throw err;
+	}
+	return fetchJson(`${API_BASE}${path}`);
+}
+
+/**
+ * What a channel is broadcasting right now, or null when it is not live.
+ *
+ * `kick.com/api/v2/channels/<slug>/livestream` answers `{ data: null }` for a
+ * channel that is offline and, when it is live, the broadcast with its
+ * `playback_url`: the IVS master playlist itself, which anyone may read, with
+ * no ad-insertion proxy in front of it. web.kick.com has no equivalent that
+ * takes a slug — its playback endpoint wants the broadcast's own id, which is
+ * what this would have to look up first.
+ */
+export async function getLive(channel) {
+	let body;
+	try {
+		body = await kickApi(`/v2/channels/${encodeURIComponent(channel)}/livestream`);
+	} catch (err) {
+		if (err.status === 404 || /not found/i.test(err.message)) {
+			throw new UserFacingError(`Channel "${channel}" not found on Kick.`, 'Check the spelling — the channel name is what appears in the URL.');
+		}
+		throw err;
+	}
+
+	const live = body?.data;
+	if (!live) return null;
+	if (!live.playback_url) {
+		throw new UserFacingError(`Kick says "${channel}" is live but gives no stream to play.`, 'Please report the channel.');
+	}
+	return normalizeLive(live, channel);
 }
 
 /**

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { ivsMasterFromSegment, masterUrlFromPlayback, normalizeVod, parseTarget, playbackRequestBody } from '../src/providers/kick.js';
+import { ivsMasterFromSegment, masterUrlFromPlayback, normalizeLive, normalizeVod, parseTarget, playbackRequestBody, webUrl } from '../src/providers/kick.js';
 
 test('parseTarget reads a channel VOD link', () => {
 	assert.deepEqual(parseTarget('https://kick.com/xmerghani/videos/019fdd44-f600-7184-bf35-ff795a9b372c'), {
@@ -131,4 +131,30 @@ test('normalizeVod reads a web API listing entry, where duration is in seconds',
 		category: 'Just Sleeping',
 		masterUrl: null,
 	});
+});
+
+test('normalizeLive shapes the livestream answer, with the IVS playlist as it comes', () => {
+	const media = normalizeLive(
+		{
+			id: 145163870,
+			session_title: 'Back home',
+			created_at: '2026-12-22T17:56:53.000000Z',
+			viewers: 24550,
+			category: { name: 'Just Chatting' },
+			playback_url: 'https://fa723fc1b171.us-west-2.playback.live-video.net/api/video/v1/x.m3u8?token=t',
+		},
+		'somechannel'
+	);
+	assert.deepEqual(media, {
+		kind: 'live',
+		id: '145163870',
+		title: 'Back home',
+		channel: 'somechannel',
+		startTime: '2026-12-22T17:56:53.000000Z',
+		durationSec: null,
+		views: 24550,
+		category: 'Just Chatting',
+		masterUrl: 'https://fa723fc1b171.us-west-2.playback.live-video.net/api/video/v1/x.m3u8?token=t',
+	});
+	assert.equal(webUrl(media), 'https://kick.com/somechannel');
 });

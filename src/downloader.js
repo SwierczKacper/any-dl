@@ -68,7 +68,7 @@ function signatureOf(segments, totalSeconds) {
  * chunk, and with a negative delta if an attempt is abandoned, so the total
  * never counts a discarded partial segment.
  */
-async function fetchSegment(url, signal, onBytes, byteRange = null) {
+export async function fetchSegment(url, signal, onBytes, byteRange = null) {
 	let lastError;
 	const headers = { 'User-Agent': USER_AGENT };
 	if (byteRange) headers.Range = `bytes=${byteRange.offset}-${byteRange.offset + byteRange.length - 1}`;

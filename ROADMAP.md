@@ -26,14 +26,6 @@ Want one that is not listed? Ask — the order is not fixed.
 
 ## Features
 
-- **Recording a stream while it is still live**, rather than waiting for the
-  broadcast to end and become a VOD. The natural companion is waiting for a
-  channel to come online and starting by itself, which turns the tool into
-  something you can leave running. Both sites hand a live playlist to anyone
-  who asks, so the fetching is much like a VOD; the awkward parts are elsewhere
-  — the length is unknown while it runs, so progress cannot be a percentage,
-  the file has to stay playable if the stream drops or the machine sleeps, and
-  on Twitch adverts are spliced into the same playlist as the broadcast.
 - **Cutting a clip out of a VOD** more directly than `--from` / `--to` — for
   example giving a length instead of an end timestamp.
 - **Choosing a range by chapter name.** `--split chapters` already saves a file
@@ -120,6 +112,21 @@ before it becomes anything more than a line in this section.
   expose a replay that can be paged through; whether the other sites do, what
   format the file should take, and whether rendering chat into video belongs in
   a tool this small are all still open.
+- **Recording a live stream from its very beginning.** Kick's live playback
+  answer (web.kick.com, `stream/<id>/playback`) also carries a `dvr` playlist
+  reaching back to the start of the broadcast, packed by byte range, which the
+  segment reader refuses today. It could let `--live` take in what happened
+  before the command was run, not only the last half minute.
+- **Keeping watch after a stream ends.** `--live --wait` records one broadcast
+  and exits; staying on to record the next one into its own file would make it
+  something left running for days. How the files and the exit code would work
+  needs thinking through first.
+- **Avoiding Twitch's preroll.** Every anonymous viewer gets one, so a Twitch
+  recording begins with half a minute of advert left out. Other player types in
+  the token request are said to be served without one; not yet tried.
+- **Reading kick.com/api without a browser elsewhere too.** `--live` asks it
+  with a plain request first and falls back to Chrome only when Cloudflare
+  refuses; the VOD and clip lookups still always start a Chrome.
 - **More from `--output-template`.** Three things it does not do yet, each
   worth a look rather than agreed: a default pattern kept in the environment
   the way `ANY_DL_DIR` keeps a directory, so it need not be typed every time;

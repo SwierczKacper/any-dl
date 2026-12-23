@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+- **Record a stream while it is live: `--live`.** `any-dl <site> <channel>
+  --live` records what the channel is broadcasting now, until the stream ends
+  or Ctrl+C, and saves an MP4 either way. The live media playlist is polled at
+  its target duration and each new segment is appended once, in order — by
+  media sequence within a playlist session, and by the broadcast's own numbering
+  (`EXT-X-TWITCH-LIVE-SEQUENCE`, `EXT-X-NET-LIVE-VIDEO-LIVE-SEQUENCE`) across a
+  new one. Twitch adverts spliced into the playlist are left out, recognised by
+  segment title, `twitch-stitched-ad` date ranges and stream-source date ranges.
+  The end is noticed from `#EXT-X-ENDLIST`, from a playlist that stops answering
+  on a channel no longer live, or after five minutes with nothing new. The
+  `.part` is only ever appended whole segments, so it stays playable if the
+  process dies, and running the same command while the broadcast is still live
+  carries it on. Recording stops while there is still room for the MP4.
+  Fragmented-MP4 live streams are handled as the VOD path handles them.
+- **`--wait`** checks every minute until the channel goes live, then records,
+  without asking anything.
+- **Additive JSON.** `--live --json` describes the broadcast with
+  `kind: "live"`. In `--progress json`, live `progress` lines have null
+  `totalSeconds`, `estimatedBytes` and `ratio`, and add `live`,
+  `advertSeconds` and `missedSeconds`; new `advert`, `missed` and `waiting`
+  events. Nothing existing changed shape.
+- Providers gain an optional `getLive(channel)`. Kick's is read from
+  `kick.com/api/v2/channels/<slug>/livestream` with a plain request first and
+  Chrome only when Cloudflare refuses it (it answers a non-Chrome user-agent for
+  a few requests, then 429s).
+
 ## 4.5.0
 
 - **`--clips --all` downloads a channel's clips**, narrowed and ordered:
