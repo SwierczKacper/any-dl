@@ -363,7 +363,7 @@ async function downloadStream({
 	metadata,
 	chapters,
 }) {
-	const { segments, totalSeconds } = await getSegments(playlistUrl);
+	const { segments, totalSeconds, init } = await getSegments(playlistUrl);
 	const { segments: wanted, leadingSeconds } = selectSegmentRange(segments, { from, to });
 	const partPath = `${outputPath}.part`;
 
@@ -376,6 +376,7 @@ async function downloadStream({
 		fetched = await downloadSegments({
 			segments: wanted,
 			target: partPath,
+			init,
 			totalSeconds,
 			concurrency: connections,
 			onProgress: reporter.onProgress,

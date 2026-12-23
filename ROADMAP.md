@@ -136,15 +136,7 @@ before it becomes anything more than a line in this section.
 
 ## Known issues
 
-- **Twitch VODs are now served as fragmented MP4**, an `#EXT-X-MAP`
-  initialisation segment plus `.mp4` pieces, instead of MPEG-TS. The segment
-  downloader refuses that format, so Twitch VODs stop with "not supported yet
-  (fragmented MP4)" at every quality; clips are unaffected. The pieces still
-  join by appending, but only behind the initialisation segment, written once
-  at the start of the file, which the resume state and the `--from` trim both
-  have to allow for.
-
-If you hit something, please
+Nothing open. If you hit something, please
 [report it](https://github.com/SwierczKacper/any-dl/issues/new/choose) — no site
 here offers a public API, and Kick has broken once already.
 

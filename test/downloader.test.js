@@ -27,6 +27,8 @@ async function withServer(handler, run) {
 	try {
 		return await run({ base, directory, requests });
 	} finally {
+		// A request left hanging on purpose would otherwise hold close() open.
+		server.closeAllConnections?.();
 		await new Promise((resolve) => server.close(resolve));
 		await rm(directory, { recursive: true, force: true });
 	}
@@ -369,4 +371,210 @@ test('downloadSegments reports a failed write instead of crashing on the stream 
 		fs.default.createWriteStream = original;
 		syncBuiltinESMExports();
 	}
+});
+
+// Fragmented MP4 (CMAF): an init segment, then fragments. The init stands in as
+// a short buffer of 'I' so the layout of the written file is readable.
+const INIT_BODY = Buffer.from('IIIIIIII-ftyp-moov');
+
+function fmp4Server({ hangIndex = null, initStatus = 200, honourRange = true } = {}) {
+	return (request, response) => {
+		if (request.url.startsWith('/init')) {
+			if (initStatus !== 200) {
+				response.statusCode = initStatus;
+				response.end('no');
+				return;
+			}
+			response.end(INIT_BODY);
+			return;
+		}
+		if (request.url.startsWith('/packed')) {
+			// The init segment as bytes 4..(4+len) of a larger file.
+			const file = Buffer.concat([Buffer.from('JUNK'), INIT_BODY, Buffer.from('MORE')]);
+			const match = /bytes=(\d+)-(\d+)/.exec(request.headers.range ?? '');
+			if (honourRange && match) {
+				response.statusCode = 206;
+				response.end(file.subarray(Number(match[1]), Number(match[2]) + 1));
+				return;
+			}
+			response.end(file);
+			return;
+		}
+		const index = Number(request.url.match(/(\d+)\.mp4/)[1]);
+		// Never answered: the run is stopped while waiting, as Ctrl+C would.
+		if (index === hangIndex) return;
+		// Earlier fragments answer slowest, so writing on arrival would scramble.
+		setTimeout(() => response.end(bodyFor(index)), (8 - index) * 4);
+	};
+}
+
+function makeFragments(base, count) {
+	return Array.from({ length: count }, (_, index) => ({
+		index,
+		url: `${base}/${index}.mp4`,
+		seconds: 10,
+		start: index * 10,
+	}));
+}
+
+const expectedFmp4 = (count) => Buffer.concat([INIT_BODY, ...Array.from({ length: count }, (_, i) => bodyFor(i))]);
+
+test('downloadSegments writes the init segment first, then the fragments in order', async () => {
+	await withServer(fmp4Server(), async ({ base, directory, requests }) => {
+		const target = join(directory, 'out.mp4.part');
+		const result = await downloadSegments({
+			segments: makeFragments(base, 6),
+			target,
+			init: { url: `${base}/init-0.mp4`, byteRange: null },
+			concurrency: 4,
+		});
+
+		assert.deepEqual(await readFile(target), expectedFmp4(6));
+		assert.equal(result.bytes, expectedFmp4(6).length);
+		assert.equal(result.completed, 6);
+		assert.equal(result.seconds, 60);
+		// The init is fetched before any fragment, once.
+		assert.equal(requests[0], '/init-0.mp4');
+		assert.equal(requests.filter((url) => url.startsWith('/init')).length, 1);
+	});
+});
+
+test('downloadSegments records the format and resumes a fragmented MP4 without a second init', async () => {
+	await withServer(fmp4Server({ hangIndex: 3 }), async ({ base, directory }) => {
+		const target = join(directory, 'out.mp4.part');
+		const segments = makeFragments(base, 6);
+		const init = { url: `${base}/init-0.mp4`, byteRange: null };
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), 300);
+
+		const stopped = await downloadSegments({ segments, target, init, concurrency: 1, signal: controller.signal });
+		clearTimeout(timer);
+		assert.equal(stopped.interrupted, true);
+		assert.equal(stopped.completed, 3);
+		assert.equal((await stat(target)).size, INIT_BODY.length + 64 * 3);
+
+		const state = JSON.parse(await readFile(`${target}.state`, 'utf8'));
+		assert.equal(state.format, 'fmp4');
+		assert.equal(state.headerBytes, INIT_BODY.length);
+		// Every offset is measured past the init, so none can name a file without it.
+		assert.deepEqual(state.offsets, [1, 2, 3].map((n) => INIT_BODY.length + 64 * n));
+	});
+
+	await withServer(fmp4Server(), async ({ base, directory, requests }) => {
+		const target = join(directory, 'out.mp4.part');
+		const segments = makeFragments(base, 6);
+		const init = { url: `${base}/init-0.mp4`, byteRange: null };
+		await writeFile(target, Buffer.concat([INIT_BODY, bodyFor(0), bodyFor(1), bodyFor(2)]));
+		await writeFile(
+			`${target}.state`,
+			JSON.stringify({
+				version: 2,
+				signature: `6:60:/0.mp4`,
+				format: 'fmp4',
+				headerBytes: INIT_BODY.length,
+				offsets: [1, 2, 3].map((n) => INIT_BODY.length + 64 * n),
+			})
+		);
+
+		const result = await downloadSegments({ segments, target, init, concurrency: 2 });
+
+		assert.equal(result.resumedFrom, 3);
+		assert.deepEqual(requests.sort(), ['/3.mp4', '/4.mp4', '/5.mp4', '/init-0.mp4']);
+		assert.deepEqual(await readFile(target), expectedFmp4(6));
+	});
+});
+
+test('downloadSegments starts a fragmented MP4 over when the partial does not begin with its init', async () => {
+	await withServer(fmp4Server(), async ({ base, directory, requests }) => {
+		const target = join(directory, 'out.mp4.part');
+		const segments = makeFragments(base, 4);
+		const offsets = [1, 2].map((n) => INIT_BODY.length + 64 * n);
+		// Same length as a real partial, but the first bytes are not this init.
+		await writeFile(target, Buffer.concat([Buffer.alloc(INIT_BODY.length, 'X'), bodyFor(0), bodyFor(1)]));
+		await writeFile(
+			`${target}.state`,
+			JSON.stringify({ version: 2, signature: '4:40:/0.mp4', format: 'fmp4', headerBytes: INIT_BODY.length, offsets })
+		);
+
+		const result = await downloadSegments({ segments, target, init: { url: `${base}/init-0.mp4` }, concurrency: 2 });
+
+		assert.equal(result.resumedFrom, 0);
+		assert.equal(requests.filter((url) => url.endsWith('.mp4') && !url.startsWith('/init')).length, 4);
+		assert.deepEqual(await readFile(target), expectedFmp4(4));
+	});
+});
+
+test('downloadSegments never extends a TS partial with fragmented MP4, or the reverse', async () => {
+	await withServer(fmp4Server(), async ({ base, directory }) => {
+		const target = join(directory, 'out.mp4.part');
+		const segments = makeFragments(base, 3);
+		// A record from a TS run (no format field, as older versions wrote it).
+		await writeFile(target, Buffer.concat([bodyFor(0), bodyFor(1)]));
+		await writeFile(`${target}.state`, JSON.stringify({ version: 2, signature: '3:30:/0.mp4', offsets: [64, 128] }));
+
+		const result = await downloadSegments({ segments, target, init: { url: `${base}/init-0.mp4` } });
+		assert.equal(result.resumedFrom, 0);
+		assert.deepEqual(await readFile(target), expectedFmp4(3));
+	});
+
+	await withServer(
+		(request, response) => response.end(bodyFor(Number(request.url.match(/(\d+)\.ts/)[1]))),
+		async ({ base, directory }) => {
+			const target = join(directory, 'out.ts');
+			const segments = makeSegments(base, 3);
+			await writeFile(target, Buffer.concat([INIT_BODY, bodyFor(0)]));
+			await writeFile(
+				`${target}.state`,
+				JSON.stringify({ version: 2, signature: '3:30:/0.ts', format: 'fmp4', headerBytes: INIT_BODY.length, offsets: [INIT_BODY.length + 64] })
+			);
+
+			const result = await downloadSegments({ segments, target });
+			assert.equal(result.resumedFrom, 0);
+			assert.deepEqual(await readFile(target), Buffer.concat([0, 1, 2].map(bodyFor)));
+		}
+	);
+});
+
+test('downloadSegments still resumes a TS partial recorded before formats were tracked', async () => {
+	await withServer(
+		(request, response) => response.end(bodyFor(Number(request.url.match(/(\d+)\.ts/)[1]))),
+		async ({ base, directory, requests }) => {
+			const target = join(directory, 'out.ts');
+			await writeFile(target, Buffer.concat([0, 1].map(bodyFor)));
+			await writeFile(`${target}.state`, JSON.stringify({ version: 2, signature: '4:40:/0.ts', offsets: [64, 128] }));
+
+			const result = await downloadSegments({ segments: makeSegments(base, 4), target });
+
+			assert.equal(result.resumedFrom, 2);
+			assert.deepEqual(requests.sort(), ['/2.ts', '/3.ts']);
+			const state = await readFile(`${target}.state`, 'utf8').catch(() => null);
+			assert.equal(state, null);
+		}
+	);
+});
+
+test('downloadSegments fetches an init segment given as a byte range', async () => {
+	for (const honourRange of [true, false]) {
+		await withServer(fmp4Server({ honourRange }), async ({ base, directory }) => {
+			const target = join(directory, 'out.mp4.part');
+			await downloadSegments({
+				segments: makeFragments(base, 2),
+				target,
+				init: { url: `${base}/packed.mp4`, byteRange: { offset: 4, length: INIT_BODY.length } },
+			});
+			assert.deepEqual(await readFile(target), expectedFmp4(2), `honourRange=${honourRange}`);
+		});
+	}
+});
+
+test('downloadSegments explains a missing init segment and writes nothing', async () => {
+	await withServer(fmp4Server({ initStatus: 404 }), async ({ base, directory, requests }) => {
+		const target = join(directory, 'out.mp4.part');
+		await assert.rejects(
+			() => downloadSegments({ segments: makeFragments(base, 2), target, init: { url: `${base}/init-0.mp4` } }),
+			(error) => error.name === 'UserFacingError' && /initialisation segment/.test(error.message)
+		);
+		assert.equal(requests.filter((url) => !url.startsWith('/init')).length, 0);
+		await assert.rejects(() => stat(target), { code: 'ENOENT' });
+	});
 });

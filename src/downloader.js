@@ -1,5 +1,5 @@
 import { createWriteStream } from 'node:fs';
-import { rm, stat, writeFile, readFile, truncate } from 'node:fs/promises';
+import { open, rm, stat, writeFile, readFile, truncate } from 'node:fs/promises';
 import { USER_AGENT } from './http.js';
 import { UserFacingError } from './util.js';
 
@@ -27,7 +27,24 @@ const STATE_VERSION = 2;
 // most this much work, which is recovered by truncating to the recorded size.
 const STATE_INTERVAL_MS = 2000;
 
+// What the partial file holds. MPEG-TS is the segments back to back; fragmented
+// MP4 is the init segment followed by the fragments, so its file only makes
+// sense from the first byte.
+const FORMAT_TS = 'ts';
+const FORMAT_FMP4 = 'fmp4';
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function startsWith(file, expected) {
+	const handle = await open(file, 'r');
+	try {
+		const buffer = Buffer.alloc(expected.length);
+		const { bytesRead } = await handle.read(buffer, 0, expected.length, 0);
+		return bytesRead === expected.length && buffer.equals(expected);
+	} finally {
+		await handle.close();
+	}
+}
 
 /**
  * Identifies a partial download well enough to refuse an unrelated one.
@@ -51,15 +68,17 @@ function signatureOf(segments, totalSeconds) {
  * chunk, and with a negative delta if an attempt is abandoned, so the total
  * never counts a discarded partial segment.
  */
-async function fetchSegment(url, signal, onBytes) {
+async function fetchSegment(url, signal, onBytes, byteRange = null) {
 	let lastError;
+	const headers = { 'User-Agent': USER_AGENT };
+	if (byteRange) headers.Range = `bytes=${byteRange.offset}-${byteRange.offset + byteRange.length - 1}`;
 
 	for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
 		if (signal?.aborted) throw new Error('aborted');
 
 		let received = 0;
 		try {
-			const response = await fetch(url, { headers: { 'User-Agent': USER_AGENT }, signal });
+			const response = await fetch(url, { headers, signal });
 			if (!response.ok) {
 				const error = new Error(`HTTP ${response.status}`);
 				error.status = response.status;
@@ -73,7 +92,15 @@ async function fetchSegment(url, signal, onBytes) {
 				onBytes?.(chunk.length);
 			}
 
-			return Buffer.concat(chunks);
+			const body = Buffer.concat(chunks);
+			if (!byteRange) return body;
+			// A server that ignores Range answers 200 with the whole file; the slice
+			// is then cut here. Anything shorter than asked for is a failed attempt.
+			const slice = response.status === 206 ? body : body.subarray(byteRange.offset, byteRange.offset + byteRange.length);
+			if (slice.length !== byteRange.length) {
+				throw new Error(`expected ${byteRange.length} bytes, got ${slice.length}`);
+			}
+			return slice;
 		} catch (error) {
 			onBytes?.(-received);
 			if (signal?.aborted) throw error;
@@ -160,7 +187,7 @@ function closeStream(stream) {
  * full disk does. That left the state ahead of the file and threw away hours of
  * work rather than stepping back a few seconds.
  */
-async function resumePoint(target, stateFile, signature, segments) {
+async function resumePoint(target, stateFile, signature, segments, format, header) {
 	let state;
 	try {
 		state = JSON.parse(await readFile(stateFile, 'utf8'));
@@ -169,6 +196,9 @@ async function resumePoint(target, stateFile, signature, segments) {
 	}
 
 	if (state?.version !== STATE_VERSION || state.signature !== signature) return null;
+	// Records written before fragmented MP4 was supported carry no format, and
+	// were all MPEG-TS — so a TS download started by an older version resumes.
+	if ((state.format ?? FORMAT_TS) !== format) return null;
 	if (!Array.isArray(state.offsets) || state.offsets.length === 0) return null;
 
 	let size;
@@ -178,11 +208,19 @@ async function resumePoint(target, stateFile, signature, segments) {
 		return null;
 	}
 
+	// Fragments appended to a file that does not begin with this stream's init
+	// segment would make a file nothing can play, so the start of the partial is
+	// compared byte for byte with the init segment just fetched. A mismatch —
+	// a truncated file, or a re-encoded stream — means starting over.
+	if (header) {
+		if (size < header.length || (state.headerBytes ?? -1) !== header.length) return null;
+		if (!(await startsWith(target, header))) return null;
+	}
+
 	// The last boundary the file genuinely reaches. Anything past it is a
 	// half-written segment, whatever the record claims.
 	let completed = 0;
-	while (completed < state.offsets.length && state.offsets[completed] <= size) completed += 1;
-	if (completed === 0) return null;
+	while (completed < state.offsets.length && state.offsets[completed] <= size) completed += 1;	if (completed === 0) return null;
 
 	const bytes = state.offsets[completed - 1];
 	if (size !== bytes) await truncate(target, bytes);
@@ -196,6 +234,12 @@ async function resumePoint(target, stateFile, signature, segments) {
 /**
  * Fetch `segments` into `target`, in order.
  *
+ * `init` is the playlist's initialisation segment (`{ url, byteRange }`) for
+ * fragmented MP4, or null for MPEG-TS. When given, it is written first, so the
+ * file is init + fragments — a fragmented MP4 that ffmpeg reads like any other.
+ * It is fetched on every run, resumed or not: it is a kilobyte, and comparing
+ * it with the start of the partial is what proves the partial can be extended.
+ *
  * Resolves `{ bytes, seconds, completed, interrupted }`. On an interruption the
  * partial file and its state are left in place deliberately — that is what a
  * later run resumes from.
@@ -203,6 +247,7 @@ async function resumePoint(target, stateFile, signature, segments) {
 export async function downloadSegments({
 	segments,
 	target,
+	init = null,
 	concurrency = DEFAULT_CONCURRENCY,
 	totalSeconds = null,
 	resume = true,
@@ -214,8 +259,30 @@ export async function downloadSegments({
 	const stateFile = `${target}.state`;
 	const signature = signatureOf(segments, totalSeconds ?? segments.reduce((total, s) => total + s.seconds, 0));
 	const wantedSeconds = segments.reduce((total, segment) => total + segment.seconds, 0);
+	const format = init ? FORMAT_FMP4 : FORMAT_TS;
 
-	const resumed = resume ? await resumePoint(target, stateFile, signature, segments) : null;
+	let header = null;
+	if (init) {
+		try {
+			header = await fetchSegment(init.url, signal, null, init.byteRange);
+		} catch (error) {
+			if (signal?.aborted) {
+				// Stopped before anything was decided: whatever partial exists is left
+				// exactly as it was (an empty one is made so the caller can report it).
+				await writeFile(target, '', { flag: 'a' });
+				return { bytes: 0, seconds: 0, completed: 0, interrupted: true, resumedFrom: 0 };
+			}
+			throw new UserFacingError(
+				`Could not fetch the stream's initialisation segment: ${error.message}`,
+				'Nothing was written. Running the same command again tries once more.'
+			);
+		}
+		if (header.length === 0) {
+			throw new UserFacingError('The stream\'s initialisation segment came back empty.', 'Please report the link.');
+		}
+	}
+
+	const resumed = resume ? await resumePoint(target, stateFile, signature, segments, format, header) : null;
 	if (!resumed) await rm(target, { force: true });
 
 	const startIndex = resumed?.completed ?? 0;
@@ -236,6 +303,20 @@ export async function downloadSegments({
 	// with a stack trace — which is how a full disk used to end, before any of the
 	// careful handling here could run.
 	stream.on('error', () => {});
+
+	// A fresh fragmented-MP4 file starts with the init segment. Every recorded
+	// offset is measured past it, so no resume point can ever name a file that
+	// lacks it.
+	if (header && !resumed) {
+		try {
+			await write(stream, header);
+		} catch (error) {
+			await closeStream(stream);
+			throw error;
+		}
+		bytes = header.length;
+	}
+
 	const queue = writeQueue(startIndex);
 	const started = Date.now();
 	const resumedSeconds = seconds;
@@ -260,7 +341,9 @@ export async function downloadSegments({
 	};
 
 	const saveState = async () => {
-		await writeFile(stateFile, JSON.stringify({ version: STATE_VERSION, signature, offsets }));
+		const record = { version: STATE_VERSION, signature, format, offsets };
+		if (header) record.headerBytes = header.length;
+		await writeFile(stateFile, JSON.stringify(record));
 	};
 
 	const worker = async () => {
