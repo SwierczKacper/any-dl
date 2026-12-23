@@ -34,12 +34,6 @@ Want one that is not listed? Ask — the order is not fixed.
   — the length is unknown while it runs, so progress cannot be a percentage,
   the file has to stay playable if the stream drops or the machine sleeps, and
   on Twitch adverts are spliced into the same playlist as the broadcast.
-- **Re-cutting the parts still to come when the free space has changed.**
-  `--split` plans every part once, from the space available at the time, and a
-  register planned on a roomy disk then asks for parts that no longer fit — the
-  run stops with nothing left to do but edit the register by hand. The parts
-  already finished are fixed, but the remaining range could be split again
-  whenever a run starts.
 - **Cutting a clip out of a VOD** more directly than `--from` / `--to` — for
   example giving a length instead of an end timestamp.
 - **Choosing a range by chapter name.** `--split chapters` already saves a file
@@ -151,7 +145,13 @@ before it becomes anything more than a line in this section.
 
 ## Known issues
 
-Nothing open. If you hit something, please
+- **Ctrl+C while a part is still being looked up** — between parts, or before
+  the first one starts — ends the process without the usual "Stopped during
+  part N" line, and leaves its lock file behind. Nothing is lost: the register
+  is intact and the next run clears the stale lock, but the message should be
+  the same wherever the interrupt lands.
+
+If you hit something, please
 [report it](https://github.com/SwierczKacper/any-dl/issues/new/choose) — no site
 here offers a public API, and Kick has broken once already.
 

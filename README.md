@@ -163,6 +163,9 @@ This one:
   links with `--batch`. What is already saved is skipped, so running the same
   command again fetches only what is new, and one broken link does not stop
   the rest
+- **Takes a stream bigger than your disk in parts** with `--split`, and when
+  the free space changes halfway, `--replan` re-cuts only the parts still to
+  come
 
 ---
 
@@ -348,6 +351,7 @@ export ANY_DL_PROVIDER=twitch
 | `--faststart` | move the MP4 index to the front — nicer for streaming, slow on huge files |
 | `--connections <n>` | how many pieces to fetch at once, 1–16 (default: 8) |
 | `--split <size>` | save as several files: `2h`, `10GB`, `auto` to fit the free disk, or `chapters` for one file per game played (Twitch) |
+| `--replan` | with `--split` by time: re-cut only the parts not yet saved to the `--split` given now (`auto`: the space free now); finished parts and their files are untouched — see the [FAQ](#faq) |
 | `-y, --yes` | no prompts: takes the best quality, and fails rather than asking if it will not fit |
 | `--json` | print metadata + the direct stream URL to stdout instead of downloading; with `--list`, prints the whole listing as JSON |
 | `--progress <mode>` | `auto` (default), `json` for NDJSON on stdout, or `none` |
@@ -974,6 +978,36 @@ the parts freely. Once the last part is written it stays behind, marked
 complete: running the same command again then says so instead of downloading
 the stream a second time, and a script can read it to tell a finished run from
 one that never started. Delete it to download everything again.
+
+The parts are planned once, when the download starts, and a run that resumes it
+keeps that plan even if `--split` now says something else — `auto` in
+particular works out to a different size whenever the free space has changed.
+It says so:
+
+```
+› Kept the earlier plan of 4 x 00:00:30 (--split 20s now means 00:00:20); add --replan to re-cut the parts still to come, or delete /videos/t.parts.json to start over.
+› 4 parts of about 00:00:30, 2 already done.
+```
+
+`--replan` re-cuts only the parts not saved yet, to the `--split` given with it.
+Finished parts, their files and their names stay exactly as they are, the parts
+still to come are numbered on from the last finished one, and the register keeps
+a record of each re-cut. Use it when the disk has filled up and the next part no
+longer fits (`--split auto --replan`), or when it has more room than before:
+
+```
+› Re-cut the 2 parts still to come into 3 of about 00:00:20 (parts 3-5); parts 1-2 are unchanged.
+› 5 parts, 2 already done; the rest about 00:00:20 each.
+
+› Part 3/5   00:01:00 → 00:01:20
+```
+
+It never happens by itself: re-cutting renames the files still to come, which a
+script waiting for particular names would not expect. Finished parts keep the
+"part N of M" they were saved with. If the new total needs another digit, the
+new parts get it and the finished ones keep theirs, so a file manager that does
+not sort numbers naturally may list them out of order. A `--split chapters` plan
+follows the games and cannot be re-cut.
 
 A 22-hour stream at 1080p60 is 87 GB, and assembling it needs twice that at
 once — which is why one file is not always an option.

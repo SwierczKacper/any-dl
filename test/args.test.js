@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { parseArgs } from '../src/args.js';
+import { UserFacingError } from '../src/util.js';
 
 test('parseArgs defaults to the best quality and the current directory', () => {
 	const options = parseArgs(['xmerghani']);
@@ -138,4 +139,12 @@ test('parseArgs refuses combinations a batch cannot honour', () => {
 	assert.throws(() => parseArgs(['-a', 'f', '--qualities']), /--qualities cannot be combined/);
 	assert.throws(() => parseArgs(['-a', 'f', '-n', '2']), /--limit does not apply to --batch/);
 	assert.throws(() => parseArgs(['x', '--all', '--clips']), /does not work with --clips/);
+});
+
+test('--replan needs --split, and is off unless asked for', () => {
+	assert.equal(parseArgs(['x']).replan, false);
+	assert.equal(parseArgs(['x', '--split', 'auto', '--replan']).replan, true);
+	assert.throws(() => parseArgs(['x', '--replan']), UserFacingError);
+	// A plan by chapter follows the games; there is no length to re-cut it to.
+	assert.throws(() => parseArgs(['x', '--split', 'chapters', '--replan']), UserFacingError);
 });

@@ -18,8 +18,12 @@ import {
 	loadRegistry,
 	isChapterSplit,
 	parseSplit,
-	partFilename,
 	planChapterParts,
+	planHeadline,
+	keptPlanNotice,
+	registryPartFilename,
+	replanNotice,
+	replanRemaining,
 	planParts,
 	registryPath,
 	registrySignature,
@@ -554,6 +558,15 @@ async function fetchRange({
 	return { ...result, size };
 }
 
+/** Size of a file in bytes, or 0 when there is none. */
+function fileSize(path) {
+	try {
+		return statSync(path).size;
+	} catch {
+		return 0;
+	}
+}
+
 /**
  * Download a stream as several files instead of one.
  *
@@ -568,12 +581,16 @@ async function fetchRange({
 async function downloadInParts({ sourceUrl, outputDir, outputName, from, to, media, options, variant, provider }) {
 	const byChapter = isChapterSplit(options.split);
 	const bytesPerSecond = variant?.bandwidth ? variant.bandwidth / 8 : null;
-	const splitSeconds = byChapter
-		? null
-		: parseSplit(options.split, {
-				bytesPerSecond,
-				freeBytes: freeSpaceBytes(outputDir),
-			});
+	// Worked out only when a plan by time is actually made or checked: a resumed
+	// run follows its register, and --split auto on a disk that has filled up
+	// since must not stop it before it can even say so.
+	const parseRequested = (extraFreeBytes = 0) => {
+		const free = freeSpaceBytes(outputDir);
+		return parseSplit(options.split, {
+			bytesPerSecond,
+			freeBytes: free == null ? null : free + extraFreeBytes,
+		});
+	};
 
 	const rangeFrom = from ?? 0;
 	const rangeTo = to ?? media.durationSec;
@@ -596,20 +613,59 @@ async function downloadInParts({ sourceUrl, outputDir, outputName, from, to, med
 
 	let registry = await loadRegistry(registryFile, signature);
 	if (!registry) {
+		const splitSeconds = byChapter ? null : parseRequested();
 		registry = {
 			version: 1,
 			signature,
 			quality: variant?.name ?? null,
+			...(!byChapter && { split: options.split, splitSeconds }),
 			parts: (byChapter
 				? planChapterParts({ chapters: media.chapters, from: rangeFrom, to: rangeTo })
 				: planParts({ from: rangeFrom, to: rangeTo, splitSeconds })
 			).map((part) => ({ ...part, done: false })),
 		};
 		await saveRegistry(registryFile, registry);
+	} else if (options.replan && !registryComplete(registry)) {
+		// Only ever on request. Re-cutting renumbers the parts still to come, and
+		// a run that did so by itself — say, whenever the next part stopped fitting
+		// — would rename files under a script that expects the names it saw last
+		// time, and would answer a full disk with ever smaller parts instead of
+		// stopping so the finished ones can be moved off it.
+		const next = registry.parts.find((part) => !part.done);
+		const nextPath = join(outputDir, registryPartFilename(outputName, registry, next));
+		// The pieces of the part in progress are given back if that part changes,
+		// so --split auto may count them as free.
+		const partialBytes = fileSize(`${nextPath}.part`);
+		const replanned = replanRemaining(registry, { splitSeconds: parseRequested(partialBytes), split: options.split });
+
+		if (replanned.changed) {
+			const first = replanned.registry.parts.find((part) => !part.done);
+			const firstPath = join(outputDir, registryPartFilename(outputName, replanned.registry, first));
+			info(replanNotice(registry, replanned.registry));
+			registry = replanned.registry;
+			// The register first: it is what the next run trusts. Pieces fetched for
+			// a part that no longer exists under that name and range are then only
+			// in the way — the same part, unchanged, keeps them and resumes.
+			await saveRegistry(registryFile, registry);
+			if (firstPath !== nextPath || first.to !== next.to) await discardPartial(`${nextPath}.part`);
+		} else {
+			info(`Nothing to re-cut: the parts still to come already follow --split ${options.split}.`);
+		}
+	} else if (!byChapter && !registryComplete(registry)) {
+		// The register's plan wins over --split as given now. Said out loud, since
+		// the two can differ without anyone having changed the command: auto
+		// works it out from the free space of the moment.
+		let requested = null;
+		try {
+			requested = parseRequested();
+		} catch (error) {
+			if (!(error instanceof UserFacingError)) throw error;
+		}
+		const notice = keptPlanNotice({ registry, requestedSeconds: requested, split: options.split, registryFile });
+		if (notice) info(notice);
 	}
 
 	const total = registry.parts.length;
-	const finished = registry.parts.filter((part) => part.done).length;
 
 	// A finished run keeps its register, so running the same command again does
 	// not quietly fetch the whole stream a second time — and a script driving the
@@ -620,8 +676,7 @@ async function downloadInParts({ sourceUrl, outputDir, outputName, from, to, med
 		return 0;
 	}
 
-	const shape = byChapter ? ', one per chapter' : ` of about ${formatDuration(splitSeconds)}`;
-	info(finished > 0 ? `${total} parts${shape}, ${finished} already done.` : `Splitting into ${total} parts${shape}.`);
+	info(planHeadline(registry));
 	process.stderr.write('\n');
 
 	for (const part of registry.parts) {
@@ -637,13 +692,16 @@ async function downloadInParts({ sourceUrl, outputDir, outputName, from, to, med
 				`Not enough space for part ${part.index} of ${total}: it needs about ${formatBytes(estimate * 2)} while it runs, and ${formatBytes(freeBytes)} is free.`
 			);
 			info('Move the finished parts somewhere else, then run the same command again.');
+			if (!byChapter) {
+				info('Or cut the parts still to come smaller: run it with --replan and --split auto (or a smaller size).');
+			}
 			info(`What is done is remembered in ${registryFile} — keep that file.`);
 			return 75;
 		}
 
 		// The title comes from the register, so a resumed run names the remaining
 		// parts exactly as the first run planned them.
-		const name = partFilename(outputName, part.index, total, part.title);
+		const name = registryPartFilename(outputName, registry, part);
 		const partPath = join(outputDir, name);
 
 		const game = part.title ? `   ${part.title}` : '';

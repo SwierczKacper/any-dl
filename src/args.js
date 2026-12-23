@@ -37,6 +37,7 @@ export const OPTIONS = [
 	{ name: '--faststart', description: 'move the MP4 index to the front' },
 	{ name: '--connections', value: 'n', description: 'how many pieces to fetch at once, 1-16' },
 	{ name: '--split', value: 'size', values: ['auto', 'chapters'], description: 'save as several files: 2h, 10GB, auto, or chapters' },
+	{ name: '--replan', description: 're-cut the parts of a --split download still to come' },
 	{ name: '--yes', short: '-y', description: 'no prompts' },
 	{ name: '--json', description: 'print machine-readable metadata instead of downloading' },
 	{ name: '--progress', value: 'm', values: PROGRESS_MODES, description: 'auto, json or none' },
@@ -110,6 +111,9 @@ Options
                         to fit the free disk, or chapters for a file per game
                         (Twitch). Stops when the disk fills up and continues
                         from the next part when you run it again
+      --replan          with --split by time: re-cut only the parts not yet
+                        saved, to the --split given now (auto: the space free
+                        now). Finished parts and their files are left alone
   -y, --yes             no prompts: best quality, fail if it will not fit on disk,
                         and fail rather than ask which site a bare name means
       --json            print machine-readable metadata to stdout instead of downloading
@@ -177,6 +181,9 @@ export function parseArgs(argv) {
 		// null means one file, as before. A value is parsed later, in parts.js,
 		// because "10GB" cannot be turned into a duration without the bitrate.
 		split: null,
+		// Re-cut the unfinished parts of an existing --split register to the
+		// --split given now. Never automatic: see downloadInParts.
+		replan: false,
 		faststart: false,
 		yes: false,
 		json: false,
@@ -250,6 +257,7 @@ export function parseArgs(argv) {
 			case '--list': options.list = true; break;
 			case '--qualities': options.qualities = true; break;
 			case '--faststart': options.faststart = true; break;
+			case '--replan': options.replan = true; break;
 			case '--yes': options.yes = true; break;
 			case '--json': options.json = true; break;
 			case '--no-progress': options.progress = 'none'; break;
@@ -288,6 +296,19 @@ export function parseArgs(argv) {
 		throw new UserFacingError(
 			'--output and --output-template both name the file; use one of them.',
 			'--output takes an exact name, --output-template a pattern with fields.'
+		);
+	}
+
+	if (options.replan && !options.split) {
+		throw new UserFacingError(
+			'--replan re-cuts the parts of a --split download, so it needs --split.',
+			'Give the new part size with it, e.g. --split auto --replan.'
+		);
+	}
+	if (options.replan && String(options.split).trim().toLowerCase() === 'chapters') {
+		throw new UserFacingError(
+			'--replan re-cuts parts by time; a --split chapters plan follows the games and has nothing to re-cut.',
+			'To cut the rest of the video by time instead, start a separate download with --split 2h or --split auto.'
 		);
 	}
 

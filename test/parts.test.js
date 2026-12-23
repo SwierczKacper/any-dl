@@ -1,20 +1,26 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
 	hasRoomFor,
 	isChapterSplit,
+	keptPlanNotice,
 	loadRegistry,
 	parseSplit,
 	partFilename,
 	planChapterParts,
+	planHeadline,
 	planParts,
+	planSeconds,
 	registryComplete,
+	registryPartFilename,
 	registryPath,
 	registrySignature,
+	replanNotice,
+	replanRemaining,
 	saveRegistry,
 } from '../src/parts.js';
 import { UserFacingError } from '../src/util.js';
@@ -291,4 +297,239 @@ test('registrySignature is unchanged for a time-based split and distinct for cha
 	assert.equal(registrySignature(base), 'kick:abc:1080p60:0:79200');
 	// A register planned by time must never be resumed as a plan by chapter.
 	assert.equal(registrySignature({ ...base, mode: 'chapters' }), 'kick:abc:1080p60:0:79200:chapters');
+});
+
+// --- Re-planning the parts still to come -------------------------------------
+
+/** A register as a run leaves it: 6 x 10 min over an hour, the first two saved. */
+function sampleRegistry() {
+	const parts = planParts({ from: 0, to: 3600, splitSeconds: 600 }).map((part) => ({ ...part, done: false }));
+	for (const part of parts.slice(0, 2)) {
+		part.done = true;
+		part.file = partFilename('stream.mp4', part.index, parts.length);
+		part.bytes = 1000 + part.index;
+	}
+	return { version: 1, signature: 'twitch:1:160p30:0:3600', quality: '160p30', parts };
+}
+
+test('replanRemaining re-cuts only the parts not yet saved and records the change', () => {
+	const before = sampleRegistry();
+	const snapshot = structuredClone(before);
+	const { registry: after, changed } = replanRemaining(before, {
+		splitSeconds: 300,
+		split: '5m',
+		at: '2026-01-01T00:00:00.000Z',
+	});
+
+	assert.equal(changed, true);
+	// The input is left alone: the caller decides whether to save the result.
+	assert.deepEqual(before, snapshot);
+
+	// Finished parts, their files and sizes are exactly as they were.
+	assert.deepEqual(after.parts.slice(0, 2), snapshot.parts.slice(0, 2));
+
+	// The rest of the range, 20:00 to 1:00:00, is cut again into 5-minute parts,
+	// numbered on from the last finished one.
+	const tail = after.parts.slice(2);
+	assert.deepEqual(
+		tail.map((part) => [part.index, part.from, part.to, part.done]),
+		[3, 4, 5, 6, 7, 8, 9, 10].map((index, i) => [index, 1200 + i * 300, 1500 + i * 300, false])
+	);
+	assert.equal(after.parts.at(-1).to, 3600);
+	for (let i = 1; i < after.parts.length; i += 1) {
+		assert.equal(after.parts[i].from, after.parts[i - 1].to, 'no gap or overlap after a re-plan');
+	}
+
+	// One plan, and a record of the one it replaced.
+	assert.equal(after.splitSeconds, 300);
+	assert.equal(after.split, '5m');
+	assert.equal(after.signature, snapshot.signature, 'the signature does not depend on the part size');
+	assert.deepEqual(after.replans, [
+		{
+			at: '2026-01-01T00:00:00.000Z',
+			afterPart: 2,
+			from: 1200,
+			split: '5m',
+			previous: { splitSeconds: 600, parts: 6 },
+			splitSeconds: 300,
+			parts: 10,
+		},
+	]);
+});
+
+test('replanRemaining can also make the parts still to come longer', () => {
+	const { registry: after } = replanRemaining(sampleRegistry(), { splitSeconds: 1800 });
+	assert.deepEqual(
+		after.parts.map((part) => [part.index, part.from, part.to]),
+		[
+			[1, 0, 600],
+			[2, 600, 1200],
+			[3, 1200, 3000],
+			[4, 3000, 3600],
+		]
+	);
+});
+
+test('replanRemaining leaves a register alone when the new cut is the same', () => {
+	const before = sampleRegistry();
+	const result = replanRemaining(before, { splitSeconds: 600 });
+	assert.equal(result.changed, false);
+	assert.equal(result.registry, before);
+	assert.equal(before.replans, undefined);
+});
+
+test('replanRemaining has nothing to do once every part is saved', () => {
+	const before = sampleRegistry();
+	for (const part of before.parts) part.done = true;
+	assert.equal(replanRemaining(before, { splitSeconds: 60 }).changed, false);
+});
+
+test('replanRemaining refuses a register whose finished parts are not a prefix', () => {
+	const before = sampleRegistry();
+	before.parts[4].done = true;
+	assert.throws(() => replanRemaining(before, { splitSeconds: 60 }), UserFacingError);
+});
+
+test('a second re-plan keeps the first finished parts and the history of both', () => {
+	const first = replanRemaining(sampleRegistry(), { splitSeconds: 300, at: 'a' }).registry;
+	first.parts[2].done = true;
+	first.parts[2].file = registryPartFilename('stream.mp4', first, first.parts[2]);
+
+	const second = replanRemaining(first, { splitSeconds: 1200, at: 'b' }).registry;
+	assert.deepEqual(second.parts.slice(0, 3), first.parts.slice(0, 3));
+	assert.equal(second.replans.length, 2);
+	assert.deepEqual(second.replans[1].previous, { splitSeconds: 300, parts: 10 });
+	assert.equal(second.replans[1].afterPart, 3);
+	assert.equal(second.parts.at(-1).to, 3600);
+});
+
+test('a register that is never re-planned names its parts exactly as before', () => {
+	// Long-running jobs find their files by these names; they must not move.
+	const registry = sampleRegistry();
+	for (const part of registry.parts) {
+		assert.equal(
+			registryPartFilename('stream.mp4', registry, part),
+			partFilename('stream.mp4', part.index, registry.parts.length)
+		);
+	}
+	assert.equal(registryPartFilename('stream.mp4', registry, registry.parts[2]), 'stream - part 03.mp4');
+
+	const wide = { parts: planParts({ from: 0, to: 120 * 60, splitSeconds: 60 }) };
+	assert.equal(registryPartFilename('stream.mp4', wide, wide.parts[6]), 'stream - part 007.mp4');
+});
+
+test('re-planned parts continue the numbering, and the width only ever grows', () => {
+	// 6 parts, 2 saved as "part 01" and "part 02"; the rest cut into 1-minute
+	// parts makes 42 in all — still two digits, so nothing changes shape.
+	const narrow = replanRemaining(sampleRegistry(), { splitSeconds: 60 }).registry;
+	assert.equal(narrow.parts.length, 42);
+	assert.equal(registryPartFilename('stream.mp4', narrow, narrow.parts[2]), 'stream - part 03.mp4');
+	assert.equal(registryPartFilename('stream.mp4', narrow, narrow.parts.at(-1)), 'stream - part 42.mp4');
+
+	// Past 99 the new parts need a third digit; the saved ones keep their names.
+	const wide = replanRemaining(sampleRegistry(), { splitSeconds: 20 }).registry;
+	assert.equal(wide.parts.length, 122);
+	assert.equal(wide.parts[0].file, 'stream - part 01.mp4');
+	assert.equal(registryPartFilename('stream.mp4', wide, wide.parts[2]), 'stream - part 003.mp4');
+	assert.equal(registryPartFilename('stream.mp4', wide, wide.parts.at(-1)), 'stream - part 122.mp4');
+
+	// Cutting back down keeps three digits, so the files still line up.
+	wide.parts[2].done = true;
+	const back = replanRemaining(wide, { splitSeconds: 1200 }).registry;
+	assert.equal(back.parts.length, 5);
+	assert.equal(registryPartFilename('stream.mp4', back, back.parts[3]), 'stream - part 004.mp4');
+});
+
+test('planSeconds reads the recorded plan, or the first part of an older register', () => {
+	assert.equal(planSeconds(sampleRegistry()), 600);
+	assert.equal(planSeconds({ splitSeconds: 45, parts: [{ from: 0, to: 600 }] }), 45);
+	assert.equal(planSeconds(replanRemaining(sampleRegistry(), { splitSeconds: 300 }).registry), 300);
+});
+
+test('planHeadline describes the plan in use, not the --split just parsed', () => {
+	const fresh = sampleRegistry();
+	for (const part of fresh.parts) part.done = false;
+	assert.equal(planHeadline(fresh), 'Splitting into 6 parts of about 00:10:00.');
+
+	assert.equal(planHeadline(sampleRegistry()), '6 parts of about 00:10:00, 2 already done.');
+
+	const replanned = replanRemaining(sampleRegistry(), { splitSeconds: 300 }).registry;
+	assert.equal(planHeadline(replanned), '10 parts, 2 already done; the rest about 00:05:00 each.');
+});
+
+test('keptPlanNotice speaks up only when --split no longer matches the plan', () => {
+	const registry = sampleRegistry();
+	const registryFile = '/v/stream.parts.json';
+
+	assert.equal(keptPlanNotice({ registry, requestedSeconds: 600, split: '10m', registryFile }), null);
+	assert.equal(
+		keptPlanNotice({ registry, requestedSeconds: 30, split: '30s', registryFile }),
+		'Kept the earlier plan of 6 x 00:10:00 (--split 30s now means 00:00:30); add --replan to re-cut the parts still to come, or delete /v/stream.parts.json to start over.'
+	);
+	// auto on a disk that has filled up since: the plan still stands.
+	assert.equal(
+		keptPlanNotice({ registry, requestedSeconds: null, split: 'auto', registryFile }),
+		'Kept the earlier plan of 6 x 00:10:00; add --replan to re-cut the parts still to come, or delete /v/stream.parts.json to start over.'
+	);
+});
+
+test('replanNotice says what was cut and what was kept', () => {
+	const before = sampleRegistry();
+	const after = replanRemaining(before, { splitSeconds: 300 }).registry;
+	assert.equal(
+		replanNotice(before, after),
+		'Re-cut the 4 parts still to come into 8 of about 00:05:00 (parts 3-10); parts 1-2 are unchanged.'
+	);
+});
+
+test('saveRegistry replaces the register whole and leaves no temporary file', async () => {
+	const directory = await mkdtemp(join(tmpdir(), 'any-dl-parts-'));
+	try {
+		const path = join(directory, 'stream.parts.json');
+		const before = sampleRegistry();
+		await saveRegistry(path, before);
+		const after = replanRemaining(before, { splitSeconds: 300 }).registry;
+		await saveRegistry(path, after);
+
+		assert.deepEqual(await loadRegistry(path, before.signature), after);
+		assert.deepEqual(await readdir(directory), ['stream.parts.json']);
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test('a plan by chapter is never re-cut, and speaks of chapters rather than lengths', () => {
+	const registry = {
+		version: 1,
+		signature: registrySignature({ provider: 'twitch', id: '1', quality: '160p30', from: 0, to: VOD_END, mode: 'chapters' }),
+		parts: planChapterParts({ chapters: CHAPTERS, from: 0, to: VOD_END }).map((part) => ({ ...part, done: false })),
+	};
+	assert.equal(planHeadline(registry), 'Splitting into 4 parts, one per chapter.');
+	registry.parts[0].done = true;
+	assert.equal(planHeadline(registry), '4 parts, one per chapter, 1 already done.');
+
+	assert.throws(() => replanRemaining(registry, { splitSeconds: 600 }), UserFacingError);
+	assert.equal(keptPlanNotice({ registry, requestedSeconds: null, split: 'chapters', registryFile: 'x' }), null);
+
+	// Names still carry the game, exactly as partFilename gives them.
+	assert.equal(registryPartFilename('stream.mp4', registry, registry.parts[1]), 'stream - part 02 - Exodus.mp4');
+});
+
+test('a plan longer than the range is described by what it actually cuts', () => {
+	// --split auto on a roomy disk works out to days; two minutes of video cut
+	// that way is one part of two minutes, and should say so.
+	const registry = {
+		signature: 'twitch:1:160p30:0:120',
+		splitSeconds: 222351,
+		parts: planParts({ from: 0, to: 120, splitSeconds: 222351 }).map((part) => ({ ...part, done: false })),
+	};
+	assert.equal(planHeadline(registry), 'Splitting into 1 part of about 00:02:00.');
+
+	const before = sampleRegistry();
+	const after = replanRemaining(before, { splitSeconds: 222351 }).registry;
+	assert.equal(
+		replanNotice(before, after),
+		'Re-cut the 4 parts still to come into 1 of about 00:40:00 (part 3); parts 1-2 are unchanged.'
+	);
+	assert.equal(planHeadline(after), '3 parts, 2 already done; the rest about 00:40:00 each.');
 });
