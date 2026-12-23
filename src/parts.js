@@ -1,5 +1,6 @@
-import { readFile, writeFile, rm } from 'node:fs/promises';
+import { readFile, rename, writeFile, rm } from 'node:fs/promises';
 import { chaptersInRange } from './chapters.js';
+import { formatDuration } from './ui.js';
 import { sanitizeFilename, UserFacingError } from './util.js';
 
 /**
@@ -227,8 +228,15 @@ export async function loadRegistry(path, signature) {
 	return registry;
 }
 
+/**
+ * Written to a temporary file and renamed over the old one, so a crash or a
+ * full disk mid-write leaves the previous register whole rather than half of
+ * the new one. With --replan that is the difference between one plan and none.
+ */
 export async function saveRegistry(path, registry) {
-	await writeFile(path, `${JSON.stringify(registry, null, 2)}\n`);
+	const temporary = `${path}.tmp`;
+	await writeFile(temporary, `${JSON.stringify(registry, null, 2)}\n`);
+	await rename(temporary, path);
 }
 
 /** Every part saved: the register a finished run leaves behind. */
@@ -249,10 +257,12 @@ export async function removeRegistry(path) {
  * A part cut at a chapter adds the chapter's title: "<base> - part 03 -
  * Exodus.mp4". Without a title the name is exactly what it has always been —
  * registers and finished parts on disk are matched by it.
+ *
+ * `minWidth` only comes from a re-planned register (see replanRemaining).
  */
-export function partFilename(baseName, index, total, title = null) {
+export function partFilename(baseName, index, total, title = null, minWidth = 0) {
 	const base = baseName.replace(/\.mp4$/i, '');
-	const width = Math.max(2, String(total).length);
+	const width = Math.max(2, String(total).length, minWidth);
 	const label = title ? sanitizeFilename(title, 60, '') : '';
 	return `${base} - part ${String(index).padStart(width, '0')}${label ? ` - ${label}` : ''}.mp4`;
 }
@@ -261,4 +271,170 @@ export function partFilename(baseName, index, total, title = null) {
 export function hasRoomFor(estimatedBytes, freeBytes) {
 	if (estimatedBytes == null || freeBytes == null) return true;
 	return freeBytes * FREE_SPACE_MARGIN >= estimatedBytes * PEAK_MULTIPLIER;
+}
+
+/**
+ * The name a part of this register is saved under.
+ *
+ * `nameWidth` is only ever written by a re-plan, so a register that was never
+ * re-cut names its parts exactly as partFilename always has.
+ */
+export function registryPartFilename(baseName, registry, part) {
+	return partFilename(baseName, part.index, registry.parts.length, part.title ?? null, registry.nameWidth ?? 0);
+}
+
+/**
+ * The part length a register was planned with.
+ *
+ * Registers written before it was recorded do not carry it, and for those the
+ * first part says it: every part but the last is exactly that long, and the
+ * last can only be longer when a remainder was folded into it.
+ */
+export function planSeconds(registry) {
+	if (Number.isFinite(registry?.splitSeconds) && registry.splitSeconds > 0) return registry.splitSeconds;
+	const first = registry?.parts?.[0];
+	return first ? first.to - first.from : null;
+}
+
+/**
+ * Re-cut the parts not yet saved, leaving every finished one exactly as it is.
+ *
+ * Pure: returns a new register (or the same one, with `changed: false`, when
+ * the new cut would be identical) and never touches a file. Parts are saved in
+ * order, so the finished ones are a prefix; a register where they are not has
+ * been edited by hand and is refused rather than guessed at.
+ *
+ * The parts still to come are renumbered on from the last finished one, so the
+ * files keep sorting in order. Finished files cannot be renamed — they may
+ * already have been moved away — so the number width only ever grows, and is
+ * recorded so the next run names the remaining parts the same way.
+ */
+export function replanRemaining(registry, { splitSeconds, split = null, at = new Date().toISOString() }) {
+	const parts = registry.parts;
+	if (isChapterRegistry(registry)) {
+		throw new UserFacingError(
+			'This download is split by chapter, and --replan only re-cuts parts by time.',
+			'Run it without --replan to carry on, one part per game.'
+		);
+	}
+	const firstOpen = parts.findIndex((part) => !part.done);
+	if (firstOpen === -1) return { registry, changed: false };
+	if (parts.slice(firstOpen).some((part) => part.done)) {
+		throw new UserFacingError(
+			'The parts register lists a finished part after one that is not, so it cannot be re-cut safely.',
+			'Run without --replan to carry on with the plan it has.'
+		);
+	}
+
+	const done = parts.slice(0, firstOpen);
+	const from = parts[firstOpen].from;
+	const to = parts.at(-1).to;
+	const tail = planParts({ from, to, splitSeconds }).map((part) => ({
+		...part,
+		index: done.length + part.index,
+		done: false,
+	}));
+
+	const before = parts.slice(firstOpen);
+	const same =
+		tail.length === before.length &&
+		tail.every((part, i) => part.from === before[i].from && part.to === before[i].to);
+	if (same) return { registry, changed: false };
+
+	const oldWidth = registry.nameWidth ?? Math.max(2, String(parts.length).length);
+	const total = done.length + tail.length;
+	const nameWidth = Math.max(oldWidth, String(total).length);
+
+	return {
+		changed: true,
+		registry: {
+			...registry,
+			...(split != null && { split }),
+			splitSeconds,
+			nameWidth,
+			parts: [...done, ...tail],
+			replans: [
+				...(registry.replans ?? []),
+				{
+					at,
+					afterPart: done.length,
+					from,
+					split,
+					previous: { splitSeconds: planSeconds(registry), parts: parts.length },
+					splitSeconds,
+					parts: total,
+				},
+			],
+		},
+	};
+}
+
+/**
+ * The line that opens a --split run: how many parts, how long, how far along.
+ *
+ * Always read off the register in use, never off --split as parsed this time:
+ * a resumed run follows the plan it started with, and printing the new value
+ * described parts that were never going to be cut.
+ */
+export function planHeadline(registry) {
+	const total = registry.parts.length;
+	const finished = registry.parts.filter((part) => part.done).length;
+	if (isChapterRegistry(registry)) {
+		return finished > 0
+			? `${total} parts, one per chapter, ${finished} already done.`
+			: `Splitting into ${total} parts, one per chapter.`;
+	}
+	const replanned = Boolean(registry.replans?.length);
+	const length = formatDuration(partLength(registry, replanned ? registry.parts.filter((part) => !part.done) : registry.parts));
+
+	if (finished === 0) return `Splitting into ${plural(total, 'part')} of about ${length}.`;
+	if (replanned) return `${plural(total, 'part')}, ${finished} already done; the rest about ${length} each.`;
+	return `${plural(total, 'part')} of about ${length}, ${finished} already done.`;
+}
+
+/**
+ * How long the given parts run, for display: the planned length, but never
+ * more than the longest of them. --split auto on a roomy disk plans parts of
+ * days; a two-minute range cut that way is one part of two minutes.
+ */
+function partLength(registry, parts) {
+	const longest = Math.max(...parts.map((part) => part.to - part.from));
+	return Math.min(planSeconds(registry) ?? longest, longest);
+}
+
+function plural(count, word) {
+	return `${count} ${word}${count === 1 ? '' : 's'}`;
+}
+
+/**
+ * One line for a resumed run whose --split no longer matches its plan, or null
+ * when it does. `requestedSeconds` is null when --split could not be worked out
+ * this time (auto on a disk that has since filled up); the plan still stands.
+ */
+export function keptPlanNotice({ registry, requestedSeconds, split, registryFile }) {
+	if (isChapterRegistry(registry)) return null;
+	const planned = planSeconds(registry);
+	if (requestedSeconds != null && requestedSeconds === planned) return null;
+
+	const total = registry.parts.length;
+	const now = requestedSeconds != null ? ` (--split ${split} now means ${formatDuration(requestedSeconds)})` : '';
+	return `Kept the earlier plan of ${total} x ${formatDuration(partLength(registry, registry.parts))}${now}; add --replan to re-cut the parts still to come, or delete ${registryFile} to start over.`;
+}
+
+/** What a re-plan did, in one line. */
+export function replanNotice(before, after) {
+	const finished = after.parts.filter((part) => part.done).length;
+	const left = before.parts.length - finished;
+	const tail = after.parts.length - finished;
+	const kept = finished === 0 ? 'no part was finished yet' : finished === 1 ? 'part 1 is unchanged' : `parts 1-${finished} are unchanged`;
+	const range = tail === 1 ? `part ${finished + 1}` : `parts ${finished + 1}-${after.parts.length}`;
+	return `Re-cut the ${left} part${left === 1 ? '' : 's'} still to come into ${tail} of about ${formatDuration(partLength(after, after.parts.slice(finished)))} (${range}); ${kept}.`;
+}
+
+/**
+ * A plan by chapter: one part per game, not a stretch of time. Its signature
+ * says so (see registrySignature), so a time-based --split never loads it.
+ */
+export function isChapterRegistry(registry) {
+	return String(registry?.signature ?? '').endsWith(':chapters');
 }

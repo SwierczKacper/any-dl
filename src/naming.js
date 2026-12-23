@@ -1,4 +1,4 @@
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 
 import { formatDate } from './ui.js';
 import { normalizeTitle, sanitizeFilename, UserFacingError } from './util.js';
@@ -152,9 +152,13 @@ export function expandTemplate(template, media, context = {}) {
  * folder it goes in, and the bare file name. A name with no folders lands in
  * outputDir itself, exactly as before templates existed, so --split parts and
  * their register keep their old paths.
+ *
+ * An absolute name is used exactly as given instead of being nested under
+ * outputDir: "-o /tmp/x.mp4" means /tmp/x.mp4, whatever --dir or ANY_DL_DIR
+ * say. Only --output can produce one; a template never starts with a folder.
  */
 export function placeOutput(outputDir, name) {
-	const path = join(outputDir, name);
+	const path = resolve(outputDir, name);
 	return { path, dir: dirname(path), file: basename(path) };
 }
 

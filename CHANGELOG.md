@@ -30,6 +30,29 @@
   stops before the quality prompt and suggests a time-based split. Time-based
   parts, their names and their registers are unchanged, so downloads already in
   progress resume as before.
+- **`--replan` re-cuts the parts of a `--split` download still to come.** The
+  parts are planned once, from the free space at the start, so a register made
+  on a roomy disk could go on asking for parts that no longer fit, and the only
+  way on was editing it by hand. `--split auto --replan` (or any size or
+  duration with `--replan`) cuts again only the parts not saved yet; finished
+  parts, their files and their names are untouched, the new parts are numbered
+  on from the last finished one, and the register records each re-cut. It only
+  happens when asked for. `--split chapters` plans cannot be re-cut.
+- **A resumed `--split` run reports the plan it actually follows.** It used to
+  print the part length from `--split` as given this time, which is not what a
+  resumed register cuts by; with `--split auto` it differed whenever the free
+  space had changed. It now prints the register's plan, and says in one line
+  when `--split` asks for something else and how to re-cut or start over. A
+  resumed `--split auto` run on a disk that has since filled up no longer stops
+  before it can even check the next part.
+- **The parts register is replaced whole**, through a temporary file, so a crash
+  or a full disk while it is written cannot leave half a register behind.
+  Registers, part names and downloads already in progress are otherwise
+  unchanged.
+- **An absolute `--output` path is used as given.** `-o /tmp/x.mp4` used to
+  land in `<output directory>/tmp/x.mp4` — under `ANY_DL_DIR`, `--dir` or the
+  current directory. It now writes `/tmp/x.mp4`. Relative names, the default
+  name and `--output-template` land exactly where they did before.
 
 ## 4.3.0
 

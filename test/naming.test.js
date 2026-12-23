@@ -204,3 +204,15 @@ test('the folders a template names can be created under the output directory', (
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test('an absolute --output is used as given, not nested under the output directory', () => {
+	const dir = join(sep, 'videos');
+	const target = join(sep, 'tmp', 'x.mp4');
+	const placed = placeOutput(dir, outputName(VOD, { output: target }));
+	assert.equal(placed.path, target);
+	assert.equal(placed.dir, join(sep, 'tmp'));
+	assert.equal(placed.file, 'x.mp4');
+
+	// A relative one still lands under the directory, as always.
+	assert.equal(placeOutput(dir, outputName(VOD, { output: 'sub/x' })).path, join(dir, 'sub', 'x.mp4'));
+});

@@ -218,3 +218,23 @@ test('a batch with --progress json writes one item line per link on stdout', asy
 	assert.equal(lines[0].status, 'failed');
 	assert.match(lines[0].reason, /example\.com/);
 });
+
+test('alreadySaved recognises a re-planned register once it is complete', async () => {
+	const { replanRemaining, planParts, saveRegistry } = await import('../src/parts.js');
+	const dir = mkdtempSync(join(tmpdir(), 'any-dl-batch-'));
+	try {
+		const path = join(dir, 'stream.mp4');
+		const parts = planParts({ from: 0, to: 120, splitSeconds: 30 }).map((part, i) => ({ ...part, done: i < 2 }));
+		const replanned = replanRemaining({ version: 1, signature: 's', parts }, { splitSeconds: 20 }).registry;
+
+		await saveRegistry(join(dir, 'stream.parts.json'), replanned);
+		assert.equal(alreadySaved(path, { split: true }), false, 'parts still to come');
+
+		// What downloadInParts writes after the last part.
+		for (const part of replanned.parts) part.done = true;
+		await saveRegistry(join(dir, 'stream.parts.json'), { ...replanned, complete: true });
+		assert.equal(alreadySaved(path, { split: true }), true);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
