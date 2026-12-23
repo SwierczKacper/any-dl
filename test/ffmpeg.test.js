@@ -95,6 +95,70 @@ test('download reports how much it actually wrote', { skip: SKIP_INTEGRATION, ti
 	assert.ok(result.seconds > 2.5, `expected roughly 3 seconds, got ${result.seconds}`);
 });
 
+/** The chapters ffmpeg reads back from a file, as "start-end title" in seconds. */
+function readChapters(path) {
+	const probe = spawnSync(FFMPEG, ['-hide_banner', '-i', path], { encoding: 'utf8' });
+	const lines = probe.stderr.split('\n');
+	const chapters = [];
+	lines.forEach((line, i) => {
+		const match = line.match(/Chapter #\d+:\d+: start ([\d.]+), end ([\d.]+)/);
+		if (!match) return;
+		const title = (lines.slice(i + 1, i + 4).find((next) => /^\s+title\s+:/.test(next)) ?? '').split(':').slice(1).join(':').trim();
+		chapters.push(`${Number(match[1])}-${Number(match[2])} ${title}`);
+	});
+	return chapters;
+}
+
+test('download writes the chapters it is given into the file', { skip: SKIP_INTEGRATION, timeout: 60_000 }, async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'any-dl-ffmpeg-'));
+	const source = makeSampleVideo(dir);
+	if (!source) return;
+
+	const output = join(dir, 'chapters.mp4');
+	const result = await download({
+		url: source,
+		output,
+		metadata: { title: 'A stream' },
+		chapters: [
+			{ title: 'Warm-up; #1', startSec: 0, durationSec: 1 },
+			{ title: 'Main = game', startSec: 1, durationSec: 2 },
+		],
+	});
+
+	assert.ok(result.seconds > 2.5);
+	assert.deepEqual(readChapters(output), ['0-1 Warm-up; #1', '1-3 Main = game']);
+});
+
+test('download leaves the chapters out when there are none', { skip: SKIP_INTEGRATION, timeout: 60_000 }, async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'any-dl-ffmpeg-'));
+	const source = makeSampleVideo(dir);
+	if (!source) return;
+
+	const output = join(dir, 'plain.mp4');
+	await download({ url: source, output, chapters: [] });
+
+	assert.deepEqual(readChapters(output), []);
+});
+
+test('buildArgs reads chapters from a second input placed before the output options', () => {
+	const args = buildArgs({ ...BASE, from: 10, to: 70, chaptersFile: '/tmp/x/chapters.txt' });
+
+	const second = args.lastIndexOf('-i');
+	assert.equal(args[second + 1], '/tmp/x/chapters.txt');
+	assert.equal(args[second - 1], 'ffmetadata');
+	assert.equal(valueAfter(args, '-map_chapters'), '1');
+	// -t after the chapters input, or ffmpeg would read it as that input's option.
+	assert.ok(args.indexOf('-t') > second);
+	// -ss stays attached to the video, not the chapters.
+	assert.ok(args.indexOf('-ss') < args.indexOf('-i'));
+});
+
+test('buildArgs adds no chapters input without a chapters file', () => {
+	const args = buildArgs(BASE);
+	assert.equal(args.filter((arg) => arg === '-i').length, 1);
+	assert.ok(!args.includes('-map_chapters'));
+});
+
 test('download reports ~0 seconds when the range yields no frames', { skip: SKIP_INTEGRATION, timeout: 60_000 }, async () => {
 	const dir = mkdtempSync(join(tmpdir(), 'any-dl-ffmpeg-'));
 	const source = makeSampleVideo(dir);

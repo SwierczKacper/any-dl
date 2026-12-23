@@ -1,7 +1,28 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { buildFilename, qualityChoices } from '../src/cli.js';
+import { buildFilename, chapterLines, qualityChoices } from '../src/cli.js';
+
+test('chapterLines lists each chapter with its start in the VOD, under one label', () => {
+	assert.deepEqual(
+		chapterLines([
+			{ title: 'Fortnite', startSec: 0, durationSec: 6532 },
+			{ title: 'Exodus', startSec: 6532, durationSec: 5322 },
+		]),
+		['Chapters:', '         00:00:00  Fortnite', '         01:48:52  Exodus']
+	);
+});
+
+test('chapterLines puts the times in the same column as the other header values', () => {
+	const [, first] = chapterLines([{ title: 'Fortnite', startSec: 0, durationSec: 1 }]);
+	assert.equal(first.indexOf('00:00:00'), 'Range:   '.length);
+	assert.equal(first.indexOf('00:00:00'), 'Quality: '.length);
+});
+
+test('chapterLines prints nothing when there are no chapters', () => {
+	assert.deepEqual(chapterLines([]), []);
+	assert.deepEqual(chapterLines(undefined), []);
+});
 
 const VOD = {
 	channel: 'xmerghani',

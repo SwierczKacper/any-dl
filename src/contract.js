@@ -31,6 +31,19 @@ function describe(media, provider) {
 	};
 }
 
+/**
+ * What was played and when, against the whole VOD. Always an array: a site that
+ * has no chapters (Kick) or a VOD that stayed on one game gives an empty one, so
+ * a caller never has to tell "none" from "not supported".
+ */
+function chaptersToJson(chapters) {
+	return (chapters ?? []).map((chapter) => ({
+		title: chapter.title,
+		startSec: chapter.startSec,
+		durationSec: chapter.durationSec,
+	}));
+}
+
 /** One item plus how to fetch it — what `--json` prints. */
 export function mediaToJson(media, provider, { selectedQuality, sourceUrl, availableQualities } = {}) {
 	return {
@@ -38,6 +51,7 @@ export function mediaToJson(media, provider, { selectedQuality, sourceUrl, avail
 		selectedQuality: selectedQuality ?? null,
 		sourceUrl: sourceUrl ?? null,
 		availableQualities: availableQualities ?? [],
+		chapters: chaptersToJson(media.chapters),
 	};
 }
 

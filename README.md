@@ -153,6 +153,10 @@ This one:
   link, so it still says what it is after being moved or renamed
 - **Tab completion for bash, zsh and fish** — options, quality names, sites,
   and the channels you have downloaded before
+- **Keeps Twitch's chapters** — what was played and when — as real chapters in
+  the MP4, so a player can jump from one game to the next. A `--from` / `--to`
+  slice or a `--split` part gets the chapters that fall inside it, moved to
+  match
 
 ---
 
@@ -552,7 +556,18 @@ cheap enough to poll.
 any-dl <url> --json
 ```
 
-That adds `sourceUrl`, `selectedQuality` and `availableQualities`.
+That adds `sourceUrl`, `selectedQuality`, `availableQualities` and
+`chapters`: what was played and when, as `{ "title", "startSec", "durationSec" }`
+measured against the whole VOD. It is always an array, empty for a Kick VOD, a
+clip, or a Twitch VOD that stayed on one game — Twitch only marks a broadcast up
+when the game changes.
+
+```json
+"chapters": [
+  { "title": "Fortnite", "startSec": 0, "durationSec": 6532 },
+  { "title": "Exodus", "startSec": 6532, "durationSec": 5322 }
+]
+```
 
 Clips are described the same way. Where a site serves one in several sizes,
 they are listed like a VOD's — Twitch reports a height and sometimes a frame
@@ -604,6 +619,25 @@ rotates them whenever the schema moves and every client pinned to an old hash
 fails on the same afternoon. Sending the query itself costs one larger request
 and survives those changes.
 
+A Twitch VOD's chapters — the markers its player shows for each game played —
+come from the same API, in a second query sent alongside the first, so they cost
+no extra wait. They are shown before the download starts, timed against the
+whole VOD so they can be handed straight to `--from`:
+
+```
+› trying to master the art of forknife first person mode...
+› 2026-12-18 21:16 · 13:54:37 · Fortnite · 300,574 views
+› Chapters:
+›          00:00:00  Fortnite
+›          01:48:52  Exodus
+›          03:17:34  Just Chatting
+›          03:19:34  World of Warcraft
+›          10:44:31  Lost Ark
+› Range:   01:45:00 → 01:55:00
+```
+
+If Twitch cannot produce them, the download goes ahead without.
+
 **2. Ask each site for the stream.** In December 2026 Kick gave every VOD a new
 id and stopped putting the stream URL in its listings: the old endpoints now
 return an empty `source` or a 404. The site's own player instead posts to
@@ -629,6 +663,12 @@ served. Because the pieces are fetched here rather than by ffmpeg, a download ca
 stop and be resumed, one bad response costs one piece instead of the whole
 transfer, and `--from` picks the right pieces instead of reading through
 everything before them.
+
+The same pass writes the chapters into the MP4. They are handed to ffmpeg as a
+small metadata file alongside the video — still no re-encoding — after being
+moved to the range being saved: a slice starting at 01:45:00 has Exodus begin at
+00:03:52 rather than 01:48:52, a chapter cut by either edge is shortened, and the
+ones outside the range are left out. Each `--split` part gets its own.
 
 The pieces accumulate in a `.part` file beside the output, along with a small
 file recording how far it got. Both disappear once the MP4 is written; if the
@@ -689,6 +729,7 @@ src/hls.js              master playlist parsing and quality selection
 src/segments.js         media playlist parsing and range selection
 src/downloader.js       fetching segments, in order, with resume and retry
 src/ffmpeg.js          ffmpeg detection, remux, progress parsing
+src/chapters.js        fitting chapters to a range, and the file ffmpeg reads them from
 src/prompt.js          arrow-key list picker and prompts (no dependencies)
 src/cli.js             orchestration
 src/args.js            argument parsing and the option table

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 import { HELP_TEXT, parseArgs } from './args.js';
 import { completionScript } from './completion.js';
+import { chaptersInRange } from './chapters.js';
 import { listingToJson, mediaToJson } from './contract.js';
 import { discardPartial, downloadSegments } from './downloader.js';
 import { download, fileMetadata, remuxFellShort } from './ffmpeg.js';
@@ -109,6 +110,21 @@ function describeMedia(media) {
 	if (media.category) parts.push(media.category);
 	if (media.views) parts.push(`${media.views.toLocaleString('en-US')} views`);
 	return parts.join(' · ');
+}
+
+// The header's values start after a nine-character label ("Range:   ",
+// "File:    ", "Quality: "). "Chapters:" is longer than that, so it gets a line
+// of its own and the chapters sit underneath, in the same column as the values.
+const HEADER_INDENT = ' '.repeat(9);
+
+/**
+ * The chapters as header lines, one each, times against the whole VOD so they
+ * read the same as Twitch's own player and can be given to --from. Exported
+ * for testing.
+ */
+export function chapterLines(chapters) {
+	if (!chapters?.length) return [];
+	return ['Chapters:', ...chapters.map((chapter) => `${HEADER_INDENT}${formatDuration(chapter.startSec)}  ${chapter.title}`)];
 }
 
 function toChoices(items) {
@@ -345,6 +361,7 @@ async function downloadStream({
 	progressMode,
 	estimatedBytes,
 	metadata,
+	chapters,
 }) {
 	const { segments, totalSeconds } = await getSegments(playlistUrl);
 	const { segments: wanted, leadingSeconds } = selectSegmentRange(segments, { from, to });
@@ -397,6 +414,7 @@ async function downloadStream({
 		to: sliceSeconds > 0 && (from != null || to != null) ? leadingSeconds + sliceSeconds : null,
 		faststart,
 		metadata,
+		chapters,
 		onProgress: combining.onProgress,
 	});
 
@@ -434,6 +452,9 @@ async function downloadStream({
 async function fetchRange({ isStream, sourceUrl, outputPath, from, to, media, options, estimate, provider, part = null, parts = null }) {
 	const metadata = fileMetadata({ ...media, webUrl: provider.webUrl(media), part, parts });
 	const sliceSeconds = (to ?? media.durationSec ?? 0) - (from ?? 0);
+	// Measured against the whole VOD; the file starts at `from`, so they move with
+	// it, and a part keeps only the ones that fall inside it.
+	const chapters = chaptersInRange(media.chapters, { from, to });
 
 	const reporter = makeProgressReporter({
 		mode: options.progress,
@@ -461,6 +482,7 @@ async function fetchRange({ isStream, sourceUrl, outputPath, from, to, media, op
 				progressMode: options.progress,
 				estimatedBytes: estimate,
 				metadata,
+				chapters,
 			})
 		: await download({
 				url: sourceUrl,
@@ -470,6 +492,7 @@ async function fetchRange({ isStream, sourceUrl, outputPath, from, to, media, op
 				to,
 				faststart: options.faststart,
 				metadata,
+				chapters,
 				onProgress: reporter.onProgress,
 			});
 
@@ -737,6 +760,7 @@ export async function run(argv) {
 	process.stderr.write('\n');
 	info(`${c.bold(media.title)}`);
 	info(`${describeMedia(media)}`);
+	for (const line of chapterLines(media.chapters)) info(line);
 	if (from != null || to != null) {
 		info(`Range:   ${formatDuration(from ?? 0)} → ${to != null ? formatDuration(to) : 'end'}`);
 	}

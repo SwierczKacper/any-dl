@@ -42,9 +42,10 @@ Want one that is not listed? Ask — the order is not fixed.
   whenever a run starts.
 - **Cutting a clip out of a VOD** more directly than `--from` / `--to` — for
   example giving a length instead of an end timestamp.
-- **Chapters.** A Twitch VOD is marked up with what was played and when, and
-  those markers are there for the asking — enough to list them, to jump to one,
-  or to cut a long stream into a file per game.
+- **Cutting a stream into a file per game.** Twitch's chapters are already
+  read, listed and written into the MP4; what remains is using them to choose
+  the range — a part per chapter, or "just the Exodus bit" by name instead of
+  by timestamps.
 - **Completing more channel names with Tab.** Completion now offers the
   channels already downloaded into their own folder under `$ANY_DL_DIR`
   (`--channel-dir`, or a template starting with `{channel}/`); channels saved
@@ -135,7 +136,15 @@ before it becomes anything more than a line in this section.
 
 ## Known issues
 
-Nothing open. If you hit something, please
+- **Twitch VODs are now served as fragmented MP4**, an `#EXT-X-MAP`
+  initialisation segment plus `.mp4` pieces, instead of MPEG-TS. The segment
+  downloader refuses that format, so Twitch VODs stop with "not supported yet
+  (fragmented MP4)" at every quality; clips are unaffected. The pieces still
+  join by appending, but only behind the initialisation segment, written once
+  at the start of the file, which the resume state and the `--from` trim both
+  have to allow for.
+
+If you hit something, please
 [report it](https://github.com/SwierczKacper/any-dl/issues/new/choose) — no site
 here offers a public API, and Kick has broken once already.
 

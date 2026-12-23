@@ -1,5 +1,9 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildFfmetadata } from './chapters.js';
 import { UserFacingError } from './util.js';
 
 let cachedFfmpegPath;
@@ -96,7 +100,7 @@ export function fileMetadata({ title, channel, startTime, webUrl, part = null, p
 }
 
 /** Exported so the argument construction — notably the --from/--to maths — is testable. */
-export function buildArgs({ url, output, from, to, faststart, metadata }) {
+export function buildArgs({ url, output, from, to, faststart, metadata, chaptersFile = null }) {
 	const args = ['-hide_banner', '-loglevel', 'error'];
 
 	// Long VODs are streamed over HTTP for hours; survive transient drops. These
@@ -114,6 +118,14 @@ export function buildArgs({ url, output, from, to, faststart, metadata }) {
 	if (from != null) args.push('-ss', String(from));
 
 	args.push('-i', url);
+
+	// Chapters come in as a second input holding no streams, only an FFMETADATA
+	// document. Having no streams, it leaves ffmpeg's own choice of video and
+	// audio exactly as it was, and -map_chapters takes the chapters from it
+	// instead of from the source. It must come straight after the first input:
+	// options apply to the file that follows them, and anything later in the
+	// list — -t in particular — would otherwise be read as belonging to it.
+	if (chaptersFile) args.push('-f', 'ffmetadata', '-i', chaptersFile, '-map_chapters', '1');
 
 	if (to != null) args.push('-t', String(to - (from ?? 0)));
 
@@ -136,9 +148,28 @@ export function buildArgs({ url, output, from, to, faststart, metadata }) {
  * onProgress receives { seconds, bytes, speed, ratio } where ratio is null
  * when the total duration is unknown.
  */
-export function download({ url, output, durationSec, from, to, faststart = false, metadata, onProgress }) {
+export async function download({ url, output, durationSec, from, to, faststart = false, metadata, chapters, onProgress }) {
 	const ffmpegPath = requireFfmpeg();
-	const args = buildArgs({ url, output, from, to, faststart, metadata });
+
+	// The chapters file lives in its own temporary folder rather than beside the
+	// output, so an interrupted run leaves nothing next to the user's videos.
+	let chaptersDir = null;
+	let chaptersFile = null;
+	if (chapters?.length) {
+		chaptersDir = mkdtempSync(join(tmpdir(), 'any-dl-'));
+		chaptersFile = join(chaptersDir, 'chapters.txt');
+		writeFileSync(chaptersFile, buildFfmetadata(chapters));
+	}
+
+	try {
+		return await runFfmpeg({ ffmpegPath, url, output, durationSec, from, to, faststart, metadata, chaptersFile, onProgress });
+	} finally {
+		if (chaptersDir) rmSync(chaptersDir, { recursive: true, force: true });
+	}
+}
+
+function runFfmpeg({ ffmpegPath, url, output, durationSec, from, to, faststart, metadata, chaptersFile, onProgress }) {
+	const args = buildArgs({ url, output, from, to, faststart, metadata, chaptersFile });
 
 	const expectedDuration =
 		to != null ? to - (from ?? 0) : durationSec != null ? durationSec - (from ?? 0) : null;
