@@ -33,16 +33,31 @@ function hostOf(url) {
  * particular code means there — a site's own "this is subscriber-only" — can
  * say so instead of leaving the bare number.
  */
-async function request(url, { method = 'GET', body, headers = {}, timeout = DEFAULT_TIMEOUT_MS, hint } = {}) {
+/**
+ * The timeout, joined with the caller's signal when there is one, so Ctrl+C can
+ * end a request that is still waiting rather than only the next one.
+ * AbortSignal.any is missing from the oldest Node 18 releases; there the
+ * caller's signal wins and the timeout is dropped, which only matters on a
+ * request that hangs while nobody presses anything.
+ */
+function requestSignal(timeout, signal) {
+	const timer = AbortSignal.timeout(timeout);
+	if (!signal) return timer;
+	return typeof AbortSignal.any === 'function' ? AbortSignal.any([timer, signal]) : signal;
+}
+
+async function request(url, { method = 'GET', body, headers = {}, timeout = DEFAULT_TIMEOUT_MS, hint, signal } = {}) {
 	let response;
 	try {
 		response = await fetch(url, {
 			method,
 			body,
 			headers: { 'User-Agent': USER_AGENT, ...headers },
-			signal: AbortSignal.timeout(timeout),
+			signal: requestSignal(timeout, signal),
 		});
 	} catch (err) {
+		// Asked to stop: not a network failure, and the caller is waiting for it.
+		if (signal?.aborted) throw err;
 		if (err.name === 'TimeoutError') {
 			throw new UserFacingError(`${hostOf(url)} did not respond within ${timeout / 1000}s.`);
 		}

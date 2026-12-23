@@ -145,11 +145,11 @@ before it becomes anything more than a line in this section.
 
 ## Known issues
 
-- **Ctrl+C while a part is still being looked up** — between parts, or before
-  the first one starts — ends the process without the usual "Stopped during
-  part N" line, and leaves its lock file behind. Nothing is lost: the register
-  is intact and the next run clears the stale lock, but the message should be
-  the same wherever the interrupt lands.
+- **Ctrl+C while the pieces are being combined** stops cleanly and keeps the
+  pieces, but the next run fetches that range again rather than going straight
+  to combining: the record of which pieces are done is dropped as soon as the
+  fetching finishes, before the remux has succeeded. Keeping it until the MP4
+  is written would make that window resumable like the rest.
 
 If you hit something, please
 [report it](https://github.com/SwierczKacper/any-dl/issues/new/choose) — no site
