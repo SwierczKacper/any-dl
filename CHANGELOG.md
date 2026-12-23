@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.6.0
 
 - **Record a stream while it is live: `--live`.** `any-dl <site> <channel>
   --live` records what the channel is broadcasting now, until the stream ends
