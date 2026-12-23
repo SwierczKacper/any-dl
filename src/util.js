@@ -47,15 +47,16 @@ function stripIllegalChars(text) {
 /**
  * Turn an arbitrary stream title into something every filesystem accepts, with
  * accents folded away so the name stays portable across systems and shells.
+ * `fallback` stands in for a name that comes out empty or reserved (CON, NUL…).
  */
-export function sanitizeFilename(name, maxLength = 120) {
+export function sanitizeFilename(name, maxLength = 120, fallback = 'video') {
 	let clean = stripIllegalChars(foldDiacritics(String(name ?? '')))
 		.replace(/\s+/g, ' ')
 		.replace(/^[.\s]+|[.\s]+$/g, '')
 		.trim();
 
 	if (clean.length > maxLength) clean = clean.slice(0, maxLength).trim();
-	if (!clean || RESERVED_WINDOWS_NAMES.test(clean)) clean = 'video';
+	if (!clean || RESERVED_WINDOWS_NAMES.test(clean)) clean = fallback;
 
 	return clean;
 }

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **`--output-template` names files from a pattern.** Fields `{channel}`,
+  `{date}`, `{title}`, `{id}`, `{quality}`, `{provider}` and `{kind}` go
+  wherever you like, and each `/` makes a folder under the output directory,
+  created as needed: `--output-template "{channel}/{date} - {title}"`. Values
+  are cleaned for every filesystem and can never add a folder or climb out of
+  the output directory; an unknown field stops the run before anything is
+  fetched. It works with `--split`, resuming and the never-overwrite rule.
+  Without it, file names, part names and the parts register are unchanged, so
+  downloads already in progress resume as before.
 - **The title, channel, stream date and source link are written into the MP4.**
   Players and file managers show them, and a file moved out of its folder still
   says what it is. Parts of a `--split` download carry "(part 3/21)" in the

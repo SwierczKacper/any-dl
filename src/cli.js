@@ -35,13 +35,12 @@ import {
 } from './ui.js';
 import {
 	freeSpaceBytes,
-	normalizeTitle,
 	parseTimecode,
 	resolveOutputDir,
-	sanitizeFilename,
 	uniquePath,
 	UserFacingError,
 } from './util.js';
+import { outputName, placeOutput, templateUses } from './naming.js';
 
 // Below this, ffmpeg wrote a container header and nothing else.
 const MINIMUM_USEFUL_SECONDS = 0.1;
@@ -56,18 +55,9 @@ function readVersion() {
 	}
 }
 
-/**
- * "<channel> - <date> - <title>.mp4".
- *
- * The quality is deliberately left out: it is readable from the file itself, and
- * downloading the same VOD twice at different qualities is rare enough that
- * uniquePath's " (2)" suffix covers it. Exported for testing.
- */
-export function buildFilename(media) {
-	const date = media.startTime ? formatDate(media.startTime).slice(0, 10) : '';
-	const fields = [media.channel, date, normalizeTitle(media.title)].filter(Boolean);
-	return `${sanitizeFilename(fields.join(' - '))}.mp4`;
-}
+// The default name lives in naming.js with the other two ways of naming a
+// file; re-exported because it has always been importable from here.
+export { buildFilename } from './naming.js';
 
 /**
  * Quality list for the picker: name, resolution, bitrate and — the point of the
@@ -725,12 +715,19 @@ export async function run(argv) {
 	});
 	mkdirSync(outputDir, { recursive: true });
 
-	const requestedName = options.output
-		? options.output.toLowerCase().endsWith('.mp4')
-			? options.output
-			: `${options.output}.mp4`
-		: buildFilename(media);
-	const outputPath = uniquePath(outputDir, requestedName);
+	// Relative to outputDir, and possibly with folders in it when a template
+	// asks for them. A template using {quality} cannot be expanded until the
+	// quality is chosen, so the name waits for the picker in that case.
+	const nameFor = (variant) =>
+		outputName(media, {
+			output: options.output,
+			template: options.outputTemplate,
+			provider: provider.key,
+			quality: variant ? variant.name : 'original',
+		});
+	const nameWaitsForQuality = templateUses(options.outputTemplate, 'quality');
+	let requestedName = nameWaitsForQuality ? null : nameFor(null);
+	let outputPath = requestedName ? uniquePath(outputDir, requestedName) : null;
 
 	process.stderr.write('\n');
 	info(`${c.bold(media.title)}`);
@@ -738,7 +735,7 @@ export async function run(argv) {
 	if (from != null || to != null) {
 		info(`Range:   ${formatDuration(from ?? 0)} → ${to != null ? formatDuration(to) : 'end'}`);
 	}
-	info(`File:    ${outputPath}`);
+	if (outputPath) info(`File:    ${outputPath}`);
 	process.stderr.write('\n');
 
 	// How much video is actually being fetched — what the size estimates describe.
@@ -779,6 +776,11 @@ export async function run(argv) {
 	const isStream = Boolean(media.masterUrl && variant);
 
 	info(`Quality: ${c.bold(variant ? describeVariant(variant) : 'original (clip)')}`);
+	if (nameWaitsForQuality) {
+		requestedName = nameFor(variant);
+		outputPath = uniquePath(outputDir, requestedName);
+		info(`File:    ${outputPath}`);
+	}
 
 	// Catches the case the picker cannot: an explicit --quality, or a clip whose
 	// size was never estimated.
@@ -822,13 +824,17 @@ export async function run(argv) {
 
 	// One writer per download: the requested name, not the deduplicated path,
 	// because two runs of the same command must land on the same lock.
-	const lock = await acquireLock(join(outputDir, requestedName));
+	// A template may have put the file in folders of its own; they are made
+	// here, once the download is certain to go ahead.
+	const placed = placeOutput(outputDir, requestedName);
+	mkdirSync(placed.dir, { recursive: true });
+	const lock = await acquireLock(placed.path);
 	try {
 		if (options.split && isStream) {
 			return await downloadInParts({
 				sourceUrl,
-				outputDir,
-				outputName: requestedName,
+				outputDir: placed.dir,
+				outputName: placed.file,
 				from,
 				to,
 				media,

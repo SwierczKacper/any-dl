@@ -42,9 +42,6 @@ Want one that is not listed? Ask — the order is not fixed.
   whenever a run starts.
 - **Cutting a clip out of a VOD** more directly than `--from` / `--to` — for
   example giving a length instead of an end timestamp.
-- **Naming files from a pattern** rather than the one built-in shape, so a
-  library can be organised the way its owner wants: channel, date, title, id,
-  quality, in whatever arrangement of folders and separators suits.
 - **Chapters.** A Twitch VOD is marked up with what was played and when, and
   those markers are there for the asking — enough to list them, to jump to one,
   or to cut a long stream into a file per game.
@@ -115,6 +112,13 @@ before it becomes anything more than a line in this section.
   expose a replay that can be paged through; whether the other sites do, what
   format the file should take, and whether rendering chat into video belongs in
   a tool this small are all still open.
+- **More from `--output-template`.** Three things it does not do yet, each
+  worth a look rather than agreed: a default pattern kept in the environment
+  the way `ANY_DL_DIR` keeps a directory, so it need not be typed every time;
+  more fields — the start time, the category, a part number for `--split`
+  instead of the fixed " - part NN" suffix; and tidying the separators left
+  behind when a field in the middle of a name comes out empty, which today
+  leaves "channel - - title" for a video with no date.
 
 ## Maintenance
 

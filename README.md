@@ -142,6 +142,8 @@ This one:
   playback endpoint in December 2026, the change that broke other Kick tools
 - **Reads Twitch without a browser at all**, and without the persisted-query
   hashes that break other tools whenever Twitch changes its schema
+- **Names files the way you organise them** with `--output-template`, from
+  the channel, date, title, id and quality, in folders of your choosing
 - **Never overwrites** an existing file
 - **Resumes an interrupted download** — stop it with Ctrl+C, run the same
   command again, and it carries on from the piece it reached
@@ -278,6 +280,7 @@ export ANY_DL_PROVIDER=twitch
 | `-q, --quality <q>` | `best`, `worst`, or an exact variant: `1080p60`, `720p60`, `720`, … Omit it to pick from a list |
 | `--qualities` | list what this VOD offers, with estimated sizes, then exit |
 | `-o, --output <file>` | output filename (default: `<channel> - <date> - <title>.mp4`) |
+| `--output-template <pattern>` | name the file from a pattern, where `/` makes folders: `"{channel}/{date} - {title}"`. Fields: `{channel}` `{date}` `{title}` `{id}` `{quality}` `{provider}` `{kind}` — see [Where files land](#where-files-land-and-what-theyre-called) |
 | `-d, --dir <dir>` | output directory (default: `$ANY_DL_DIR`, otherwise the current directory) |
 | `--channel-dir` | save into a per-channel subdirectory of the output directory |
 | `--provider <site>` | which site to use, when a link does not already say |
@@ -312,6 +315,9 @@ any-dl <url> --qualities
 
 # A 15-minute highlight out of an 8-hour stream
 any-dl <url> --from 01:00:00 --to 01:15:00 -o highlight.mp4
+
+# One folder per channel, files named by date with the quality on the end
+any-dl <url> -d ~/Videos --output-template "{channel}/{date} - {title} [{quality}]"
 
 # Smaller file, no questions asked
 any-dl <url> -q 720p60 --yes
@@ -415,6 +421,60 @@ simplify it.
 before:  LAST DANCE GTA RP - STREFA.RP [DAY 1]| !sklep !skins !holy !swap !steel
 after:   xmerghani - 2026-08-07 - LAST DANCE GTA RP - STREFA.RP [DAY 1].mp4
 ```
+
+#### Your own naming: `--output-template`
+
+To arrange a library your own way, give a pattern. Each `/` in it is a folder,
+created under the output directory as needed, and fields in braces are filled in
+from the video:
+
+| Field | Value |
+| --- | --- |
+| `{channel}` | the channel name |
+| `{date}` | the stream's start date, `YYYY-MM-DD` |
+| `{title}` | the title, with the trailing chat commands removed as above |
+| `{id}` | the VOD or clip id |
+| `{quality}` | the quality downloaded, e.g. `1080p60` (`original` for a clip served as one file) |
+| `{provider}` | `kick` or `twitch` |
+| `{kind}` | `vod` or `clip` |
+
+```bash
+any-dl https://www.twitch.tv/videos/2910652115 --from 0 --to 15 -q 160p30 --yes \
+  -d ~/Videos --output-template "{channel}/{date} - {title} [{quality}]"
+```
+
+lands in:
+
+```
+~/Videos/ewroon/2026-10-25 - [ENES CC]🔥QSMP EWRON POLSKA🔥DZIEN 5 VODY na [160p30].mp4
+```
+
+When the pattern uses `{quality}` and no `--quality` is given, the name is
+worked out once you have picked one, so the `File:` line comes after the
+`Quality:` line rather than before the picker.
+
+Every value is cleaned the same way the default name is — accents folded,
+characters a filesystem rejects removed, trailing dots and spaces trimmed,
+reserved Windows names such as `CON` avoided, and each value and each folder
+capped in length. A value can never add a folder or step out of the output
+directory: a title containing `/` or `..` just loses those characters. Folders
+that come out empty, say `{date}` on a video with no start date, are left out.
+`.mp4` is added unless the pattern already ends in it.
+
+A field the tool does not know stops the run straight away, before anything is
+fetched, and lists the ones it does:
+
+```
+✗ Unknown field in --output-template: {titel}
+  Available fields: {channel} {date} {title} {id} {quality} {provider} {kind}
+```
+
+It works with everything else: `--dir` and `ANY_DL_DIR` choose where the pattern
+starts, `--channel-dir` adds its folder first, an existing file still gets
+` (2)` rather than being overwritten, an interrupted download resumes when the
+same command runs again, and `--split` parts land beside the pattern's file as
+`<name> - part 01.mp4`. `--json` and `--list --json` are unaffected. Without a
+template, names are exactly what they always were.
 
 ### Driving it from another program
 
@@ -589,7 +649,8 @@ src/prompt.js          arrow-key list picker and prompts (no dependencies)
 src/cli.js             orchestration
 src/args.js            argument parsing
 src/ui.js              colours and formatting
-src/util.js            filenames, timecodes, date handling
+src/naming.js          file names: the default, --output and --output-template
+src/util.js            sanitising, timecodes, date handling
 ```
 
 ---
