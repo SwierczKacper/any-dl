@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.5.0
 
 - **`--clips --all` downloads a channel's clips**, narrowed and ordered:
   `--sort views` (the default, most viewed first) or `--sort date` (newest
