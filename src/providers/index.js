@@ -7,6 +7,10 @@ import * as twitch from './twitch.js';
  * here that exports `key`, `label`, `matchUrl`, `webUrl`, `parseTarget`,
  * `getVideo`, `getClip`, `getChannelVods` and `getChannelClips`, then listing
  * it below. Nothing outside this directory should need to change.
+ *
+ * Optional: `resolvePlayable`, when a listing entry needs a request of its own
+ * to become playable, and `listingCap`, the most VODs a channel listing can
+ * ever return, so --all can say when older ones are out of reach.
  */
 export const PROVIDERS = [kick, twitch];
 

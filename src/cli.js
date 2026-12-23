@@ -1,9 +1,10 @@
-import { mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
-import { HELP_TEXT, parseArgs } from './args.js';
+import { DEFAULT_LIST_LIMIT, HELP_TEXT, parseArgs } from './args.js';
+import { alreadySaved, readBatchList, selectChannelItems, summarizeBatch } from './batch.js';
 import { completionScript } from './completion.js';
 import { chaptersInRange } from './chapters.js';
 import { listingToJson, mediaToJson } from './contract.js';
@@ -29,6 +30,7 @@ import { confirm, input, isInteractive, select } from './prompt.js';
 import { resolveProvider } from './providers/index.js';
 import {
 	c,
+	error,
 	formatBytes,
 	formatDate,
 	formatDuration,
@@ -153,9 +155,10 @@ async function resolveMedia(target, provider, options) {
 		const label = clips ? 'clips' : 'VODs';
 		info(`Fetching ${label} for ${c.bold(target.channel)}…`);
 
+		const limit = options.limit ?? DEFAULT_LIST_LIMIT;
 		const items = clips
-			? await provider.getChannelClips(target.channel, { limit: options.limit })
-			: await provider.getChannelVods(target.channel, { limit: options.limit });
+			? await provider.getChannelClips(target.channel, { limit })
+			: await provider.getChannelVods(target.channel, { limit });
 
 		if (items.length === 0) {
 			// Only a fresh run has nothing to fall back to. Having switched, the
@@ -182,6 +185,13 @@ async function resolveMedia(target, provider, options) {
 				);
 			}
 			return null;
+		}
+
+		if (options.batch) {
+			throw new UserFacingError(
+				'A channel name in a batch file would need a picker, and a batch never asks.',
+				'Put links to single VODs or clips in the file, or use --all to take every VOD of a channel.'
+			);
 		}
 
 		if (!isInteractive()) {
@@ -234,7 +244,7 @@ function parseTimeRange(options) {
  * multi-gigabyte transfer wants to know. It is smoothed, because raw deltas
  * between 200 ms repaints jump around too much to read.
  */
-function makeProgressReporter({ mode, totalSeconds, estimatedBytes, event = 'progress', label = null }) {
+function makeProgressReporter({ mode, totalSeconds, estimatedBytes, event = 'progress', label = null, fields = null }) {
 	if (mode === 'none') {
 		return { onProgress: undefined, done: () => {} };
 	}
@@ -261,6 +271,10 @@ function makeProgressReporter({ mode, totalSeconds, estimatedBytes, event = 'pro
 						estimatedBytes: estimatedBytes ? Math.round(estimatedBytes) : null,
 						ratio: stats.ratio == null ? null : Number(stats.ratio.toFixed(5)),
 						speed: stats.speed,
+						// In a batch, which item this line is about: `item` counts from 1
+						// in the order of the batch, `id` is the VOD or clip id. Added
+						// fields only, so a reader of a single download sees no change.
+						...fields,
 					})}\n`
 				);
 			},
@@ -364,6 +378,7 @@ async function downloadStream({
 	estimatedBytes,
 	metadata,
 	chapters,
+	progressFields = null,
 }) {
 	const { segments, totalSeconds, init } = await getSegments(playlistUrl);
 	const { segments: wanted, leadingSeconds } = selectSegmentRange(segments, { from, to });
@@ -405,6 +420,7 @@ async function downloadStream({
 		estimatedBytes,
 		event: 'combining',
 		label: 'Combining',
+		fields: progressFields,
 	});
 
 	// Trimming happens here, against a local file, so it costs a seek rather than
@@ -476,6 +492,7 @@ async function fetchRange({
 		mode: options.progress,
 		totalSeconds: sliceSeconds > 0 ? sliceSeconds : null,
 		estimatedBytes: estimate,
+		fields: options.progressFields,
 	});
 
 	// A stream is a playlist of segments, and fetching them here rather than
@@ -499,6 +516,7 @@ async function fetchRange({
 				estimatedBytes: estimate,
 				metadata,
 				chapters,
+				progressFields: options.progressFields,
 			})
 		: await download({
 				url: sourceUrl,
@@ -683,6 +701,8 @@ export async function run(argv) {
 		return 0;
 	}
 
+	if (options.batch || options.all) return runBatch(options);
+
 	let targetInput = options.target;
 	if (!targetInput) {
 		if (!isInteractive()) {
@@ -714,10 +734,41 @@ export async function run(argv) {
 
 	if (chosen === null) return 0; // --list, or the picker was cancelled
 
+	return (await downloadMedia(chosen, provider, options, { from, to })).code;
+}
+
+/**
+ * Everything from one chosen VOD or clip to a file on disk: qualities, the
+ * name, the space check, the lock and the download. A single download calls it
+ * once; --batch and --all call it per item.
+ *
+ * `batch` is null for a single download, whose behaviour this must not change.
+ * In a batch it is `{ index, shouldStop }`, and two things differ: an item
+ * whose file is already there is skipped rather than saved again under a
+ * " (2)" name, and nothing is ever asked — the options arrive with `yes` set.
+ *
+ * Resolves `{ code, status, file, id }`: code is the exit code a single download
+ * returns; status is saved, skipped, stopped, cancelled, no-space or done (for
+ * --qualities and --json, which print rather than download).
+ */
+async function downloadMedia(chosen, provider, options, { from, to, batch = null }) {
+	// Skipping as early as the name allows: a listing entry knows its channel,
+	// date and title, and finding it already saved costs no request at all.
+	// A name with {quality} in it has to wait for the playlist.
+	if (batch && !templateUses(options.outputTemplate, 'quality')) {
+		const existing = savedPath(chosen, provider, options, null);
+		if (existing) return skipped(existing, chosen, options);
+	}
+
 	// A listing entry may not carry a stream URL: on some sites getting one means
 	// a signed request per entry, which is too much work to draw a menu. Filling
 	// it in here means only the item actually picked is paid for.
 	const media = provider.resolvePlayable ? await provider.resolvePlayable(chosen) : chosen;
+
+	// In a batch, every progress line says which item it belongs to.
+	if (batch && options.progress === 'json') {
+		options = { ...options, progressFields: { item: batch.index, id: media.id ?? null } };
+	}
 
 	// Clips are plain MP4s; VODs go through an HLS master playlist.
 	// A VOD's qualities come from its playlist. A clip's, where the site offers
@@ -734,7 +785,7 @@ export async function run(argv) {
 			const seconds = (parseTimecode(options.to) ?? media.durationSec ?? 0) - (parseTimecode(options.from) ?? 0);
 			for (const choice of qualityChoices(variants, seconds)) process.stdout.write(`${choice.name}\n`);
 		}
-		return 0;
+		return done(0, 'done', null, media);
 	}
 
 	if (options.json) {
@@ -750,7 +801,7 @@ export async function run(argv) {
 				2
 			)}\n`
 		);
-		return 0;
+		return done(0, 'done', null, media);
 	}
 
 	if (media.durationSec && from != null && from >= media.durationSec) {
@@ -760,31 +811,29 @@ export async function run(argv) {
 	}
 
 	// Planned once here only to fail early: a VOD with nothing to split by should
-	// say so before the quality picker and the confirmation, not after them.
+	// say so before the quality picker and the confirmation, not after them. In a
+	// batch that makes it a failed item, and the batch moves on.
 	if (isChapterSplit(options.split)) {
 		planChapterParts({ chapters: media.chapters, from: from ?? 0, to: to ?? media.durationSec ?? null });
 	}
 
-	const outputDir = resolveOutputDir({
-		dir: options.dir,
-		envDir: process.env.ANY_DL_DIR,
-		channel: media.channel,
-		perChannel: options.channelDir,
-	});
+	const outputDir = outputDirFor(media, options);
 	mkdirSync(outputDir, { recursive: true });
 
 	// Relative to outputDir, and possibly with folders in it when a template
 	// asks for them. A template using {quality} cannot be expanded until the
 	// quality is chosen, so the name waits for the picker in that case.
-	const nameFor = (variant) =>
-		outputName(media, {
-			output: options.output,
-			template: options.outputTemplate,
-			provider: provider.key,
-			quality: variant ? variant.name : 'original',
-		});
+	const nameFor = (variant) => nameOf(media, provider, options, variant);
 	const nameWaitsForQuality = templateUses(options.outputTemplate, 'quality');
 	let requestedName = nameWaitsForQuality ? null : nameFor(null);
+
+	// The resolved item can name itself differently from its listing entry (a
+	// title edited since, say), so the check is made again with what was fetched.
+	if (batch && requestedName) {
+		const existing = savedPath(media, provider, options, null);
+		if (existing) return skipped(existing, media, options);
+	}
+
 	let outputPath = requestedName ? uniquePath(outputDir, requestedName) : null;
 
 	process.stderr.write('\n');
@@ -822,7 +871,7 @@ export async function run(argv) {
 		});
 		if (!variant) {
 			warn('Cancelled.');
-			return 130;
+			return done(130, 'cancelled', null, media);
 		}
 		pickedFromList = true;
 	}
@@ -837,6 +886,10 @@ export async function run(argv) {
 	info(`Quality: ${c.bold(variant ? describeVariant(variant) : 'original (clip)')}`);
 	if (nameWaitsForQuality) {
 		requestedName = nameFor(variant);
+		if (batch) {
+			const existing = savedPath(media, provider, options, variant);
+			if (existing) return skipped(existing, media, options);
+		}
 		outputPath = uniquePath(outputDir, requestedName);
 		info(`File:    ${outputPath}`);
 	}
@@ -870,16 +923,20 @@ export async function run(argv) {
 		const proceed = await confirm({ message: 'Try anyway?', defaultValue: false });
 		if (!proceed) {
 			warn('Cancelled.');
-			return 130;
+			return done(130, 'cancelled', null, media);
 		}
 	} else if (!options.yes && !pickedFromList) {
 		// Choosing from the list already was the confirmation.
 		const proceed = await confirm({ message: 'Start download?', defaultValue: true });
 		if (!proceed) {
 			warn('Cancelled.');
-			return 130;
+			return done(130, 'cancelled', null, media);
 		}
 	}
+
+	// Ctrl+C while the item was still being looked up: in a batch nothing has
+	// been written for it yet, so this is the clean place to stop.
+	if (batch?.shouldStop()) return done(130, 'stopped', null, media);
 
 	// One writer per download: the requested name, not the deduplicated path,
 	// because two runs of the same command must land on the same lock.
@@ -890,7 +947,7 @@ export async function run(argv) {
 	const lock = await acquireLock(placed.path);
 	try {
 		if (options.split && isStream) {
-			return await downloadInParts({
+			const code = await downloadInParts({
 				sourceUrl,
 				outputDir: placed.dir,
 				outputName: placed.file,
@@ -901,6 +958,8 @@ export async function run(argv) {
 				variant,
 				provider,
 			});
+			const status = code === 0 ? 'saved' : code === 75 ? 'no-space' : 'stopped';
+			return done(code, status, placed.path, media);
 		}
 
 		const result = await fetchRange({
@@ -922,16 +981,214 @@ export async function run(argv) {
 				const partialSize = statSync(result.partial).size;
 				warn(`Stopped after ${formatDuration(result.seconds)} (${formatBytes(partialSize)}).`);
 				info('Run the same command again to resume from here.');
-				return 130;
+				return done(130, 'stopped', outputPath, media);
 			}
 
 			warn(`Stopped early. Partial file kept: ${outputPath} (${formatBytes(result.size)})`);
-			return 130;
+			return done(130, 'stopped', outputPath, media);
 		}
 
 		success(`Saved ${c.bold(outputPath)} (${formatBytes(result.size)})`);
-		return 0;
+		return done(0, 'saved', outputPath, media);
 	} finally {
 		await lock.release();
 	}
+}
+
+function done(code, status, file, media) {
+	return { code, status, file, id: media?.id ?? null };
+}
+
+function skipped(path, media, options) {
+	// A finished --split download is known by its register, the parts having
+	// perhaps been moved away, so that is the file worth naming.
+	if (options.split && !existsSync(path)) info(`Already saved in parts, as recorded in ${registryPath(path)}`);
+	else info(`Already saved: ${path}`);
+	return done(0, 'skipped', path, media);
+}
+
+function outputDirFor(media, options) {
+	return resolveOutputDir({
+		dir: options.dir,
+		envDir: process.env.ANY_DL_DIR,
+		channel: media.channel,
+		perChannel: options.channelDir,
+	});
+}
+
+function nameOf(media, provider, options, variant) {
+	return outputName(media, {
+		output: options.output,
+		template: options.outputTemplate,
+		provider: provider.key,
+		quality: variant ? variant.name : 'original',
+	});
+}
+
+/**
+ * Where this item would be saved, if it already is. The name is the one a
+ * download would ask for — the default is built from channel, date and title,
+ * a template expands the same way — so a re-run finds exactly what the last
+ * run wrote, and a file somebody renamed is simply fetched again.
+ */
+function savedPath(media, provider, options, variant) {
+	const { path } = placeOutput(outputDirFor(media, options), nameOf(media, provider, options, variant));
+	return alreadySaved(path, { split: Boolean(options.split) }) ? path : null;
+}
+
+/**
+ * The links a batch works through: the lines of a --batch file, or every VOD of
+ * a channel for --all. Each item is `{ label, target }` for a link still to be
+ * looked up, or `{ label, media, provider }` for an entry already listed.
+ */
+async function batchItems(options) {
+	if (options.batch) {
+		const entries = readBatchList(options.batch);
+		// A site named for the whole file, for lines that are a bare id: checked
+		// once here, so a typo fails before the first item rather than on each.
+		if (options.provider) await resolveProvider({ target: '', provider: options.provider, chooseSite: null });
+		return entries.map((entry) => ({ label: `line ${entry.line}: ${entry.target}`, target: entry.target }));
+	}
+
+	if (!options.target) {
+		throw new UserFacingError('--all needs a channel.', 'Example: any-dl twitch somechannel --all');
+	}
+
+	const provider = await resolveProvider({
+		target: options.target,
+		provider: options.provider,
+		env: process.env.ANY_DL_PROVIDER,
+		chooseSite: null,
+	});
+	const target = provider.parseTarget(options.target);
+	if (target.type !== 'channel') {
+		throw new UserFacingError(
+			'--all needs a channel, and this is a link to a single item.',
+			'Drop --all to download just this one, or give the channel name.'
+		);
+	}
+
+	info(`Fetching VODs for ${c.bold(target.channel)}…`);
+	const listed = await provider.getChannelVods(target.channel, { limit: Infinity });
+	const items = selectChannelItems(listed, { since: options.since, limit: options.limit });
+
+	if (listed.length === 0) throw new UserFacingError(`No VODs found for channel "${target.channel}".`);
+	if (provider.listingCap && listed.length >= provider.listingCap) {
+		warn(`${provider.label} lists only the newest ${provider.listingCap} VODs of a channel; any older ones cannot be reached.`);
+	}
+	if (items.length !== listed.length) {
+		info(`${items.length} of the ${listed.length} VODs listed match --since/--limit.`);
+	}
+
+	return items.map((media) => ({
+		label: `${formatDate(media.startTime).slice(0, 10)} ${media.title}`,
+		media,
+		provider,
+	}));
+}
+
+/**
+ * --batch and --all: the single-item path, once per item, without ever asking.
+ *
+ * A failed item is recorded and the next one started; the summary at the end
+ * lists what failed and why, and the exit code is 1 if anything did. Ctrl+C
+ * stops the whole batch: the item underway keeps its resume state exactly as a
+ * single download does, and the ones after it are never started.
+ */
+async function runBatch(options) {
+	const { from, to } = parseTimeRange(options);
+	// Nothing in a batch may stop to ask: the quality defaults to the best, a
+	// download that does not fit fails, and no picker is ever drawn.
+	const itemOptions = { ...options, yes: true };
+	const json = options.progress === 'json';
+
+	const items = await batchItems(options);
+	if (items.length === 0) {
+		info('Nothing to download.');
+		return 0;
+	}
+
+	info(`${items.length} item${items.length === 1 ? '' : 's'} to download.`);
+	if (options.quality == null) info('No --quality given, so each item is taken in the best quality it has.');
+
+	let stopping = false;
+	const onSigint = () => {
+		stopping = true;
+	};
+	process.on('SIGINT', onSigint);
+
+	const results = [];
+	try {
+		for (const [index, item] of items.entries()) {
+			if (stopping) break;
+
+			process.stderr.write('\n');
+			info(`${c.bold(`[${index + 1}/${items.length}]`)} ${item.label}`);
+
+			let outcome;
+			try {
+				let { provider, media } = item;
+				if (!media) {
+					provider = await resolveProvider({
+						target: item.target,
+						provider: options.provider,
+						env: process.env.ANY_DL_PROVIDER,
+						chooseSite: null,
+					});
+					media = await resolveMedia(provider.parseTarget(item.target), provider, { ...itemOptions, batch: true });
+				}
+				const result = await downloadMedia(media, provider, itemOptions, {
+					from,
+					to,
+					batch: { index: index + 1, shouldStop: () => stopping },
+				});
+
+				if (result.status === 'stopped' || result.status === 'cancelled') {
+					stopping = true;
+					outcome = { label: item.label, status: 'stopped', file: result.file, id: result.id };
+				} else if (result.status === 'no-space') {
+					outcome = { label: item.label, status: 'failed', reason: 'not enough disk space for the next part', file: result.file, id: result.id };
+				} else {
+					outcome = { label: item.label, status: result.status, file: result.file, id: result.id };
+				}
+			} catch (err) {
+				const reason = err?.name === 'UserFacingError' ? err.message : String(err?.message ?? err);
+				error(reason);
+				if (err?.name === 'UserFacingError') {
+					if (err.hint) process.stderr.write(`  ${c.gray(err.hint)}\n`);
+				} else {
+					// Not a message meant for the user: a bug, so the stack is worth seeing.
+					process.stderr.write(`${err?.stack ?? ''}\n`);
+				}
+				outcome = { label: item.label, status: stopping ? 'stopped' : 'failed', reason, id: item.media?.id ?? null };
+			}
+
+			results.push(outcome);
+			if (json) {
+				process.stdout.write(
+					`${JSON.stringify({
+						event: 'item',
+						item: index + 1,
+						total: items.length,
+						id: outcome.id ?? null,
+						status: outcome.status,
+						file: outcome.file ?? null,
+						reason: outcome.reason ?? null,
+					})}\n`
+				);
+			}
+		}
+	} finally {
+		process.off('SIGINT', onSigint);
+	}
+
+	const summary = summarizeBatch(results, { total: items.length, interrupted: stopping });
+	process.stderr.write('\n');
+	for (const line of summary.lines) {
+		if (line.startsWith('  ')) process.stderr.write(`${line}\n`);
+		else if (summary.exitCode === 0) success(line);
+		else warn(line);
+	}
+	if (stopping) info('Run the same command again to carry on: saved items are skipped and the stopped one resumes.');
+	return summary.exitCode;
 }
