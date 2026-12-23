@@ -45,8 +45,16 @@ Want one that is not listed? Ask — the order is not fixed.
 - **Chapters.** A Twitch VOD is marked up with what was played and when, and
   those markers are there for the asking — enough to list them, to jump to one,
   or to cut a long stream into a file per game.
-- **Completions for the shell**, so channels, flags and quality names can be
-  finished with Tab.
+- **Completing more channel names with Tab.** Completion now offers the
+  channels already downloaded into their own folder under `$ANY_DL_DIR`
+  (`--channel-dir`, or a template starting with `{channel}/`); channels saved
+  any other way, or never downloaded, are not offered, because asking a site would cost a
+  request per Tab press. Reading the channel out of existing filenames, or
+  keeping a small local list of channels used before, would cover most of the
+  rest without the network.
+- **Quality names from the VOD itself in completion.** Tab offers the ladder
+  both sites usually encode at; the variants a particular VOD really has are
+  only known after fetching its playlist.
 - **Batch input** — a file of links, or every VOD on a channel.
 - **Downloading a channel's clips in bulk**, ordered and narrowed rather than
   taken as they come: by views or by date, above a view count, or within a

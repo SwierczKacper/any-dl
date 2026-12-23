@@ -57,6 +57,17 @@ export async function getVariants(masterUrl) {
 	return parseMasterPlaylist(text, masterUrl);
 }
 
+/** Words --quality accepts besides a variant name; the first of each is the documented one. */
+export const BEST_WORDS = ['best', 'source', 'max'];
+export const WORST_WORDS = ['worst', 'min'];
+
+/**
+ * The renditions both sites encode, best first. The real list always comes from
+ * the playlist; this one exists only so shell completion has names to offer
+ * without a request per Tab press. Kick skips 720p30, Twitch has all of them.
+ */
+export const TYPICAL_VARIANTS = ['1080p60', '720p60', '720p30', '480p30', '360p30', '160p30'];
+
 /**
  * Resolve a --quality value against the available variants.
  * Accepts "best", "worst", an exact name ("1080p60"), or a height ("720", "720p").
@@ -64,8 +75,8 @@ export async function getVariants(masterUrl) {
 export function selectVariant(variants, quality = 'best') {
 	const wanted = String(quality).trim().toLowerCase();
 
-	if (!wanted || wanted === 'best' || wanted === 'source' || wanted === 'max') return variants[0];
-	if (wanted === 'worst' || wanted === 'min') return variants[variants.length - 1];
+	if (!wanted || BEST_WORDS.includes(wanted)) return variants[0];
+	if (WORST_WORDS.includes(wanted)) return variants[variants.length - 1];
 
 	const exact = variants.find((variant) => variant.name.toLowerCase() === wanted);
 	if (exact) return exact;

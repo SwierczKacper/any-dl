@@ -20,9 +20,10 @@ jobs:
           node-version: ${{ matrix.node }}
 
       # ffmpeg is not on the runner by default, and without it the download
-      # integration tests would skip themselves.
-      - name: Install ffmpeg
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      # integration tests would skip themselves. zsh and fish are there so the
+      # completion scripts for them are syntax-checked rather than skipped.
+      - name: Install ffmpeg, zsh and fish
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg zsh fish
 
       # Only the optional ffmpeg-static; this also checks the lockfile is valid.
       - name: Install dependencies
@@ -39,3 +40,4 @@ jobs:
         run: |
           node bin/any-dl.js --version
           node bin/any-dl.js --help > /dev/null
+          node bin/any-dl.js --completion bash | bash -n
