@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **Bulk downloads: `--batch <file>` and `--all`.** `--batch` (or `-a`) takes
+  a text file of links, one per line, with blank lines and `#` comments
+  skipped and `-` for stdin. `any-dl <site> <channel> --all` takes every VOD
+  the channel still has listed, oldest first, narrowed with `--since
+  YYYY-MM-DD` or `--limit n` (the newest n). Each item goes through the same
+  path as a single download — `--quality`, `--from`/`--to`, `--split`
+  (including `--split chapters`), `--output-template`, resuming and the lock —
+  but nothing is ever asked: without `--quality` each item is taken in its
+  best quality, and one that will not fit fails instead of prompting. An item
+  whose file is already on disk is skipped rather than saved again as
+  `… (2).mp4`, so re-running the same command fetches only what is new. A
+  failed item does not stop the rest; the summary lists each failure with its
+  reason and the exit code is 1 if there was any. Ctrl+C stops the whole batch,
+  leaving the current item to resume next time. With `--progress json`, lines
+  in a batch gain `item` and `id` fields and each item ends with an `item`
+  event; a single download's output is unchanged. Twitch lists at most a
+  channel's newest 100 VODs, and `--all` says so when it reaches that.
+
 - **`--split chapters` saves a file per game.** Each of a Twitch VOD's
   chapters becomes its own part, named `<name> - part 02 - Exodus.mp4` and
   titled `… (part 2/2: Exodus)` inside the file. It is a `--split` like any

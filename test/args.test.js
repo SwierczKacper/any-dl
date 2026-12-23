@@ -105,3 +105,37 @@ test('parseArgs keeps --no-progress working as an alias', () => {
 test('parseArgs rejects an unknown progress mode', () => {
 	assert.throws(() => parseArgs(['x', '--progress', 'bogus']), /--progress must be one of/);
 });
+
+test('parseArgs leaves --limit unset when not given', () => {
+	assert.equal(parseArgs(['x']).limit, null);
+});
+
+test('parseArgs reads --batch, -a and a site named in front of it', () => {
+	assert.equal(parseArgs(['--batch', 'links.txt']).batch, 'links.txt');
+	assert.equal(parseArgs(['-a', '-']).batch, '-');
+	const options = parseArgs(['twitch', '-a', 'ids.txt']);
+	assert.equal(options.provider, 'twitch');
+	assert.equal(options.target, null);
+	assert.throws(() => parseArgs(['twitch', 'extra', '-a', 'ids.txt']), /Unexpected extra argument: extra/);
+	assert.throws(() => parseArgs(['kick', '-a', 'ids.txt', '--provider', 'twitch']), /Two different sites/);
+});
+
+test('parseArgs reads --all with --since and --limit', () => {
+	const options = parseArgs(['kick', 'somechannel', '--all', '--since', '2026-12-01', '-n', '3']);
+	assert.equal(options.all, true);
+	assert.equal(options.since.getDate(), 1);
+	assert.equal(options.limit, 3);
+	assert.throws(() => parseArgs(['x', '--all', '--since', '12/01/2026']), /not a valid date/);
+});
+
+test('parseArgs refuses combinations a batch cannot honour', () => {
+	assert.throws(() => parseArgs(['x', '--since', '2026-12-01']), /--since only applies to --all/);
+	assert.throws(() => parseArgs(['x', '--all', '-a', 'f']), /use one of them/);
+	assert.throws(() => parseArgs(['x', '--all', '-o', 'one.mp4']), (err) => /--output-template/.test(err.hint));
+	assert.throws(() => parseArgs(['-a', 'f', '-o', 'one.mp4']), /--output names one file/);
+	assert.throws(() => parseArgs(['x', '--all', '--list']), /--list cannot be combined with --all/);
+	assert.throws(() => parseArgs(['-a', 'f', '--json']), /--json cannot be combined with --batch/);
+	assert.throws(() => parseArgs(['-a', 'f', '--qualities']), /--qualities cannot be combined/);
+	assert.throws(() => parseArgs(['-a', 'f', '-n', '2']), /--limit does not apply to --batch/);
+	assert.throws(() => parseArgs(['x', '--all', '--clips']), /does not work with --clips/);
+});

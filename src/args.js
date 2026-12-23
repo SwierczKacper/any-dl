@@ -1,8 +1,12 @@
+import { parseSince } from './batch.js';
 import { validateTemplate } from './naming.js';
 import { UserFacingError } from './util.js';
 
 export const PROGRESS_MODES = ['auto', 'json', 'none'];
 export const COMPLETION_SHELLS = ['bash', 'zsh', 'fish'];
+// How many entries a channel listing shows when --limit does not say. --all
+// has no such default: it means every VOD the site still lists.
+export const DEFAULT_LIST_LIMIT = 20;
 
 /**
  * Every option the parser accepts. This is the one list: the parser's flags and
@@ -26,7 +30,10 @@ export const OPTIONS = [
 	{ name: '--to', value: 'time', description: 'stop at this position, e.g. 01:45:00' },
 	{ name: '--clips', description: 'work on the clips of a channel instead of its VODs' },
 	{ name: '--list', short: '-l', description: 'list the VODs or clips of a channel and exit' },
-	{ name: '--limit', short: '-n', value: 'n', description: 'how many entries to list' },
+	{ name: '--limit', short: '-n', value: 'n', description: 'how many entries to list, or to take with --all' },
+	{ name: '--all', description: 'download every VOD of a channel, oldest first, skipping ones already saved' },
+	{ name: '--since', value: 'date', description: 'with --all, only VODs from this date on (YYYY-MM-DD)' },
+	{ name: '--batch', short: '-a', value: 'file', values: 'file', description: 'download every link in a file, one per line (- for stdin)' },
 	{ name: '--faststart', description: 'move the MP4 index to the front' },
 	{ name: '--connections', value: 'n', description: 'how many pieces to fetch at once, 1-16' },
 	{ name: '--split', value: 'size', values: ['auto', 'chapters'], description: 'save as several files: 2h, 10GB, auto, or chapters' },
@@ -85,7 +92,16 @@ Options
       --clips           operate on the channel's clips instead of its VODs
                         (or press c in the picker to swap between the two)
   -l, --list            list the channel's VODs/clips and exit
-  -n, --limit <n>       how many entries to list (default: 20)
+  -n, --limit <n>       how many entries to list (default: 20); with --all,
+                        take only the newest n
+      --all             download every VOD of the channel, oldest first.
+                        Files already saved are skipped, so running it again
+                        fetches only the new ones
+      --since <date>    with --all, only VODs from this date on (YYYY-MM-DD)
+  -a, --batch <file>    download every link in a file, one per line; blank
+                        lines and # comments are skipped, - reads stdin.
+                        Files already saved are skipped, and a link that
+                        fails does not stop the rest
       --faststart       move the MP4 index to the front (extra pass, slow on big files)
       --connections <n> how many pieces to fetch at once, 1-16 (default: 8)
                         an interrupted download resumes when you run it again
@@ -116,6 +132,8 @@ Examples
   any-dl https://www.twitch.tv/videos/2832871456
   any-dl kick somechannel --quality 720p60 --dir ~/Videos
   any-dl twitch somechannel --list
+  any-dl twitch somechannel --all --since 2026-12-01 --dir ~/Videos
+  any-dl --batch links.txt --dir ~/Videos --quality 720p60
   any-dl <url> --dir ~/Videos --channel-dir
   any-dl <url> --dir ~/Videos --output-template "{channel}/{date} - {title} [{quality}]"
   any-dl <url> --from 01:00:00 --to 01:15:00 -o highlight.mp4
@@ -145,7 +163,13 @@ export function parseArgs(argv) {
 		clips: false,
 		list: false,
 		qualities: false,
-		limit: 20,
+		// null means the default: DEFAULT_LIST_LIMIT for a listing, every VOD for --all.
+		limit: null,
+		// --all: every VOD of a channel. --since narrows it to a date onwards.
+		all: false,
+		since: null,
+		// --batch: a file of links (or "-" for stdin), downloaded one after another.
+		batch: null,
 		// Eight is where the measured gain stops improving; more connections only
 		// add handshakes. See downloader.js.
 		connections: 8,
@@ -195,6 +219,9 @@ export function parseArgs(argv) {
 			case '--dir': options.dir = takeValue(); break;
 			case '--from': options.from = takeValue(); break;
 			case '--to': options.to = takeValue(); break;
+			case '--batch': options.batch = takeValue(); break;
+			case '--since': options.since = parseSince(takeValue()); break;
+			case '--all': options.all = true; break;
 			case '--limit': {
 				const limit = Number(takeValue());
 				if (!Number.isInteger(limit) || limit < 1) throw new UserFacingError('--limit must be a positive integer.');
@@ -263,6 +290,26 @@ export function parseArgs(argv) {
 		);
 	}
 
+	checkBulkOptions(options);
+
+	// A batch takes its links from the file, so the only argument it accepts is
+	// the site, for lines that are a bare id: `any-dl twitch --batch ids.txt`.
+	if (options.batch) {
+		if (positionals.length > 1) {
+			throw new UserFacingError(
+				`Unexpected extra argument: ${positionals[1]}`,
+				'--batch reads its links from the file; on the command line it takes at most the site.'
+			);
+		}
+		if (positionals.length === 1) {
+			if (options.provider && options.provider !== positionals[0]) {
+				throw new UserFacingError(`Two different sites given: ${positionals[0]} and --provider ${options.provider}.`);
+			}
+			options.provider = positionals[0];
+		}
+		return options;
+	}
+
 	// One argument is the target. Two means the site was named first, as in
 	// `any-dl kick xqc` — which is also how you reach a channel whose name
 	// happens to match a site.
@@ -286,4 +333,43 @@ export function parseArgs(argv) {
 	}
 
 	return options;
+}
+
+/**
+ * The combinations --batch and --all cannot honour, refused before anything is
+ * fetched rather than half-done item by item.
+ */
+function checkBulkOptions(options) {
+	if (options.since && !options.all) {
+		throw new UserFacingError('--since only applies to --all.', 'Example: any-dl twitch somechannel --all --since 2026-12-01');
+	}
+
+	const bulk = options.batch ? '--batch' : options.all ? '--all' : null;
+	if (!bulk) return;
+
+	if (options.batch && options.all) {
+		throw new UserFacingError('--batch and --all are two different lists; use one of them.');
+	}
+	if (options.output) {
+		throw new UserFacingError(
+			`--output names one file, and ${bulk} saves many.`,
+			'Use --output-template to name them, e.g. "{channel}/{date} - {title}".'
+		);
+	}
+	for (const [flag, set] of [
+		['--list', options.list],
+		['--json', options.json],
+		['--qualities', options.qualities],
+	]) {
+		if (set) throw new UserFacingError(`${flag} cannot be combined with ${bulk}.`);
+	}
+	if (options.batch && options.limit != null) {
+		throw new UserFacingError('--limit does not apply to --batch.', 'Every line of the file is downloaded; remove the ones you do not want.');
+	}
+	if (options.all && options.clips) {
+		throw new UserFacingError(
+			'--all downloads VODs; it does not work with --clips yet.',
+			'The sites list clips by views, a page at a time, so "every clip" is not the same thing on each. Download clips by link, or list them with --clips --list.'
+		);
+	}
 }

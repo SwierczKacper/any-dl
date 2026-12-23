@@ -381,6 +381,13 @@ export async function resolvePlayable(media) {
 	return media.kind === 'clip' ? getClip(media.id) : getVideo(media.id);
 }
 
+/**
+ * The most a channel listing can return. Twitch caps a page at 100, and asking
+ * for the next page is answered with an integrity challenge, so --all says so
+ * when it reaches this rather than letting older VODs vanish without a word.
+ */
+export const listingCap = 100;
+
 /** Twitch caps a page at 100; asking for more is an error rather than a clamp. */
 function pageSize(limit) {
 	return Math.max(1, Math.min(Number(limit) || 20, 100));

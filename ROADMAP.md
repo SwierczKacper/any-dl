@@ -56,7 +56,6 @@ Want one that is not listed? Ask — the order is not fixed.
 - **Quality names from the VOD itself in completion.** Tab offers the ladder
   both sites usually encode at; the variants a particular VOD really has are
   only known after fetching its playlist.
-- **Batch input** — a file of links, or every VOD on a channel.
 - **Downloading a channel's clips in bulk**, ordered and narrowed rather than
   taken as they come: by views or by date, above a view count, or within a
   period. What the sites give differs, and the difference is the awkward part:
@@ -71,7 +70,20 @@ Want one that is not listed? Ask — the order is not fixed.
 
   So an honest version of this filters on top of what each site returns, tells
   you when a limit is the site's rather than the tool's, and does not pretend
-  "all clips" means the same thing everywhere.
+  "all clips" means the same thing everywhere. `--all` already does this for
+  VODs — oldest first, skipping what is on disk — and refuses `--clips` for
+  exactly these reasons; this is where `--all --clips` would come from.
+- **Reaching a channel's VODs past the newest 100 on Twitch.** `--all` takes
+  what the listing returns, and Twitch's listing stops at one page of 100:
+  asking for the next page meets the same integrity challenge as clips. Rare
+  for VODs, which Twitch keeps for weeks rather than years, but a channel that
+  streams several times a day can exceed it, and `--all` can only warn.
+- **Re-planning a `--batch` from what is on disk.** A batch skips an item when
+  its file is already there, which is decided by name. A file renamed or moved
+  since is fetched again, and an item whose title was edited on the site gets a
+  new name and is fetched again too. Matching on the id written into the MP4's
+  metadata instead would survive both, at the cost of reading every file in the
+  output directory first.
 - **Reaching content that needs an account**, such as a subscriber-only VOD.
   Currently no site is given credentials at all, which is the reason nothing
   gated is downloadable; whether that should change is a decision, not an
@@ -113,11 +125,11 @@ before it becomes anything more than a line in this section.
   design is a file recording what was taken before, and that is the part worth
   thinking about twice: nothing is written outside the output directory today,
   and a record kept elsewhere is immediately wrong the moment a file is moved,
-  renamed or deleted. Worth trying the cheaper version first — filenames are
-  built deterministically from channel, date and title, so what is already on
-  disk can simply be skipped, with no state to keep anywhere. That may cover
-  most of it; if it does not, the reasons will say what the record needs to
-  hold.
+  renamed or deleted. The cheaper version now exists for VODs: `--all` and
+  `--batch` skip whatever is already on disk under the name a download would
+  use, with no state kept anywhere. Clips would get the same once `--all`
+  covers them; if that turns out not to be enough, the reasons will say what a
+  record needs to hold.
 - **Saving a stream's chat alongside the video.** A VOD replays its chat in the
   browser, so the messages exist somewhere and can be fetched — as a file next
   to the MP4 at first, and perhaps burned into the picture later. Twitch does

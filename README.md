@@ -159,6 +159,10 @@ This one:
   match
 - **Saves a file per game** with `--split chapters`: each Twitch chapter
   becomes its own part, named and titled after the game
+- **Downloads in bulk** — every VOD of a channel with `--all`, or a file of
+  links with `--batch`. What is already saved is skipped, so running the same
+  command again fetches only what is new, and one broken link does not stop
+  the rest
 
 ---
 
@@ -337,7 +341,10 @@ export ANY_DL_PROVIDER=twitch
 | `--to <time>` | stop at this position |
 | `--clips` | work on the channel's clips instead of its VODs |
 | `-l, --list` | print the channel's VODs/clips and exit |
-| `-n, --limit <n>` | how many entries to list (default: 20) |
+| `-n, --limit <n>` | how many entries to list (default: 20); with `--all`, take only the newest n |
+| `--all` | download every VOD of a channel, oldest first, skipping the ones already saved — see [Downloading in bulk](#downloading-in-bulk) |
+| `--since <date>` | with `--all`, only VODs from this date on (`YYYY-MM-DD`, local time) |
+| `-a, --batch <file>` | download every link in a file, one per line; blank lines and `#` comments are skipped, `-` reads stdin |
 | `--faststart` | move the MP4 index to the front — nicer for streaming, slow on huge files |
 | `--connections <n>` | how many pieces to fetch at once, 1–16 (default: 8) |
 | `--split <size>` | save as several files: `2h`, `10GB`, `auto` to fit the free disk, or `chapters` for one file per game played (Twitch) |
@@ -375,16 +382,110 @@ any-dl <url> -q 720p60 --yes
 # List recent VODs with their links
 any-dl kick xqc --list -n 10
 
+# Everything a channel streamed this month; run it again tomorrow for the new ones
+any-dl twitch somechannel --all --since 2026-12-01 -q 720p60 -d ~/Videos
+
+# A list of links, one per line
+any-dl --batch links.txt -d ~/Videos
+
 # Grab the direct stream URL for your own tooling
 any-dl <url> --json | jq -r .sourceUrl
 ```
+
+### Downloading in bulk
+
+Two ways to hand over more than one item. **`--batch <file>`** takes a text
+file of links, one per line — blank lines and lines starting with `#` are
+skipped, and `-` reads the list from stdin. **`--all`** takes every VOD a
+channel still has listed:
+
+```bash
+any-dl --batch links.txt -d ~/Videos -q 720p60
+any-dl kick somechannel --all -d ~/Videos
+any-dl twitch somechannel --all --since 2026-12-01   # only from that date on
+any-dl twitch somechannel --all -n 5                 # only the newest five
+```
+
+```
+› 3 items to download.
+
+› [1/3] line 2: https://www.twitch.tv/videos/2965963307
+
+› Pogging
+› 2026-12-22 18:11 · 06:31:30 · Just Chatting · 205,810 views
+› Chapters:
+›          00:00:00  Just Chatting
+›          04:35:13  Stranger Than Heaven
+› Range:   00:00:00 → 00:00:10
+› File:    ~/Videos/lirik - 2026-12-22 - Pogging.mp4
+
+› Quality: 720p60 (1280x720, 2.80 Mbps)
+› Combining 1 parts…
+✓ Saved ~/Videos/lirik - 2026-12-22 - Pogging.mp4 (1.2 MB)
+
+› [2/3] line 3: https://www.twitch.tv/videos/2965044712
+
+› Gaming and things
+› 2026-12-21 18:08 · 06:24:00 · Just Chatting · 197,159 views
+› Chapters:
+›          00:00:00  Just Chatting
+›          04:11:14  Software and Game Development
+›          04:37:11  Just Chatting
+› Range:   00:00:00 → 00:00:10
+› File:    ~/Videos/lirik - 2026-12-21 - Gaming and things.mp4
+
+› Quality: 720p60 (1280x720, 2.73 Mbps)
+› Combining 1 parts…
+✓ Saved ~/Videos/lirik - 2026-12-21 - Gaming and things.mp4 (1.7 MB)
+
+› [3/3] line 4: https://www.twitch.tv/videos/1000000000
+✗ Twitch has no video 1000000000.
+  It may have been deleted, or expired — Twitch keeps VODs for a limited time.
+
+! Done: 2 saved, 0 already present, 1 failed (of 3).
+  failed: line 4: https://www.twitch.tv/videos/1000000000 — Twitch has no video 1000000000.
+```
+
+Each item goes through exactly the path a single download does, with the same
+`--quality`, `--from` / `--to`, `--split`, `--dir`, `--output-template` and the
+rest. What differs:
+
+- **It never asks.** Without `--quality` every item is taken in the best
+  quality it has; a quality an item lacks falls back the way it always does, to
+  the nearest one below it. An item that will not fit on the disk fails instead
+  of asking whether to try anyway.
+- **What is already saved is skipped**, not saved again as `… (2).mp4`. The
+  file name is decided the same way every time — from channel, date and title,
+  or from your `--output-template` — so running the same command again finds
+  what the last run wrote and fetches only the rest. A `--split` download counts
+  as saved once its `.parts.json` says it is complete, even with the parts moved
+  away. A half-finished item is resumed, not skipped.
+- **A failed item does not stop the batch.** The summary at the end lists every
+  failure with its reason, and the exit code is `1` if there was any.
+- **Ctrl+C stops the whole batch.** The item underway keeps its pieces and
+  resumes on the next run, exactly as a single download does, and the ones after
+  it are not started.
+
+`--all` takes VODs oldest first, so a run that is stopped has the older ones
+and the next one adds the new ones at the end. `--limit n` keeps the newest n —
+the same ones `--list -n n` shows — and `--since` drops anything that started
+before that date, read in local time like the dates in file names. Twitch lists
+at most a channel's newest 100 VODs and refuses to page further, which `--all`
+says when it happens. `--all` works on VODs only; clips are a different
+problem — see the [roadmap](ROADMAP.md).
+
+In a batch file every line has to be a single VOD or clip: a link, or an id
+with the site named in front (`any-dl twitch --batch ids.txt`). A bare channel
+name would need the picker, so it fails as that item; use `--all` for a whole
+channel. `--output`, `--list`, `--json` and `--qualities` describe one item and
+cannot be combined with either flag.
 
 ### Exit codes
 
 | Code | Meaning |
 | --- | --- |
 | `0` | success |
-| `1` | error (bad arguments, VOD unavailable, ffmpeg failure, …) |
+| `1` | error (bad arguments, VOD unavailable, ffmpeg failure, …); with `--batch` or `--all`, at least one item failed |
 | `130` | cancelled by the user (Ctrl+C, `q` in a picker, or "no" at a prompt) |
 | `75` | stopped because the disk is full (`--split`); free space and run it again |
 
@@ -596,6 +697,21 @@ so a reader that only knows `progress` should ignore other events rather than
 treat them as one run — otherwise the ratio appears to restart. Clips are a
 single file and emit `progress` only.
 
+With `--batch` or `--all`, every `progress` and `combining` line also carries
+`item` — its position in the batch, counting from 1 — and `id`, the VOD or clip
+id, so lines from different items can be told apart. Each item then ends with
+one `item` line saying how it went; `status` is `saved`, `skipped` (already on
+disk), `failed` (with the `reason`) or `stopped` (Ctrl+C):
+
+```json
+{"event":"progress","seconds":0,"totalSeconds":10,"bytes":15851,"estimatedBytes":363774,"ratio":0,"speed":0,"item":3,"id":"2963322763"}
+{"event":"item","item":2,"total":3,"id":null,"status":"failed","file":null,"reason":"Twitch has no video 9999999999."}
+{"event":"item","item":3,"total":3,"id":"2963322763","status":"saved","file":"/home/me/Videos/xqc - 2026-12-19 - 🫀CLICK🫀LIVE🫀DRAMA🫀NEWS🫀VIDEOS🫀BUILDING GOTY🫀LIVE🫀A TRUE WORK🫀OF ART🫀IN THE.mp4","reason":null}
+```
+
+A single download writes exactly what it always has: no `item` fields and no
+`item` lines.
+
 Parse this rather than the human-readable display, which is free to change. In
 `--progress json` mode nothing else is written to stdout, so the stream is safe
 to read line by line. Exit codes are listed [above](#exit-codes), and errors go
@@ -744,7 +860,8 @@ src/downloader.js       fetching segments, in order, with resume and retry
 src/ffmpeg.js          ffmpeg detection, remux, progress parsing
 src/chapters.js        fitting chapters to a range, and the file ffmpeg reads them from
 src/prompt.js          arrow-key list picker and prompts (no dependencies)
-src/cli.js             orchestration
+src/cli.js             orchestration, for one item or a batch of them
+src/batch.js           --batch and --all: the list, the order, what is already saved
 src/args.js            argument parsing and the option table
 src/completion.js      bash, zsh and fish completion, generated from that table
 src/ui.js              colours and formatting
