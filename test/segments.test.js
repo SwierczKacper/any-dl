@@ -97,12 +97,97 @@ test('parseMediaPlaylist accepts METHOD=NONE, which means exactly "not encrypted
 	assert.equal(parseMediaPlaylist(declared, PLAYLIST_URL).segments.length, 4);
 });
 
-test('parseMediaPlaylist refuses formats it cannot concatenate', () => {
-	const fragmented = TWITCH_PLAYLIST.replace('#EXTINF:10.000,\n0.ts', '#EXT-X-MAP:URI="init.mp4"\n#EXTINF:10.000,\n0.ts');
-	assert.throws(() => parseMediaPlaylist(fragmented, PLAYLIST_URL), UserFacingError);
-
+test('parseMediaPlaylist refuses segments packed into one file by byte range', () => {
 	const ranged = TWITCH_PLAYLIST.replace('#EXTINF:10.000,\n0.ts', '#EXTINF:10.000,\n#EXT-X-BYTERANGE:75232@0\n0.ts');
 	assert.throws(() => parseMediaPlaylist(ranged, PLAYLIST_URL), UserFacingError);
+});
+
+test('parseMediaPlaylist reports no init segment for MPEG-TS', () => {
+	assert.equal(parseMediaPlaylist(TWITCH_PLAYLIST, PLAYLIST_URL).init, null);
+	assert.equal(parseMediaPlaylist(KICK_PLAYLIST, PLAYLIST_URL).init, null);
+});
+
+// Shortened from a real Twitch VOD playlist of December 2026: HLS version 6,
+// one #EXT-X-MAP at the top, .mp4 fragments instead of .ts segments.
+const TWITCH_FMP4_PLAYLIST = `#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:10
+#ID3-EQUIV-TDTG:2026-12-19T10:11:16
+#EXT-X-PLAYLIST-TYPE:EVENT
+#EXT-X-MEDIA-SEQUENCE:0
+#EXT-X-TWITCH-ELAPSED-SECS:0.000
+#EXT-X-TWITCH-TOTAL-SECS:50077.734
+#EXT-X-MAP:URI="init-0.mp4"
+#EXT-X-PROGRAM-DATE-TIME:2026-12-18T20:16:33.656Z
+#EXTINF:10.000,
+0.mp4
+#EXT-X-PROGRAM-DATE-TIME:2026-12-18T20:16:43.656Z
+#EXTINF:10.000,
+1.mp4
+#EXT-X-PROGRAM-DATE-TIME:2026-12-18T20:16:53.656Z
+#EXTINF:7.734,
+2.mp4
+#EXT-X-ENDLIST
+`;
+
+test('parseMediaPlaylist reads a fragmented MP4 playlist and its init segment', () => {
+	const { segments, totalSeconds, complete, init } = parseMediaPlaylist(TWITCH_FMP4_PLAYLIST, PLAYLIST_URL);
+
+	assert.deepEqual(init, { url: 'https://cdn.example.net/vod/720p60/init-0.mp4', byteRange: null });
+	assert.deepEqual(
+		segments.map((segment) => segment.url),
+		['0.mp4', '1.mp4', '2.mp4'].map((name) => `https://cdn.example.net/vod/720p60/${name}`)
+	);
+	assert.equal(segments[2].start, 20);
+	assert.ok(Math.abs(totalSeconds - 27.734) < 1e-9);
+	assert.equal(complete, true);
+});
+
+test('parseMediaPlaylist reads a byte range on the init segment', () => {
+	const ranged = TWITCH_FMP4_PLAYLIST.replace('URI="init-0.mp4"', 'URI="all.mp4",BYTERANGE="1124@0"');
+	assert.deepEqual(parseMediaPlaylist(ranged, PLAYLIST_URL).init, {
+		url: 'https://cdn.example.net/vod/720p60/all.mp4',
+		byteRange: { offset: 0, length: 1124 },
+	});
+
+	const offset = TWITCH_FMP4_PLAYLIST.replace('URI="init-0.mp4"', 'URI="all.mp4",BYTERANGE="720@64"');
+	assert.deepEqual(parseMediaPlaylist(offset, PLAYLIST_URL).init.byteRange, { offset: 64, length: 720 });
+
+	const garbled = TWITCH_FMP4_PLAYLIST.replace('URI="init-0.mp4"', 'URI="all.mp4",BYTERANGE="lots"');
+	assert.throws(() => parseMediaPlaylist(garbled, PLAYLIST_URL), UserFacingError);
+});
+
+test('parseMediaPlaylist accepts the same map repeated, as after a discontinuity', () => {
+	const repeated = TWITCH_FMP4_PLAYLIST.replace(
+		'#EXTINF:7.734,',
+		'#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI="init-0.mp4"\n#EXTINF:7.734,'
+	);
+	const { segments, init } = parseMediaPlaylist(repeated, PLAYLIST_URL);
+	assert.equal(segments.length, 3);
+	assert.equal(init.url, 'https://cdn.example.net/vod/720p60/init-0.mp4');
+});
+
+test('parseMediaPlaylist refuses a map that changes part way through', () => {
+	const changed = TWITCH_FMP4_PLAYLIST.replace('#EXTINF:7.734,', '#EXT-X-MAP:URI="init-1.mp4"\n#EXTINF:7.734,');
+	assert.throws(() => parseMediaPlaylist(changed, PLAYLIST_URL), /changes its initialisation segment/);
+});
+
+test('parseMediaPlaylist refuses a switch from TS to fragmented MP4 mid-stream', () => {
+	const switched = TWITCH_PLAYLIST.replace('#EXTINF:4.500,', '#EXT-X-MAP:URI="init-0.mp4"\n#EXTINF:4.500,');
+	assert.throws(() => parseMediaPlaylist(switched, PLAYLIST_URL), /switches from MPEG-TS/);
+});
+
+test('parseMediaPlaylist refuses a map without a URI', () => {
+	const bare = TWITCH_FMP4_PLAYLIST.replace('URI="init-0.mp4"', 'BYTERANGE="1124@0"');
+	assert.throws(() => parseMediaPlaylist(bare, PLAYLIST_URL), UserFacingError);
+});
+
+test('parseMediaPlaylist still refuses an encrypted fragmented MP4 stream', () => {
+	const encrypted = TWITCH_FMP4_PLAYLIST.replace(
+		'#EXT-X-MAP:',
+		'#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://key"\n#EXT-X-MAP:'
+	);
+	assert.throws(() => parseMediaPlaylist(encrypted, PLAYLIST_URL), /encrypted \(SAMPLE-AES\)/);
 });
 
 test('parseMediaPlaylist rejects a playlist with nothing in it', () => {

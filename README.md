@@ -664,6 +664,15 @@ stop and be resumed, one bad response costs one piece instead of the whole
 transfer, and `--from` picks the right pieces instead of reading through
 everything before them.
 
+The pieces come in one of two formats. Kick, and older Twitch VODs, serve
+MPEG-TS, where every piece stands alone and they join by appending. Since
+December 2026 many Twitch VODs are fragmented MP4 instead: the playlist names an
+initialisation segment holding the codec setup, and each piece is meaningless
+without it. For those, that segment is written once at the start of the file and
+the pieces follow it, which is itself a valid MP4 that ffmpeg copies the same
+way. A resumed download checks that the file still begins with it before adding
+anything. Encrypted streams are not supported.
+
 The same pass writes the chapters into the MP4. They are handed to ffmpeg as a
 small metadata file alongside the video — still no re-encoding — after being
 moved to the range being saved: a slice starting at 01:45:00 has Exodus begin at

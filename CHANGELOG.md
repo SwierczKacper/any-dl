@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Twitch VODs served as fragmented MP4 download again.** Since December 2026
+  many Twitch VODs come as an initialisation segment plus `.mp4` pieces instead
+  of MPEG-TS, and every one of them stopped with "not supported yet (fragmented
+  MP4)" at every quality. The initialisation segment is now written once at the
+  start of the working file and the pieces follow it; `--from`/`--to`,
+  `--split`, `--connections`, retries and resuming work as before, and a resume
+  checks that the file still begins with that segment before adding to it.
+  Kick and MPEG-TS Twitch VODs are unchanged, and downloads already in progress
+  resume as before.
 - **Tab completion for bash, zsh and fish.** `any-dl --completion <shell>`
   prints a script that completes every option, quality names, `--progress`
   modes, the site word in `any-dl kick <channel>`, and channels already

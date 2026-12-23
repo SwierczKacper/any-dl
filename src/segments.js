@@ -11,11 +11,18 @@ import { UserFacingError } from './util.js';
  * retry a single failed piece, and cannot start anywhere but the beginning
  * without ffmpeg reading its way there.
  *
- * Both supported sites serve plain MPEG-TS at HLS version 3 — no encryption, no
- * initialisation segment, no byte ranges. Kick runs on AWS IVS, which grew out
- * of Twitch, so its playlists carry Twitch's own tags and are the same shape.
- * The unsupported cases below are therefore about failing clearly if a site
- * changes, not about formats seen in the wild.
+ * Two container formats come through here. Kick, and older Twitch VODs, serve
+ * plain MPEG-TS: every segment stands alone and they concatenate by appending
+ * bytes. Since December 2026 many Twitch VODs are fragmented MP4 instead
+ * (`#EXT-X-MAP`, HLS version 6): each segment is a `moof`+`mdat` fragment that
+ * means nothing without the initialisation segment the map names, which holds
+ * the `moov` box with the codec setup. The init segment followed by the
+ * fragments in order is itself a valid fragmented MP4, so the downloader writes
+ * exactly that and ffmpeg remuxes it the same way it remuxes TS.
+ *
+ * Encryption and segments packed into one file by byte range are still
+ * refused: no supported site serves them, and failing clearly beats writing a
+ * file of noise.
  */
 
 /** Parsed from `#EXTINF:<seconds>,<title>` — the title is optional and unused. */
@@ -30,12 +37,44 @@ function attributeOf(line, name) {
 }
 
 /**
+ * `#EXT-X-MAP:URI="init-0.mp4"` with an optional `BYTERANGE="<length>@<offset>"`,
+ * in which case the init segment is that slice of the file rather than all of it.
+ */
+function parseMap(line, playlistUrl) {
+	const uri = attributeOf(line, 'URI');
+	if (!uri) {
+		throw new UserFacingError(
+			'The playlist names an initialisation segment without saying where it is.',
+			'Please report the link.'
+		);
+	}
+
+	let byteRange = null;
+	const range = attributeOf(line, 'BYTERANGE');
+	if (range) {
+		const match = range.match(/^(\d+)(?:@(\d+))?$/);
+		if (!match || Number(match[1]) === 0) {
+			throw new UserFacingError(`The playlist gives an unreadable byte range (${range}).`, 'Please report the link.');
+		}
+		byteRange = { offset: Number(match[2] ?? 0), length: Number(match[1]) };
+	}
+
+	return { url: new URL(uri, playlistUrl).href, byteRange };
+}
+
+function sameMap(a, b) {
+	return a.url === b.url && a.byteRange?.offset === b.byteRange?.offset && a.byteRange?.length === b.byteRange?.length;
+}
+
+/**
  * Turn a media playlist into the segments it lists, each with its position in
  * the stream so a range can be picked without fetching anything.
  *
- * Returns `{ segments, totalSeconds, complete }`. `complete` is false for a
- * playlist with no `#EXT-X-ENDLIST` — a broadcast still running, where the list
- * is a snapshot rather than the whole stream.
+ * Returns `{ segments, totalSeconds, complete, init }`. `complete` is false for
+ * a playlist with no `#EXT-X-ENDLIST` — a broadcast still running, where the
+ * list is a snapshot rather than the whole stream. `init` is null for MPEG-TS;
+ * for fragmented MP4 it is the initialisation segment as `{ url, byteRange }`,
+ * with `byteRange` either null or `{ offset, length }`.
  */
 export function parseMediaPlaylist(text, playlistUrl) {
 	const lines = text.split(/\r?\n/);
@@ -43,6 +82,7 @@ export function parseMediaPlaylist(text, playlistUrl) {
 	let pendingSeconds = null;
 	let start = 0;
 	let complete = false;
+	let init = null;
 
 	for (const raw of lines) {
 		const line = raw.trim();
@@ -77,16 +117,29 @@ export function parseMediaPlaylist(text, playlistUrl) {
 					'Please report the link — no supported site has served a playlist like this before.'
 				);
 			}
-			// #EXT-X-MAP would mean fragmented MP4 rather than MPEG-TS, where the
-			// segments are meaningless without the initialisation segment in front.
 			if (line.startsWith('#EXT-X-MAP:')) {
-				throw new UserFacingError(
-					'This stream uses a format that is not supported yet (fragmented MP4).',
-					'Please report the link — both supported sites serve MPEG-TS.'
-				);
+				const map = parseMap(line, playlistUrl);
+				// A map that arrives after the first segment, or changes between
+				// segments, would need the output split at that point into files with
+				// different codec setups. Twitch serves one map, at the top; anything
+				// else is refused rather than stitched into a file that will not play.
+				if (init == null && segments.length > 0) {
+					throw new UserFacingError(
+						'This stream switches from MPEG-TS to fragmented MP4 part way through, which is not supported.',
+						'Please report the link — no supported site has served a playlist like this before.'
+					);
+				}
+				if (init != null && !sameMap(init, map)) {
+					throw new UserFacingError(
+						'This stream changes its initialisation segment part way through, which is not supported.',
+						'Please report the link — no supported site has served a playlist like this before.'
+					);
+				}
+				init ??= map;
+				continue;
 			}
 			// Everything else is informational: #EXT-X-DISCONTINUITY, the Twitch
-			// counters, program date times. TS segments concatenate across a
+			// counters, program date times. Segments concatenate across a
 			// discontinuity and ffmpeg re-times them when remuxing.
 			continue;
 		}
@@ -108,7 +161,7 @@ export function parseMediaPlaylist(text, playlistUrl) {
 		throw new UserFacingError('The playlist listed no segments to download.');
 	}
 
-	return { segments, totalSeconds: start, complete };
+	return { segments, totalSeconds: start, complete, init };
 }
 
 export async function getSegments(playlistUrl) {
