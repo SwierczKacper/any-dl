@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Tab completion for bash, zsh and fish.** `any-dl --completion <shell>`
+  prints a script that completes every option, quality names, `--progress`
+  modes, the site word in `any-dl kick <channel>`, and channels already
+  downloaded into their own folder under `$ANY_DL_DIR`. It is generated from the
+  same option table the parser reads, so a new option is completed without
+  anyone remembering to add it. The README shows where to put it for each shell.
 - **`--output-template` names files from a pattern.** Fields `{channel}`,
   `{date}`, `{title}`, `{id}`, `{quality}`, `{provider}` and `{kind}` go
   wherever you like, and each `/` makes a folder under the output directory,

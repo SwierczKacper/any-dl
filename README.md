@@ -151,6 +151,8 @@ This one:
   bad response
 - **Labels the file itself** with the title, channel, stream date and source
   link, so it still says what it is after being moved or renamed
+- **Tab completion for bash, zsh and fish** — options, quality names, sites,
+  and the channels you have downloaded before
 
 ---
 
@@ -226,6 +228,47 @@ npm link            # puts `any-dl` on your PATH
 There is no build step, so `node bin/any-dl.js --help` works straight from the
 clone as well.
 
+### Tab completion
+
+`any-dl --completion <shell>` prints a completion script for bash, zsh or fish.
+It completes every option, the values of the ones with a fixed set (`--quality`
+names like `1080p60`, `--progress` modes, `--provider` sites), the site word in
+`any-dl kick <channel>`, and files and folders for `--output` and `--dir`. After
+a site word it offers the channels you have already downloaded into their own
+folder (with `--channel-dir`, or an `--output-template` starting with
+`{channel}/`), read from the folders under `$ANY_DL_DIR`. Nothing is fetched
+from the sites while you press Tab.
+
+**bash** — needs the `bash-completion` package, which loads it on first use:
+
+```bash
+mkdir -p ~/.local/share/bash-completion/completions
+any-dl --completion bash > ~/.local/share/bash-completion/completions/any-dl
+```
+
+Or, without `bash-completion`, add `source <(any-dl --completion bash)` to
+`~/.bashrc`.
+
+**zsh** — save it as `_any-dl` in a folder on your `$fpath`:
+
+```zsh
+mkdir -p ~/.zfunc
+any-dl --completion zsh > ~/.zfunc/_any-dl
+# in ~/.zshrc, before compinit runs:
+fpath=(~/.zfunc $fpath)
+```
+
+Or add `source <(any-dl --completion zsh)` to `~/.zshrc`, after `compinit`.
+
+**fish**:
+
+```fish
+any-dl --completion fish > ~/.config/fish/completions/any-dl.fish
+```
+
+Open a new shell afterwards. Re-run the command after upgrading so new options
+are completed too.
+
 ---
 
 ## Usage
@@ -296,6 +339,7 @@ export ANY_DL_PROVIDER=twitch
 | `--json` | print metadata + the direct stream URL to stdout instead of downloading; with `--list`, prints the whole listing as JSON |
 | `--progress <mode>` | `auto` (default), `json` for NDJSON on stdout, or `none` |
 | `--no-progress` | alias for `--progress none` |
+| `--completion <shell>` | print a Tab completion script for `bash`, `zsh` or `fish` ([how to install it](#tab-completion)) |
 | `-h, --help` / `-v, --version` | help / version |
 
 Timecodes accept `90`, `1:30`, or `01:23:45`.
@@ -647,7 +691,8 @@ src/downloader.js       fetching segments, in order, with resume and retry
 src/ffmpeg.js          ffmpeg detection, remux, progress parsing
 src/prompt.js          arrow-key list picker and prompts (no dependencies)
 src/cli.js             orchestration
-src/args.js            argument parsing
+src/args.js            argument parsing and the option table
+src/completion.js      bash, zsh and fish completion, generated from that table
 src/ui.js              colours and formatting
 src/naming.js          file names: the default, --output and --output-template
 src/util.js            sanitising, timecodes, date handling

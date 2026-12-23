@@ -1,31 +1,49 @@
 import { validateTemplate } from './naming.js';
 import { UserFacingError } from './util.js';
 
-const FLAGS = new Set([
-	'--clips',
-	'--list',
-	'--qualities',
-	'--json',
-	'--faststart',
-	'--channel-dir',
-	'--no-progress',
-	'--yes',
-	'--help',
-	'--version',
-]);
+export const PROGRESS_MODES = ['auto', 'json', 'none'];
+export const COMPLETION_SHELLS = ['bash', 'zsh', 'fish'];
 
-const PROGRESS_MODES = new Set(['auto', 'json', 'none']);
+/**
+ * Every option the parser accepts. This is the one list: the parser's flags and
+ * short names come from it, and so does --completion, which is why a flag
+ * cannot be added here and forgotten in the shell scripts. A test also checks
+ * that --help mentions each one, and mentions nothing that is not here.
+ *
+ * `value` names the argument of an option that takes one. `values` is what a
+ * shell offers for it: a list, or "site", "quality", "file" or "directory",
+ * which src/completion.js resolves from the code that defines them.
+ */
+export const OPTIONS = [
+	{ name: '--quality', short: '-q', value: 'q', values: 'quality', description: 'best, worst, or an exact variant like 1080p60' },
+	{ name: '--qualities', description: 'list the available qualities and sizes, then exit' },
+	{ name: '--output', short: '-o', value: 'file', values: 'file', description: 'output filename' },
+	{ name: '--output-template', value: 'pattern', description: 'name files from a pattern like {channel}/{date} - {title}' },
+	{ name: '--dir', short: '-d', value: 'dir', values: 'directory', description: 'output directory' },
+	{ name: '--channel-dir', description: 'save into a per-channel subdirectory' },
+	{ name: '--provider', value: 'site', values: 'site', description: 'which site to use for a bare channel name' },
+	{ name: '--from', value: 'time', description: 'start at this position, e.g. 00:12:30' },
+	{ name: '--to', value: 'time', description: 'stop at this position, e.g. 01:45:00' },
+	{ name: '--clips', description: 'work on the clips of a channel instead of its VODs' },
+	{ name: '--list', short: '-l', description: 'list the VODs or clips of a channel and exit' },
+	{ name: '--limit', short: '-n', value: 'n', description: 'how many entries to list' },
+	{ name: '--faststart', description: 'move the MP4 index to the front' },
+	{ name: '--connections', value: 'n', description: 'how many pieces to fetch at once, 1-16' },
+	{ name: '--split', value: 'size', values: ['auto'], description: 'save as several files: 2h, 10GB, or auto' },
+	{ name: '--yes', short: '-y', description: 'no prompts' },
+	{ name: '--json', description: 'print machine-readable metadata instead of downloading' },
+	{ name: '--progress', value: 'm', values: PROGRESS_MODES, description: 'auto, json or none' },
+	{ name: '--no-progress', description: 'alias for --progress none' },
+	{ name: '--completion', value: 'shell', values: COMPLETION_SHELLS, description: 'print a shell completion script' },
+	{ name: '--help', short: '-h', description: 'show the help' },
+	{ name: '--version', short: '-v', description: 'show the version' },
+];
 
-const ALIASES = {
-	'-q': '--quality',
-	'-o': '--output',
-	'-d': '--dir',
-	'-n': '--limit',
-	'-l': '--list',
-	'-y': '--yes',
-	'-h': '--help',
-	'-v': '--version',
-};
+const FLAGS = new Set(OPTIONS.filter((option) => !option.value).map((option) => option.name));
+
+const ALIASES = Object.fromEntries(
+	OPTIONS.filter((option) => option.short).map((option) => [option.short, option.name])
+);
 
 export const HELP_TEXT = `
 any-dl — download videos to MP4 in full quality, straight from the terminal
@@ -79,6 +97,9 @@ Options
       --json            print machine-readable metadata to stdout instead of downloading
       --progress <m>    auto (default), json for NDJSON on stdout, or none
       --no-progress     alias for --progress none
+      --completion <shell>
+                        print a completion script for bash, zsh or fish
+                        (the README says where to put it)
   -h, --help            show this help
   -v, --version         show the version
 
@@ -135,6 +156,8 @@ export function parseArgs(argv) {
 		json: false,
 		// auto | json | none — see PROGRESS_MODES.
 		progress: 'auto',
+		// bash | zsh | fish: print that shell's completion script and exit.
+		completion: null,
 		help: false,
 		version: false,
 	};
@@ -203,9 +226,9 @@ export function parseArgs(argv) {
 			case '--no-progress': options.progress = 'none'; break;
 			case '--progress': {
 				const mode = takeValue();
-				if (!PROGRESS_MODES.has(mode)) {
+				if (!PROGRESS_MODES.includes(mode)) {
 					throw new UserFacingError(
-						`--progress must be one of: ${[...PROGRESS_MODES].join(', ')}`,
+						`--progress must be one of: ${PROGRESS_MODES.join(', ')}`,
 						'auto shows a bar on a terminal and plain lines otherwise; json emits NDJSON on stdout.'
 					);
 				}
@@ -213,6 +236,14 @@ export function parseArgs(argv) {
 				break;
 			}
 			case '--provider': options.provider = takeValue(); break;
+			case '--completion': {
+				const shell = takeValue();
+				if (!COMPLETION_SHELLS.includes(shell)) {
+					throw new UserFacingError(`--completion must be one of: ${COMPLETION_SHELLS.join(', ')}`);
+				}
+				options.completion = shell;
+				break;
+			}
 			case '--help': options.help = true; break;
 			case '--version': options.version = true; break;
 			default:

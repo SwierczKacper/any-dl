@@ -4,6 +4,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 import { HELP_TEXT, parseArgs } from './args.js';
+import { completionScript } from './completion.js';
 import { listingToJson, mediaToJson } from './contract.js';
 import { discardPartial, downloadSegments } from './downloader.js';
 import { download, fileMetadata, remuxFellShort } from './ffmpeg.js';
@@ -628,6 +629,10 @@ export async function run(argv) {
 	}
 	if (options.version) {
 		process.stdout.write(`${readVersion()}\n`);
+		return 0;
+	}
+	if (options.completion) {
+		process.stdout.write(completionScript(options.completion));
 		return 0;
 	}
 
