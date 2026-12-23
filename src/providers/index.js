@@ -10,7 +10,9 @@ import * as twitch from './twitch.js';
  *
  * Optional: `resolvePlayable`, when a listing entry needs a request of its own
  * to become playable, and `listingCap`, the most VODs a channel listing can
- * ever return, so --all can say when older ones are out of reach.
+ * ever return, so --all can say when older ones are out of reach. And
+ * `getLive(channel)`, for --live: the channel's current broadcast as an item
+ * with `kind: 'live'` and a `masterUrl`, or null when it is not live.
  */
 export const PROVIDERS = [kick, twitch];
 

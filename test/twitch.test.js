@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { chaptersFromMoments, clipVariants, matchUrl, parseTarget, webUrl } from '../src/providers/twitch.js';
+import { chaptersFromMoments, clipVariants, matchUrl, normalizeLive, parseTarget, webUrl } from '../src/providers/twitch.js';
 
 test('parseTarget reads a VOD link', () => {
 	assert.deepEqual(parseTarget('https://www.twitch.tv/videos/2832871456'), {
@@ -242,4 +242,38 @@ test('chaptersFromMoments gives nothing for a VOD that stayed on one game', () =
 	assert.deepEqual(chaptersFromMoments({ edges: [] }, 22240), []);
 	assert.deepEqual(chaptersFromMoments(null, 22240), []);
 	assert.deepEqual(chaptersFromMoments(undefined), []);
+});
+
+const LIVE_TOKEN = {
+	value: JSON.stringify({ authorization: { forbidden: false, reason: '' }, channel: 'somechannel' }),
+	signature: 'abc123',
+};
+
+test('normalizeLive shapes the current broadcast, with the channel endpoint of usher as its playlist', () => {
+	const media = normalizeLive(
+		{
+			login: 'somechannel',
+			stream: { id: '322022794592', title: ' Jail Time ', createdAt: '2026-12-23T04:44:39Z', viewersCount: 14187, game: { name: 'ROB RUN' } },
+		},
+		LIVE_TOKEN
+	);
+	assert.equal(media.kind, 'live');
+	assert.equal(media.id, '322022794592');
+	assert.equal(media.title, 'Jail Time');
+	assert.equal(media.channel, 'somechannel');
+	assert.equal(media.durationSec, null);
+	assert.equal(media.views, 14187);
+	assert.equal(media.category, 'ROB RUN');
+	const url = new URL(media.masterUrl);
+	assert.equal(url.origin + url.pathname, 'https://usher.ttvnw.net/api/channel/hls/somechannel.m3u8');
+	assert.equal(url.searchParams.get('sig'), 'abc123');
+	assert.equal(webUrl(media), 'https://www.twitch.tv/somechannel');
+});
+
+test('normalizeLive explains a refused live token instead of handing back a URL that will 403', () => {
+	const token = { value: JSON.stringify({ authorization: { forbidden: true, reason: 'geoblocked' } }), signature: 's' };
+	assert.throws(
+		() => normalizeLive({ login: 'c', stream: { id: '1' } }, token),
+		/will not play channel c: geoblocked/
+	);
 });

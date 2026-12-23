@@ -40,7 +40,7 @@ function attributeOf(line, name) {
  * `#EXT-X-MAP:URI="init-0.mp4"` with an optional `BYTERANGE="<length>@<offset>"`,
  * in which case the init segment is that slice of the file rather than all of it.
  */
-function parseMap(line, playlistUrl) {
+export function parseMap(line, playlistUrl) {
 	const uri = attributeOf(line, 'URI');
 	if (!uri) {
 		throw new UserFacingError(
@@ -62,7 +62,7 @@ function parseMap(line, playlistUrl) {
 	return { url: new URL(uri, playlistUrl).href, byteRange };
 }
 
-function sameMap(a, b) {
+export function sameMap(a, b) {
 	return a.url === b.url && a.byteRange?.offset === b.byteRange?.offset && a.byteRange?.length === b.byteRange?.length;
 }
 

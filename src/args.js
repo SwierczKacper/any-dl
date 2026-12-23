@@ -37,6 +37,8 @@ export const OPTIONS = [
 	{ name: '--period', value: 'p', values: CLIP_PERIODS, description: 'with --clips: day, week, month or all' },
 	{ name: '--min-views', value: 'n', description: 'with --clips: only clips with at least n views' },
 	{ name: '--batch', short: '-a', value: 'file', values: 'file', description: 'download every link in a file, one per line (- for stdin)' },
+	{ name: '--live', description: 'record what the channel is broadcasting right now' },
+	{ name: '--wait', description: 'with --live, wait for the channel to go live, then record' },
 	{ name: '--faststart', description: 'move the MP4 index to the front' },
 	{ name: '--connections', value: 'n', description: 'how many pieces to fetch at once, 1-16' },
 	{ name: '--split', value: 'size', values: ['auto', 'chapters'], description: 'save as several files: 2h, 10GB, auto, or chapters' },
@@ -63,8 +65,8 @@ Usage
   any-dl [site] <url|channel|id> [options]
 
 Supported sites
-  kick.com     VODs and clips
-  twitch.tv    VODs and clips
+  kick.com     VODs, clips and live streams
+  twitch.tv    VODs, clips and live streams
 
   A link picks its site by itself. A bare channel name cannot, so name the site
   first, use --provider, or set ANY_DL_PROVIDER — otherwise you are asked which
@@ -115,6 +117,11 @@ Options
                         lines and # comments are skipped, - reads stdin.
                         Files already saved are skipped, and a link that
                         fails does not stop the rest
+      --live            record what the channel is broadcasting now, until the
+                        stream ends or you press Ctrl+C; either way the MP4 is
+                        saved. Twitch adverts are left out
+      --wait            with --live, check every minute until the channel goes
+                        live, then record (best quality unless --quality)
       --faststart       move the MP4 index to the front (extra pass, slow on big files)
       --connections <n> how many pieces to fetch at once, 1-16 (default: 8)
                         an interrupted download resumes when you run it again
@@ -151,6 +158,7 @@ Examples
   any-dl twitch somechannel --all --since 2026-12-01 --dir ~/Videos
   any-dl kick somechannel --clips --all --period month --min-views 1000
   any-dl --batch links.txt --dir ~/Videos --quality 720p60
+  any-dl twitch somechannel --live --wait --dir ~/Videos
   any-dl <url> --dir ~/Videos --channel-dir
   any-dl <url> --dir ~/Videos --output-template "{channel}/{date} - {title} [{quality}]"
   any-dl <url> --from 01:00:00 --to 01:15:00 -o highlight.mp4
@@ -201,6 +209,10 @@ export function parseArgs(argv) {
 		// Re-cut the unfinished parts of an existing --split register to the
 		// --split given now. Never automatic: see downloadInParts.
 		replan: false,
+		// --live: record the channel's current broadcast. --wait: first wait for
+		// one to begin.
+		live: false,
+		wait: false,
 		faststart: false,
 		yes: false,
 		json: false,
@@ -283,6 +295,8 @@ export function parseArgs(argv) {
 			case '--qualities': options.qualities = true; break;
 			case '--faststart': options.faststart = true; break;
 			case '--replan': options.replan = true; break;
+			case '--live': options.live = true; break;
+			case '--wait': options.wait = true; break;
 			case '--yes': options.yes = true; break;
 			case '--json': options.json = true; break;
 			case '--no-progress': options.progress = 'none'; break;
@@ -338,6 +352,7 @@ export function parseArgs(argv) {
 	}
 
 	checkBulkOptions(options);
+	checkLiveOptions(options);
 
 	// A batch takes its links from the file, so the only argument it accepts is
 	// the site, for lines that are a bare id: `any-dl twitch --batch ids.txt`.
@@ -386,6 +401,35 @@ function oneOf(flag, value, allowed) {
 	const wanted = String(value).trim().toLowerCase();
 	if (!allowed.includes(wanted)) throw new UserFacingError(`${flag} must be one of: ${allowed.join(', ')}`);
 	return wanted;
+}
+
+/**
+ * What --live and --wait cannot be combined with. A broadcast still running
+ * has no end to measure a range or a part size against, and no list to take
+ * from, so these are refused up front rather than quietly ignored.
+ */
+function checkLiveOptions(options) {
+	if (options.wait && !options.live) {
+		throw new UserFacingError('--wait waits for a channel to go live, so it needs --live.', 'Example: any-dl twitch somechannel --live --wait');
+	}
+	if (!options.live) return;
+
+	for (const [flag, set] of [
+		['--from', options.from != null],
+		['--to', options.to != null],
+		['--split', options.split != null],
+		['--clips', options.clips],
+		['--list', options.list],
+		['--all', options.all],
+		['--batch', options.batch != null],
+	]) {
+		if (set) {
+			throw new UserFacingError(
+				`${flag} cannot be combined with --live.`,
+				'--live records a broadcast as it happens, from now until it ends. Once it is over, the VOD can be downloaded with any of the usual options.'
+			);
+		}
+	}
 }
 
 /**

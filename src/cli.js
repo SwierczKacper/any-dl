@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, extname, join } from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
@@ -20,6 +20,7 @@ import { discardPartial, downloadSegments } from './downloader.js';
 import { download, fileMetadata, remuxFellShort } from './ffmpeg.js';
 import { describeVariant, estimateBytes, getVariants, selectVariant } from './hls.js';
 import { acquireLock } from './lock.js';
+import { discardLivePartial, partialBelongs, recordLive, sleep } from './live.js';
 import { getSegments, selectSegmentRange } from './segments.js';
 import {
 	hasRoomFor,
@@ -46,6 +47,7 @@ import {
 	formatBytes,
 	formatDate,
 	formatDuration,
+	formatLiveProgress,
 	formatProgress,
 	info,
 	success,
@@ -857,6 +859,7 @@ export async function run(argv) {
 	if (provider === null) return 130; // the site picker was cancelled
 
 	const target = provider.parseTarget(targetInput);
+	if (options.live) return runLive(target, provider, options);
 	const { from, to } = parseTimeRange(options);
 
 	const chosen = await resolveMedia(target, provider, options);
@@ -1370,4 +1373,390 @@ async function runBatch(options) {
 	}
 	if (stopping) info('Run the same command again to carry on: saved items are skipped and the stopped one resumes.');
 	return summary.exitCode;
+}
+
+// How often --wait asks whether the channel has gone live. Often enough that
+// little of the start is lost — the playlist itself reaches back about half a
+// minute — and rare enough to stay well clear of any rate limit.
+const WAIT_INTERVAL_SECONDS = 60;
+
+/** "live since 2026-12-23 05:44 · ROB RUN · 14,187 watching" */
+function describeLive(media) {
+	const parts = [`live since ${formatDate(media.startTime)}`];
+	if (media.category) parts.push(media.category);
+	if (media.views) parts.push(`${media.views.toLocaleString('en-US')} watching`);
+	return parts.join(' · ');
+}
+
+/**
+ * The channel's current broadcast. Without --wait an offline channel is an
+ * error; with it, the channel is asked again every minute until it goes live,
+ * or until Ctrl+C, which resolves null.
+ */
+async function waitForLive(provider, channel, options) {
+	info(`Checking whether ${c.bold(channel)} is live on ${provider.label}…`);
+	// The first answer is allowed to fail loudly: an unknown channel should say
+	// so now, not after an evening of waiting for it.
+	const media = await provider.getLive(channel);
+	if (media) return media;
+
+	if (!options.wait) {
+		throw new UserFacingError(
+			`${channel} is not live on ${provider.label} right now.`,
+			`Use -l to list its VODs, or add --wait to start recording as soon as it goes live.`
+		);
+	}
+
+	info(`Not live yet. Checking every ${WAIT_INTERVAL_SECONDS} s until it is — Ctrl+C to give up.`);
+
+	const controller = new AbortController();
+	const stop = () => controller.abort();
+	process.on('SIGINT', stop);
+	process.on('SIGTERM', stop);
+	try {
+		for (;;) {
+			if (options.progress === 'json') {
+				process.stdout.write(
+					`${JSON.stringify({ event: 'waiting', provider: provider.key, channel, nextCheckSec: WAIT_INTERVAL_SECONDS })}\n`
+				);
+			}
+			await sleep(WAIT_INTERVAL_SECONDS * 1000, controller.signal);
+			if (controller.signal.aborted) return null;
+
+			try {
+				const live = await provider.getLive(channel);
+				if (live) return live;
+			} catch (err) {
+				// A failed check is not a reason to give up hours of waiting: the
+				// network drops, a site has a bad minute. The next round tries again.
+				if (!(err instanceof UserFacingError)) throw err;
+				warn(`Could not check (${err.message}); trying again in ${WAIT_INTERVAL_SECONDS} s.`);
+			}
+		}
+	} finally {
+		process.off('SIGINT', stop);
+		process.off('SIGTERM', stop);
+	}
+}
+
+/**
+ * Where a recording goes: the requested name, or the first " (2)", " (3)" … that
+ * is free. A partial recording of this same broadcast at this quality is not in
+ * the way — it is carried on, which is what running the command again after a
+ * crash or a lost connection should do. Any other partial is left alone.
+ */
+async function liveOutputPath(path, media, variant) {
+	const ext = extname(path);
+	const stem = path.slice(0, path.length - ext.length);
+	for (let counter = 1; ; counter += 1) {
+		const candidate = counter === 1 ? path : `${stem} (${counter})${ext}`;
+		if (existsSync(candidate)) continue;
+		const partial = `${candidate}.part`;
+		if (!existsSync(partial)) return { path: candidate, append: false };
+		if (await partialBelongs(partial, { broadcast: media.id, quality: variant.name })) return { path: candidate, append: true };
+	}
+}
+
+/** The variant of a fresh master playlist that matches the one being recorded. */
+function sameVariant(variants, variant) {
+	return variants.find((candidate) => candidate.name === variant.name) ?? selectVariant(variants, String(variant.height ?? 'best'));
+}
+
+/**
+ * Progress for a recording: a single line on a terminal, a line a minute in a
+ * log, and NDJSON for a program. The JSON lines have the shape of a download's,
+ * with what cannot be known left null — there is no total, so no ratio — and
+ * `live: true` plus what was left out added.
+ */
+function makeLiveReporter(mode) {
+	if (mode === 'none') return { onProgress: undefined, onEvent: () => {}, done: () => {} };
+
+	if (mode === 'json') {
+		const emit = (object) => process.stdout.write(`${JSON.stringify(object)}\n`);
+		return {
+			onProgress: (stats) =>
+				emit({
+					event: 'progress',
+					seconds: Number(stats.seconds.toFixed(3)),
+					totalSeconds: null,
+					bytes: stats.bytes,
+					estimatedBytes: null,
+					ratio: null,
+					speed: Number(stats.speed.toFixed(3)),
+					live: true,
+					advertSeconds: Number(stats.advertSeconds.toFixed(3)),
+					missedSeconds: Number(stats.missedSeconds.toFixed(3)),
+				}),
+			onEvent: (event) => {
+				if (event.type === 'advert-end') emit({ event: 'advert', seconds: Number(event.seconds.toFixed(3)) });
+				if (event.type === 'missed') emit({ event: 'missed', seconds: Number(event.seconds.toFixed(3)), reason: event.why });
+			},
+			done: () => {},
+		};
+	}
+
+	const describe = (event) => {
+		if (event.type === 'advert-start') return 'Advert running — leaving it out.';
+		if (event.type === 'advert-end') return `Back to the broadcast after ${formatDuration(event.seconds)} of adverts.`;
+		if (event.type === 'missed') {
+			return event.why === 'failed'
+				? `A piece of ${event.seconds.toFixed(1)} s could not be fetched and is missing from the recording.`
+				: `${formatDuration(event.seconds)} of the broadcast passed before it could be fetched and is missing from the recording.`;
+		}
+		if (event.type === 'reopened') return 'The playlist stopped answering; picked the stream up again.';
+		return null;
+	};
+
+	if (!process.stderr.isTTY) {
+		let lastLogged = 0;
+		return {
+			onProgress: (stats) => {
+				if (stats.seconds - lastLogged < 60) return;
+				lastLogged = stats.seconds;
+				info(`Recording: ${formatDuration(stats.seconds)} · ${formatBytes(stats.bytes)}`);
+			},
+			onEvent: (event) => {
+				const message = describe(event);
+				if (message) (event.type === 'missed' ? warn : info)(message);
+			},
+			done: () => {},
+		};
+	}
+
+	const out = process.stderr;
+	let painted = false;
+	let lastBytes = 0;
+	let lastSampleAt = Date.now();
+	let rate = 0;
+	let last = null;
+
+	const clear = () => {
+		if (!painted) return;
+		readline.cursorTo(out, 0);
+		readline.clearLine(out, 0);
+		painted = false;
+	};
+	const paint = () => {
+		if (!last) return;
+		clear();
+		out.write(formatLiveProgress({ ...last, rate, width: out.columns || 80 })[0]);
+		painted = true;
+	};
+
+	return {
+		onProgress: (stats) => {
+			const now = Date.now();
+			const elapsed = (now - lastSampleAt) / 1000;
+			if (elapsed >= 1 && stats.bytes >= lastBytes) {
+				const sample = (stats.bytes - lastBytes) / elapsed;
+				// Segments arrive in bursts every few seconds, so this is smoothed
+				// harder than a download's rate.
+				rate = rate === 0 ? sample : rate * 0.8 + sample * 0.2;
+				lastBytes = stats.bytes;
+				lastSampleAt = now;
+			}
+			last = stats;
+			paint();
+		},
+		onEvent: (event) => {
+			const message = describe(event);
+			if (!message) return;
+			clear();
+			(event.type === 'missed' ? warn : info)(message);
+			paint();
+		},
+		done: clear,
+	};
+}
+
+/**
+ * --live: record a channel's current broadcast until it ends or Ctrl+C, then
+ * remux the recording into an MP4. Either way of stopping saves the file, so
+ * both exit 0; running out of disk saves it too, and exits 75 like --split.
+ */
+async function runLive(target, provider, options) {
+	if (target.type !== 'channel') {
+		throw new UserFacingError(
+			'--live records a channel, and this is a link to a single VOD or clip.',
+			'Give the channel instead, e.g. any-dl twitch somechannel --live.'
+		);
+	}
+	if (!provider.getLive) {
+		throw new UserFacingError(`Recording live streams is not supported on ${provider.label} yet.`);
+	}
+
+	const media = await waitForLive(provider, target.channel, options);
+	if (!media) {
+		warn('Stopped waiting.');
+		return 130;
+	}
+
+	const variants = await getVariants(media.masterUrl);
+
+	if (options.qualities) {
+		for (const choice of qualityChoices(variants, 0)) process.stdout.write(`${choice.name}\n`);
+		return 0;
+	}
+
+	if (options.json) {
+		const chosen = selectVariant(variants, options.quality ?? 'best');
+		process.stdout.write(
+			`${JSON.stringify(
+				mediaToJson(media, provider, {
+					selectedQuality: chosen.name,
+					sourceUrl: chosen.url,
+					availableQualities: variants.map((v) => v.name),
+				}),
+				null,
+				2
+			)}\n`
+		);
+		return 0;
+	}
+
+	const outputDir = outputDirFor(media, options);
+	mkdirSync(outputDir, { recursive: true });
+
+	process.stderr.write('\n');
+	info(c.bold(media.title));
+	info(describeLive(media));
+	process.stderr.write('\n');
+
+	// Nothing is asked once --wait is in play: the channel may go live hours after
+	// the command was typed, with nobody at the keyboard to answer.
+	const unattended = options.yes || options.wait || !isInteractive();
+	let variant;
+	let pickedFromList = false;
+	if (options.quality != null) variant = selectVariant(variants, options.quality);
+	else if (variants.length === 1 || unattended) variant = selectVariant(variants, 'best');
+	else {
+		variant = await select({ message: 'Select quality', choices: qualityChoices(variants, 0), pageSize: 8 });
+		if (!variant) {
+			warn('Cancelled.');
+			return 130;
+		}
+		pickedFromList = true;
+	}
+	info(`Quality: ${c.bold(describeVariant(variant))}`);
+
+	const requestedName = nameOf(media, provider, options, variant);
+	const placed = placeOutput(outputDir, requestedName);
+	mkdirSync(placed.dir, { recursive: true });
+	const { path: outputPath, append } = await liveOutputPath(placed.path, media, variant);
+	info(`File:    ${outputPath}`);
+	if (append) info('A partial recording of this broadcast is there already; carrying it on.');
+
+	if (!unattended && !pickedFromList) {
+		const proceed = await confirm({ message: 'Start recording?', defaultValue: true });
+		if (!proceed) {
+			warn('Cancelled.');
+			return 130;
+		}
+	}
+
+	const lock = await acquireLock(placed.path);
+	// As for a download: from here until the lock is released, Ctrl+C asks the
+	// recording to stop rather than ending the process, wherever it lands — so
+	// what was recorded is always combined and the lock always released. SIGTERM
+	// is taken the same way, being what a program driving this sends to stop it.
+	const interrupt = new AbortController();
+	const stop = () => interrupt.abort();
+	process.on('SIGINT', stop);
+	process.on('SIGTERM', stop);
+	try {
+		return await recordAndSave({ media, provider, options, variant, outputPath, append, signal: interrupt.signal });
+	} finally {
+		process.off('SIGINT', stop);
+		process.off('SIGTERM', stop);
+		await lock.release();
+	}
+}
+
+async function recordAndSave({ media, provider, options, variant, outputPath, append, signal }) {
+	const partPath = `${outputPath}.part`;
+	info('Recording — Ctrl+C stops it and saves what has been recorded.');
+	process.stderr.write('\n');
+
+	const reporter = makeLiveReporter(options.progress);
+
+	let result;
+	try {
+		result = await recordLive({
+			playlistUrl: variant.url,
+			reopen: async () => {
+				const again = await provider.getLive(media.channel);
+				if (!again || String(again.id) !== String(media.id)) return null;
+				return sameVariant(await getVariants(again.masterUrl), variant).url;
+			},
+			target: partPath,
+			broadcast: media.id,
+			quality: variant.name,
+			append,
+			concurrency: options.connections,
+			signal,
+			onProgress: reporter.onProgress,
+			onEvent: reporter.onEvent,
+			freeBytes: () => freeSpaceBytes(dirname(outputPath)),
+		});
+	} finally {
+		reporter.done();
+	}
+
+	const why = {
+		ended: 'The stream has ended.',
+		interrupted: 'Stopped.',
+		stalled: 'Nothing has arrived for five minutes although the channel still shows as live; stopping.',
+		disk: 'The disk is nearly full; stopping while there is still room to write the MP4.',
+		format: 'The stream changed format part way through, which one file cannot hold. What came before is saved; run the same command again to record the rest into a second file.',
+	}[result.reason];
+	(result.reason === 'ended' || result.reason === 'interrupted' ? info : warn)(why);
+
+	if (result.seconds < MINIMUM_USEFUL_SECONDS) {
+		await discardLivePartial(partPath);
+		if (result.reason === 'interrupted') {
+			info('Nothing had been recorded yet, so there is no file.');
+			return 130;
+		}
+		throw new UserFacingError('Nothing was recorded.', 'The stream may have ended just as recording began.');
+	}
+
+	info(`Combining ${formatDuration(result.seconds)} of recording…`);
+	const combining = makeProgressReporter({
+		mode: options.progress,
+		totalSeconds: result.seconds,
+		estimatedBytes: result.bytes,
+		event: 'combining',
+		label: 'Combining',
+	});
+	const remuxed = await download({
+		url: partPath,
+		output: outputPath,
+		faststart: options.faststart,
+		metadata: fileMetadata({ ...media, webUrl: provider.webUrl(media) }),
+		onProgress: combining.onProgress,
+	});
+	combining.done();
+
+	const keptHint = `The recording is kept in ${partPath} — it plays as it is, and running the same command while the stream is still live carries it on.`;
+	if (remuxed.interrupted) {
+		rmSync(outputPath, { force: true });
+		warn('Stopped while combining.');
+		info(keptHint);
+		return 130;
+	}
+	if (remuxFellShort(remuxed.seconds, result.seconds)) {
+		rmSync(outputPath, { force: true });
+		throw new UserFacingError(
+			`Combining produced ${formatDuration(remuxed.seconds)} of video out of ${formatDuration(result.seconds)} recorded.`,
+			keptHint
+		);
+	}
+
+	await discardLivePartial(partPath);
+	success(`Saved ${c.bold(outputPath)} (${formatBytes(fileSize(outputPath))}, ${formatDuration(remuxed.seconds || result.seconds)})`);
+	if (result.advertSeconds > 0) info(`Left out ${formatDuration(result.advertSeconds)} of adverts.`);
+	if (result.missedSeconds > 0) {
+		warn(`About ${formatDuration(result.missedSeconds)} of the broadcast is missing: it passed while it could not be fetched.`);
+	}
+	return result.reason === 'disk' ? 75 : 0;
 }

@@ -23,6 +23,7 @@ const GQL_ENDPOINT = 'https://gql.twitch.tv/gql';
 const CLIENT_ID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
 
 const USHER_VOD = 'https://usher.ttvnw.net/vod';
+const USHER_LIVE = 'https://usher.ttvnw.net/api/channel/hls';
 
 // Twitch logins are letters, digits and underscores, and cannot be long. A clip
 // slug is built from words and may carry a suffix after a hyphen, so anything
@@ -43,6 +44,7 @@ export function matchUrl(url) {
 
 export function webUrl(media) {
 	if (media.kind === 'clip') return `https://www.twitch.tv/${media.channel}/clip/${media.id}`;
+	if (media.kind === 'live') return `https://www.twitch.tv/${media.channel}`;
 	return `https://www.twitch.tv/videos/${media.id}`;
 }
 
@@ -155,7 +157,9 @@ function normalizeVod(video, channelFallback) {
 }
 
 /**
- * Turn a playback token into the master playlist URL.
+ * Turn a playback token into a master playlist URL: usher's VOD endpoint and a
+ * video id, or its channel endpoint and a login for a live broadcast. `what`
+ * names the thing in error messages.
  *
  * The token is a JSON document that says what the bearer may watch, and the
  * signature proves Twitch issued it; usher checks the pair and answers with the
@@ -163,10 +167,10 @@ function normalizeVod(video, channelFallback) {
  * the reason is still available, rather than surfacing later as a bare 403 from
  * a CDN.
  */
-function masterUrlFor(videoId, token) {
+function usherUrl(base, name, what, token) {
 	if (!token?.value || !token?.signature) {
 		throw new UserFacingError(
-			`Twitch would not issue a playback token for video ${videoId}.`,
+			`Twitch would not issue a playback token for ${what}.`,
 			'It may be private, deleted, or available only to subscribers.'
 		);
 	}
@@ -180,7 +184,7 @@ function masterUrlFor(videoId, token) {
 
 	if (claims?.authorization?.forbidden) {
 		throw new UserFacingError(
-			`Twitch will not play video ${videoId}: ${claims.authorization.reason || 'access denied'}`,
+			`Twitch will not play ${what}: ${claims.authorization.reason || 'access denied'}`,
 			'Subscriber-only videos cannot be downloaded without an account, which this tool does not use.'
 		);
 	}
@@ -197,7 +201,11 @@ function masterUrlFor(videoId, token) {
 		token: token.value,
 	});
 
-	return `${USHER_VOD}/${encodeURIComponent(videoId)}.m3u8?${query}`;
+	return `${base}/${encodeURIComponent(name)}.m3u8?${query}`;
+}
+
+function masterUrlFor(videoId, token) {
+	return usherUrl(USHER_VOD, videoId, `video ${videoId}`, token);
 }
 
 /**
@@ -471,4 +479,56 @@ export async function getChannelClips(
 		);
 	}
 	return clips;
+}
+
+/**
+ * Shape a channel's current broadcast into the provider's common object, with
+ * `kind: 'live'`. Exported so the shape can be tested without a live channel.
+ *
+ * The id is the broadcast's, not a VOD's: Twitch assigns the VOD id only once
+ * the archive exists, and a recording made now must still be recognisable as
+ * the same broadcast when the command is run again an hour later.
+ */
+export function normalizeLive(user, token) {
+	const login = user.login;
+	const stream = user.stream;
+	return {
+		kind: 'live',
+		id: String(stream.id),
+		title: stream.title?.trim() || 'Untitled stream',
+		channel: login,
+		startTime: stream.createdAt || null,
+		durationSec: null,
+		views: Number(stream.viewersCount) || 0,
+		category: stream.game?.name || null,
+		masterUrl: usherUrl(USHER_LIVE, login, `channel ${login}`, token),
+	};
+}
+
+/**
+ * What a channel is broadcasting right now, or null when it is not live.
+ *
+ * The same token exchange as a VOD, with `streamPlaybackAccessToken` in place
+ * of `videoPlaybackAccessToken` and usher's channel endpoint in place of its
+ * VOD one. Twitch issues the token whether or not the channel is live, so the
+ * stream itself is what says whether there is anything to record.
+ */
+export async function getLive(channel) {
+	const data = await gql(
+		`query ($login: String!) {
+			user(login: $login) {
+				login
+				stream { id title createdAt viewersCount game { name } }
+			}
+			streamPlaybackAccessToken(channelName: $login, ${TOKEN_PARAMS}) { value signature }
+		}`,
+		{ login: channel }
+	);
+
+	if (!data.user) {
+		throw new UserFacingError(`Twitch has no channel "${channel}".`, 'Check the spelling — a login is what appears in the URL.');
+	}
+	if (!data.user.stream) return null;
+
+	return normalizeLive({ ...data.user, login: data.user.login || channel }, data.streamPlaybackAccessToken);
 }

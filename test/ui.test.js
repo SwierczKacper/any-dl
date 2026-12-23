@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { formatProgress, formatRate } from '../src/ui.js';
+import { formatLiveProgress, formatProgress, formatRate } from '../src/ui.js';
 
 test('formatRate renders bytes per second', () => {
 	assert.equal(formatRate(38_200_000), '36.4 MB/s');
@@ -62,4 +62,20 @@ test('formatProgress copes with an unknown total', () => {
 	});
 	assert.ok(lines.every((line) => !line.includes('NaN')));
 	assert.ok(!lines.join(' ').includes('/ ~'));
+});
+
+test('formatLiveProgress shows what has been recorded, with no bar or ETA to show', () => {
+	const [line] = formatLiveProgress({ seconds: 75, bytes: 5_000_000, rate: 200_000, width: 120 });
+	assert.match(line, /REC\s+00:01:15\s+4\.8 MB\s+195\.3 KB\/s$/);
+	assert.ok(!line.includes('%'));
+	assert.ok(!line.includes('ETA'));
+});
+
+test('formatLiveProgress mentions adverts and gaps only once there are any, and drops them first when narrow', () => {
+	const wide = formatLiveProgress({ seconds: 75, bytes: 5e6, rate: 2e5, advertSeconds: 30, missedSeconds: 4, width: 120 })[0];
+	assert.match(wide, /adverts left out 00:00:30/);
+	assert.match(wide, /missed 00:00:04/);
+	const narrow = formatLiveProgress({ seconds: 75, bytes: 5e6, rate: 2e5, advertSeconds: 30, missedSeconds: 4, width: 40 })[0];
+	assert.ok(!narrow.includes('missed'));
+	assert.match(narrow, /00:01:15/);
 });

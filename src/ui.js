@@ -68,6 +68,24 @@ export function formatRate(bytesPerSecond) {
  * makes none of them readable. Narrow terminals get the compact version rather
  * than a wrapped mess. Returns plain strings so the layout stays testable.
  */
+/**
+ * The display while recording a live stream. There is no total to measure
+ * against, so no bar, percentage or ETA: how much has been recorded, how big
+ * it is, and how fast it is arriving — plus what was left out, once anything was.
+ */
+export function formatLiveProgress({ seconds, bytes, rate, advertSeconds = 0, missedSeconds = 0, width = 80 }) {
+	const parts = [`${c.red('●')} REC`, formatDuration(seconds), formatBytes(bytes)];
+	const rateText = formatRate(rate);
+	if (rateText) parts.push(rateText);
+	if (advertSeconds > 0) parts.push(`adverts left out ${formatDuration(advertSeconds)}`);
+	if (missedSeconds > 0) parts.push(`missed ${formatDuration(missedSeconds)}`);
+
+	// Dropped from the end on a narrow terminal rather than wrapped.
+	const join = () => `  ${parts.join('   ')}`;
+	while (parts.length > 3 && join().replace(/\x1b\[[0-9;]*m/g, '').length > width) parts.pop();
+	return [join()];
+}
+
 export function formatProgress({ ratio, seconds, totalSeconds, bytes, totalBytes, rate, speed, width = 80 }) {
 	const percent = ratio != null ? `${(ratio * 100).toFixed(1)}%` : '';
 	const remaining = ratio != null && ratio > 0 && speed > 0 ? (seconds / ratio - seconds) / speed : null;

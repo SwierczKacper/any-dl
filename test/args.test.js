@@ -175,3 +175,21 @@ test('--replan needs --split, and is off unless asked for', () => {
 	// A plan by chapter follows the games; there is no length to re-cut it to.
 	assert.throws(() => parseArgs(['x', '--split', 'chapters', '--replan']), UserFacingError);
 });
+
+test('--live and --wait are off unless asked for, and --wait needs --live', () => {
+	assert.equal(parseArgs(['x']).live, false);
+	assert.equal(parseArgs(['x']).wait, false);
+	const options = parseArgs(['twitch', 'x', '--live', '--wait']);
+	assert.equal(options.live, true);
+	assert.equal(options.wait, true);
+	assert.throws(() => parseArgs(['x', '--wait']), /needs --live/);
+});
+
+test('--live refuses what only makes sense for a finished video', () => {
+	for (const extra of [['--from', '1:00'], ['--to', '2:00'], ['--split', '2h'], ['--clips'], ['--list'], ['--all']]) {
+		assert.throws(() => parseArgs(['x', '--live', ...extra]), new RegExp(`${extra[0]} cannot be combined with --live`));
+	}
+	assert.throws(() => parseArgs(['--live', '-a', 'links.txt']), UserFacingError);
+	// What does apply to a recording is accepted.
+	assert.doesNotThrow(() => parseArgs(['x', '--live', '-q', '720p60', '--json', '--progress', 'json', '--faststart', '-y']));
+});

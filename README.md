@@ -14,12 +14,12 @@ npm install -g any-dl
 Paste a link, get the file. No re-encoding, no quality cap, **no required dependencies**.
 
 **Supported sites:** [kick.com](https://kick.com) and [twitch.tv](https://twitch.tv)
-— VODs and clips on both. More are planned;
+— VODs, clips and live streams on both. More are planned;
 [ask for one](https://github.com/SwierczKacper/any-dl/issues/new/choose).
 
 A command-line VOD and clip downloader for Kick and Twitch: it saves past
-broadcasts at up to 1080p60, cuts a slice out of a long stream, and works from a
-link or just a channel name.
+broadcasts at up to 1080p60, cuts a slice out of a long stream, records a
+channel while it is live, and works from a link or just a channel name.
 
 ```bash
 any-dl https://kick.com/somechannel/videos/019fdd44-f600-7184-bf35-ff795a9b372c
@@ -64,6 +64,13 @@ any-dl kick xmerghani
 ```
 
 Press `c` in that list to swap between the channel's VODs and its clips.
+
+Or record a channel while it is live, adverts left out, until the stream ends
+or you press Ctrl+C — see [Recording a live stream](#recording-a-live-stream):
+
+```bash
+any-dl twitch tfue --live
+```
 
 Name the site first when you are giving a channel rather than a link, since a
 name on its own does not say where it lives:
@@ -304,10 +311,14 @@ Run it with no arguments at all and it will ask for a link or channel name.
 | `https://www.twitch.tv/<channel>/clip/<slug>` | downloads that clip |
 | `https://clips.twitch.tv/<slug>` | downloads that clip |
 | `<channel>` | shows an arrow-key picker over that channel's recent VODs |
+| `<channel> --live` | records what the channel is broadcasting right now |
 | `<id>` | a VOD by id (on Kick, old-style ids only — see [FAQ](#faq)) |
 
 A channel page and its tabs work as targets too, so
-`https://www.twitch.tv/<channel>/clips` is the same as naming the channel.
+`https://www.twitch.tv/<channel>/clips` is the same as naming the channel, and
+`https://www.twitch.tv/<channel> --live` records it. A channel link without
+`--live` still opens the VOD picker, even while the channel is live: what a
+command does should not depend on the moment it is run.
 
 ### Which site it uses
 
@@ -352,6 +363,8 @@ export ANY_DL_PROVIDER=twitch
 | `--period <p>` | with `--clips`: `day`, `week`, `month` or `all` (default; with `--since`, the shortest period that reaches back to it) |
 | `--min-views <n>` | with `--clips`: only clips with at least n views |
 | `-a, --batch <file>` | download every link in a file, one per line; blank lines and `#` comments are skipped, `-` reads stdin |
+| `--live` | record what the channel is broadcasting now, until the stream ends or Ctrl+C; either way the MP4 is saved — see [Recording a live stream](#recording-a-live-stream) |
+| `--wait` | with `--live`, check every minute until the channel goes live, then record; asks nothing, so it can be left running |
 | `--faststart` | move the MP4 index to the front — nicer for streaming, slow on huge files |
 | `--connections <n>` | how many pieces to fetch at once, 1–16 (default: 8) |
 | `--split <size>` | save as several files: `2h`, `10GB`, `auto` to fit the free disk, or `chapters` for one file per game played (Twitch) |
@@ -398,6 +411,12 @@ any-dl kick somechannel --clips --all --period month --min-views 1000 -d ~/Video
 
 # A list of links, one per line
 any-dl --batch links.txt -d ~/Videos
+
+# Record a stream that is on right now, at 720p60
+any-dl kick somechannel --live -q 720p60 -d ~/Videos
+
+# Leave it running: start recording as soon as the channel goes live
+any-dl twitch somechannel --live --wait -d ~/Videos
 
 # Grab the direct stream URL for your own tooling
 any-dl <url> --json | jq -r .sourceUrl
@@ -573,14 +592,79 @@ name would need the picker, so it fails as that item; use `--all` for a whole
 channel. `--output`, `--list`, `--json` and `--qualities` describe one item and
 cannot be combined with either flag.
 
+### Recording a live stream
+
+`--live` records what a channel is broadcasting right now, from the moment you
+run it until the stream ends or you press Ctrl+C. Either way the recording is
+combined into an MP4, exactly like a VOD:
+
+```bash
+any-dl twitch tfue --live -q 480p30 -y -d ~/Videos
+```
+
+```
+› Checking whether tfue is live on Twitch…
+
+› Jail Time 539 Years
+› live since 2026-12-23 05:44 · ROB RUN · 12,996 watching
+
+› Quality: 480p30 (852x480, 1.43 Mbps)
+› File:    ~/Videos/tfue - 2026-12-23 - Jail Time 539 Years.mp4
+› Recording — Ctrl+C stops it and saves what has been recorded.
+
+› Advert running — leaving it out.
+› Back to the broadcast after 00:00:30 of adverts.
+  ● REC   00:00:42   7.3 MB   272.0 KB/s   adverts left out 00:00:30
+```
+
+and after Ctrl+C:
+
+```
+› Stopped.
+› Combining 00:00:42 of recording…
+✓ Saved ~/Videos/tfue - 2026-12-23 - Jail Time 539 Years.mp4 (6.9 MB, 00:00:41)
+› Left out 00:00:30 of adverts.
+```
+
+- **It starts about half a minute back.** A live playlist holds the last
+  twenty to thirty seconds, and all of it is taken on the first look.
+- **Twitch adverts are left out.** Twitch splices them into the same playlist
+  as the broadcast; each advert segment is recognised (by its title, and by the
+  date ranges Twitch marks adverts with) and skipped. Without an account every
+  viewer gets a preroll, so a Twitch recording usually begins with a message
+  that one is being left out. Kick has not been seen to insert any.
+- **The length is unknown while it runs**, so instead of a bar and an ETA the
+  display shows how much has been recorded, its size and the rate.
+- **The file stays playable if anything goes wrong.** Pieces are only ever
+  appended whole to `<name>.mp4.part`, an MPEG-TS that any player opens and that
+  `ffmpeg -i "<name>.mp4.part" -c copy "<name>.mp4"` turns into an MP4. If the
+  process is killed or the machine loses its connection, running the same
+  command again while the stream is still live carries the same file on: what
+  is already there is not fetched again, and the part in between is reported as
+  missing.
+- **The end is noticed by itself**: the playlist says so, or stops answering
+  and the channel no longer shows as live, or nothing at all arrives for five
+  minutes. Recording also stops while there is still room on the disk for the
+  MP4, which needs about as much space again as the pieces.
+
+`--wait` checks once a minute until the channel goes live and then records, so
+it can be left running before a stream is due. Nothing is asked once it is in
+play — without `--quality` it takes the best — because nobody may be at the
+keyboard when the stream starts. Ctrl+C while waiting simply stops.
+
+`--json` and `--qualities` work with `--live` too, describing the broadcast
+under way. `--from`, `--to`, `--split`, `--clips`, `--list`, `--all` and
+`--batch` need a finished video and cannot be combined with `--live`; once the
+broadcast is over, its VOD can be downloaded with all of them.
+
 ### Exit codes
 
 | Code | Meaning |
 | --- | --- |
-| `0` | success |
-| `1` | error (bad arguments, VOD unavailable, ffmpeg failure, …); with `--batch` or `--all`, at least one item failed |
-| `130` | cancelled by the user (Ctrl+C, `q` in a picker, or "no" at a prompt) |
-| `75` | stopped because the disk is full (`--split`); free space and run it again |
+| `0` | success; with `--live`, also a recording stopped with Ctrl+C, since the file is saved |
+| `1` | error (bad arguments, VOD unavailable, channel not live, ffmpeg failure, …); with `--batch` or `--all`, at least one item failed |
+| `130` | cancelled by the user (Ctrl+C, `q` in a picker, or "no" at a prompt); with `--live`, Ctrl+C while waiting or before anything was recorded |
+| `75` | stopped because the disk is full (`--split`), or nearly full (`--live`, which saves what it has first); free space and run it again |
 
 ### Choosing a quality
 
@@ -735,7 +819,7 @@ Every item, wherever it came from, is described by the same fields:
 | --- | --- |
 | `schemaVersion` | bumped only when a field is removed or changes meaning |
 | `provider` | which site it came from: `kick` or `twitch` |
-| `kind` | `vod` or `clip` |
+| `kind` | `vod` or `clip`; `live` for a broadcast under way (`--live --json`) |
 | `id` | the site's own identifier for the item |
 | `channel` | the account it belongs to |
 | `title`, `startTime`, `durationSec`, `views`, `category` | as shown in the listing |
@@ -808,6 +892,20 @@ disk), `failed` (with the `reason`) or `stopped` (Ctrl+C):
 
 A single download writes exactly what it always has: no `item` fields and no
 `item` lines.
+
+With `--live`, `progress` lines keep the same fields, with what cannot be known
+left `null` — there is no total, so `totalSeconds`, `estimatedBytes` and
+`ratio` are null — and add `live: true`, `advertSeconds` and `missedSeconds`.
+An `advert` line follows each advert left out, a `missed` line each stretch of
+the broadcast that could not be fetched, and with `--wait` a `waiting` line
+comes before each check. `--live --json` describes the broadcast with
+`kind: "live"`, its id, `durationSec: null` and `views` as the number watching:
+
+```json
+{"event":"waiting","provider":"twitch","channel":"xqc","nextCheckSec":60}
+{"event":"progress","seconds":28,"totalSeconds":null,"bytes":1010124,"estimatedBytes":null,"ratio":null,"speed":2.426,"live":true,"advertSeconds":0,"missedSeconds":0}
+{"event":"advert","seconds":30.235}
+```
 
 Parse this rather than the human-readable display, which is free to change. In
 `--progress json` mode nothing else is written to stdout, so the stream is safe
@@ -993,6 +1091,10 @@ non-partnered channels that is a fortnight.
 **`Twitch will not play video …`**
 The VOD is subscriber-only. This tool uses no account and bypasses no access
 control, so there is nothing to be done about it here.
+
+**`<channel> is not live on … right now.`**
+`--live` records a broadcast under way. Add `--wait` to start as soon as the
+channel goes live, or use `-l` to list the VODs of past broadcasts.
 
 **`ffmpeg produced an empty file — nothing was downloaded.`**
 The `--from`/`--to` range was shorter than the distance to the next keyframe.
