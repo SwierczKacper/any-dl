@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **`--split chapters` saves a file per game.** Each of a Twitch VOD's
+  chapters becomes its own part, named `<name> - part 02 - Exodus.mp4` and
+  titled `… (part 2/2: Exodus)` inside the file. It is a `--split` like any
+  other — the parts register, resuming, the lock and the free-space check before
+  each part all apply — and with `--from`/`--to` only the chapters the range
+  touches are kept, cut at its edges. A chapter of a few seconds is folded into
+  its neighbour. A VOD without chapters (any Kick VOD, a single-game Twitch VOD)
+  stops before the quality prompt and suggests a time-based split. Time-based
+  parts, their names and their registers are unchanged, so downloads already in
+  progress resume as before.
+
 ## 4.3.0
 
 - **Twitch VODs served as fragmented MP4 download again.** Since December 2026

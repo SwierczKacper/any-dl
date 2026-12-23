@@ -6,9 +6,11 @@ import { join } from 'node:path';
 
 import {
 	hasRoomFor,
+	isChapterSplit,
 	loadRegistry,
 	parseSplit,
 	partFilename,
+	planChapterParts,
 	planParts,
 	registryComplete,
 	registryPath,
@@ -185,4 +187,108 @@ test('registryComplete is true only when every part is done', () => {
 	assert.equal(registryComplete(parts(true, false, true)), false);
 	assert.equal(registryComplete({ parts: [] }), false);
 	assert.equal(registryComplete(null), false);
+});
+
+// The chapters of the VOD the feature was written against, as Twitch hands them over.
+const CHAPTERS = [
+	{ title: 'Fortnite', startSec: 0, durationSec: 6532 },
+	{ title: 'Exodus', startSec: 6532, durationSec: 5322 },
+	{ title: 'Just Chatting', startSec: 11854, durationSec: 120 },
+	{ title: 'World of Warcraft', startSec: 11974, durationSec: 26697 },
+];
+const VOD_END = 38671;
+
+test('isChapterSplit recognises the keyword and nothing else', () => {
+	assert.equal(isChapterSplit('chapters'), true);
+	assert.equal(isChapterSplit(' Chapters '), true);
+	assert.equal(isChapterSplit('2h'), false);
+	assert.equal(isChapterSplit('auto'), false);
+	assert.equal(isChapterSplit(null), false);
+});
+
+test('parseSplit points at chapters when it does not understand a value', () => {
+	assert.throws(() => parseSplit('later'), (error) => error.hint.includes('chapters'));
+});
+
+test('planChapterParts makes one part per chapter, covering the range exactly', () => {
+	const parts = planChapterParts({ chapters: CHAPTERS, from: 0, to: VOD_END });
+	assert.deepEqual(parts, [
+		{ index: 1, from: 0, to: 6532, title: 'Fortnite' },
+		{ index: 2, from: 6532, to: 11854, title: 'Exodus' },
+		{ index: 3, from: 11854, to: 11974, title: 'Just Chatting' },
+		{ index: 4, from: 11974, to: VOD_END, title: 'World of Warcraft' },
+	]);
+});
+
+test('planChapterParts keeps only the chapters a --from/--to range touches, clipped to it', () => {
+	// The live check: 6400-6700 straddles the change from Fortnite to Exodus.
+	const parts = planChapterParts({ chapters: CHAPTERS, from: 6400, to: 6700 });
+	assert.deepEqual(parts, [
+		{ index: 1, from: 6400, to: 6532, title: 'Fortnite' },
+		{ index: 2, from: 6532, to: 6700, title: 'Exodus' },
+	]);
+	// Times stay against the whole VOD, as planParts() gives them.
+	assert.deepEqual(
+		planChapterParts({ chapters: CHAPTERS, from: 7000, to: 8000 }).map((p) => [p.from, p.to, p.title]),
+		[[7000, 8000, 'Exodus']]
+	);
+});
+
+test('planChapterParts folds a chapter of a few seconds into its neighbour', () => {
+	const flicker = [
+		{ title: 'Fortnite', startSec: 0, durationSec: 600 },
+		{ title: 'Menu', startSec: 600, durationSec: 4 },
+		{ title: 'Exodus', startSec: 604, durationSec: 600 },
+	];
+	assert.deepEqual(
+		planChapterParts({ chapters: flicker, from: 0, to: 1204 }).map((p) => [p.index, p.from, p.to, p.title]),
+		[
+			[1, 0, 604, 'Fortnite'],
+			[2, 604, 1204, 'Exodus'],
+		]
+	);
+	// A range that catches only the last moments of a chapter: those go forward
+	// into the next part rather than becoming a file of their own.
+	assert.deepEqual(
+		planChapterParts({ chapters: CHAPTERS, from: 6527, to: 6700 }).map((p) => [p.from, p.to, p.title]),
+		[[6527, 6700, 'Exodus']]
+	);
+});
+
+test('planChapterParts refuses a video without chapters and points at a time-based split', () => {
+	for (const chapters of [[], null, undefined]) {
+		assert.throws(
+			() => planChapterParts({ chapters, from: 0, to: 3600 }),
+			(error) => error instanceof UserFacingError && error.hint.includes('--split 2h')
+		);
+	}
+});
+
+test('planChapterParts refuses a range no chapter reaches', () => {
+	const gappy = [{ title: 'Fortnite', startSec: 0, durationSec: 600 }];
+	assert.throws(() => planChapterParts({ chapters: gappy, from: 1000, to: 2000 }), UserFacingError);
+});
+
+test('partFilename adds the game for a chapter part', () => {
+	assert.equal(partFilename('stream.mp4', 3, 12, 'Exodus'), 'stream - part 03 - Exodus.mp4');
+	// Cleaned like any other name: no separators, no characters Windows refuses.
+	assert.equal(partFilename('stream.mp4', 1, 2, 'Half-Life: Alyx / VR'), 'stream - part 01 - Half-Life Alyx VR.mp4');
+	// A title that cleans away to nothing leaves the plain name.
+	assert.equal(partFilename('stream.mp4', 1, 2, '???'), 'stream - part 01.mp4');
+});
+
+test('partFilename for a time-based part is byte-for-byte what it always was', () => {
+	// Archive jobs resume by these names; any change orphans the parts on disk.
+	const base = 'xmerghani - 2026-11-21 - GTA VI.mp4';
+	assert.equal(partFilename(base, 3, 21), 'xmerghani - 2026-11-21 - GTA VI - part 03.mp4');
+	assert.equal(partFilename(base, 3, 21, null), 'xmerghani - 2026-11-21 - GTA VI - part 03.mp4');
+	assert.equal(partFilename(base, 3, 21, undefined), 'xmerghani - 2026-11-21 - GTA VI - part 03.mp4');
+	assert.equal(partFilename(base, 7, 120), 'xmerghani - 2026-11-21 - GTA VI - part 007.mp4');
+});
+
+test('registrySignature is unchanged for a time-based split and distinct for chapters', () => {
+	const base = { provider: 'kick', id: 'abc', quality: '1080p60', from: 0, to: 79200 };
+	assert.equal(registrySignature(base), 'kick:abc:1080p60:0:79200');
+	// A register planned by time must never be resumed as a plan by chapter.
+	assert.equal(registrySignature({ ...base, mode: 'chapters' }), 'kick:abc:1080p60:0:79200:chapters');
 });

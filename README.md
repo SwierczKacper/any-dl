@@ -157,6 +157,8 @@ This one:
   the MP4, so a player can jump from one game to the next. A `--from` / `--to`
   slice or a `--split` part gets the chapters that fall inside it, moved to
   match
+- **Saves a file per game** with `--split chapters`: each Twitch chapter
+  becomes its own part, named and titled after the game
 
 ---
 
@@ -338,7 +340,7 @@ export ANY_DL_PROVIDER=twitch
 | `-n, --limit <n>` | how many entries to list (default: 20) |
 | `--faststart` | move the MP4 index to the front — nicer for streaming, slow on huge files |
 | `--connections <n>` | how many pieces to fetch at once, 1–16 (default: 8) |
-| `--split <size>` | save as several files: `2h`, `10GB`, or `auto` to fit the free disk |
+| `--split <size>` | save as several files: `2h`, `10GB`, `auto` to fit the free disk, or `chapters` for one file per game played (Twitch) |
 | `-y, --yes` | no prompts: takes the best quality, and fails rather than asking if it will not fit |
 | `--json` | print metadata + the direct stream URL to stdout instead of downloading; with `--list`, prints the whole listing as JSON |
 | `--progress <mode>` | `auto` (default), `json` for NDJSON on stdout, or `none` |
@@ -521,7 +523,8 @@ It works with everything else: `--dir` and `ANY_DL_DIR` choose where the pattern
 starts, `--channel-dir` adds its folder first, an existing file still gets
 ` (2)` rather than being overwritten, an interrupted download resumes when the
 same command runs again, and `--split` parts land beside the pattern's file as
-`<name> - part 01.mp4`. `--json` and `--list --json` are unaffected. Without a
+`<name> - part 01.mp4` (`<name> - part 01 - <game>.mp4` with `--split
+chapters`). `--json` and `--list --json` are unaffected. Without a
 template, names are exactly what they always were.
 
 ### Driving it from another program
@@ -677,7 +680,8 @@ The same pass writes the chapters into the MP4. They are handed to ffmpeg as a
 small metadata file alongside the video — still no re-encoding — after being
 moved to the range being saved: a slice starting at 01:45:00 has Exodus begin at
 00:03:52 rather than 01:48:52, a chapter cut by either edge is shortened, and the
-ones outside the range are left out. Each `--split` part gets its own.
+ones outside the range are left out. Each `--split` part gets its own, and
+`--split chapters` cuts the parts at the chapters themselves.
 
 The pieces accumulate in a `.part` file beside the output, along with a small
 file recording how far it got. Both disappear once the MP4 is written; if the
@@ -835,6 +839,7 @@ Yes — `--split` saves it as several files instead of one:
 any-dl <url> --split auto      # parts sized to fit the free disk
 any-dl <url> --split 2h        # two hours per part
 any-dl <url> --split 10GB      # about ten gigabytes per part
+any-dl <url> --split chapters  # one part per game played (Twitch)
 ```
 
 It downloads parts one after another, and stops with exit code `75` when the
@@ -851,6 +856,36 @@ one that never started. Delete it to download everything again.
 
 A 22-hour stream at 1080p60 is 87 GB, and assembling it needs twice that at
 once — which is why one file is not always an option.
+
+**Can I get one file per game?**
+On Twitch, yes: `--split chapters` cuts at the chapters the player shows, so
+each game played becomes its own part, with the game in the file name and in the
+title tag (`… (part 2/2: Exodus)`). It goes through the same machinery as any
+other `--split` — the register, resuming, the free-space check before each part
+— and respects `--from` / `--to`, keeping only the chapters the range touches,
+cut at its edges:
+
+```bash
+any-dl https://www.twitch.tv/videos/2962393040 --from 1:46:40 --to 1:51:40 --split chapters
+```
+
+```
+› Splitting into 2 parts, one per chapter.
+
+› Part 1/2   01:46:40 → 01:48:52   Fortnite
+› Combining 14 parts…
+✓ Part 1/2: shroud - 2026-12-18 - trying to master the art of forknife first person mode - part 01 - Fortnite.mp4 (3.8 MB)
+
+› Part 2/2   01:48:52 → 01:51:40   Exodus
+› Combining 17 parts…
+✓ Part 2/2: shroud - 2026-12-18 - trying to master the art of forknife first person mode - part 02 - Exodus.mp4 (4.8 MB)
+```
+
+A chapter of only a few seconds — a game opened and closed again — is folded
+into its neighbour rather than saved as a file of its own. Kick has no chapters,
+and Twitch marks them only when the game changes, so a single-game VOD has none:
+those stop before anything is fetched and suggest a time-based split such as
+`--split 2h`. Parts split by time are named exactly as before.
 
 **How much free space do I need?**
 About twice the size of the finished file. The pieces are assembled into a

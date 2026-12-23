@@ -271,5 +271,8 @@ test('fileMetadata names the title, channel, stream day and source page', () => 
 		{ title: 'GTA VI', artist: 'xmerghani', date: '2026-11-21', comment: 'https://kick.com/x/videos/1' }
 	);
 	assert.equal(fileMetadata({ title: 'GTA VI', part: 3, parts: 21 }).title, 'GTA VI (part 3/21)');
+	assert.equal(fileMetadata({ title: 'GTA VI', part: 3, parts: 21, chapter: null }).title, 'GTA VI (part 3/21)');
+	// A part cut at a chapter names the game it holds.
+	assert.equal(fileMetadata({ title: 'forknife', part: 2, parts: 2, chapter: 'Exodus' }).title, 'forknife (part 2/2: Exodus)');
 	assert.equal(fileMetadata({ title: 'x', startTime: null }).date, null);
 });

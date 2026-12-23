@@ -29,7 +29,7 @@ export const OPTIONS = [
 	{ name: '--limit', short: '-n', value: 'n', description: 'how many entries to list' },
 	{ name: '--faststart', description: 'move the MP4 index to the front' },
 	{ name: '--connections', value: 'n', description: 'how many pieces to fetch at once, 1-16' },
-	{ name: '--split', value: 'size', values: ['auto'], description: 'save as several files: 2h, 10GB, or auto' },
+	{ name: '--split', value: 'size', values: ['auto', 'chapters'], description: 'save as several files: 2h, 10GB, auto, or chapters' },
 	{ name: '--yes', short: '-y', description: 'no prompts' },
 	{ name: '--json', description: 'print machine-readable metadata instead of downloading' },
 	{ name: '--progress', value: 'm', values: PROGRESS_MODES, description: 'auto, json or none' },
@@ -89,9 +89,10 @@ Options
       --faststart       move the MP4 index to the front (extra pass, slow on big files)
       --connections <n> how many pieces to fetch at once, 1-16 (default: 8)
                         an interrupted download resumes when you run it again
-      --split <size>    save as several files instead of one: 2h, 10GB, or auto
-                        to fit the free disk. Stops when the disk fills up and
-                        continues from the next part when you run it again
+      --split <size>    save as several files instead of one: 2h, 10GB, auto
+                        to fit the free disk, or chapters for a file per game
+                        (Twitch). Stops when the disk fills up and continues
+                        from the next part when you run it again
   -y, --yes             no prompts: best quality, fail if it will not fit on disk,
                         and fail rather than ask which site a bare name means
       --json            print machine-readable metadata to stdout instead of downloading
@@ -212,7 +213,7 @@ export function parseArgs(argv) {
 			}
 			case '--split': {
 				const split = takeValue();
-				if (!split) throw new UserFacingError('--split needs a value, e.g. 2h, 10GB, or auto.');
+				if (!split) throw new UserFacingError('--split needs a value, e.g. 2h, 10GB, auto, or chapters.');
 				options.split = split;
 				break;
 			}
