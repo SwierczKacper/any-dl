@@ -164,9 +164,10 @@ export function parseMediaPlaylist(text, playlistUrl) {
 	return { segments, totalSeconds: start, complete, init };
 }
 
-export async function getSegments(playlistUrl) {
+export async function getSegments(playlistUrl, { signal } = {}) {
 	const text = await getText(playlistUrl, {
 		hint: 'The video may have been pruned, made private, or restricted to subscribers.',
+		signal,
 	});
 	return parseMediaPlaylist(text, playlistUrl);
 }

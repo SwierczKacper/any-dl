@@ -4,7 +4,15 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 import { DEFAULT_LIST_LIMIT, HELP_TEXT, parseArgs } from './args.js';
-import { alreadySaved, readBatchList, selectChannelItems, summarizeBatch } from './batch.js';
+import {
+	alreadySaved,
+	BULK_CLIP_TEMPLATE,
+	planClipListing,
+	readBatchList,
+	selectChannelItems,
+	selectClips,
+	summarizeBatch,
+} from './batch.js';
 import { completionScript } from './completion.js';
 import { chaptersInRange } from './chapters.js';
 import { listingToJson, mediaToJson } from './contract.js';
@@ -157,12 +165,14 @@ async function resolveMedia(target, provider, options) {
 
 	for (;;) {
 		const label = clips ? 'clips' : 'VODs';
-		info(`Fetching ${label} for ${c.bold(target.channel)}…`);
-
 		const limit = options.limit ?? DEFAULT_LIST_LIMIT;
-		const items = clips
-			? await provider.getChannelClips(target.channel, { limit })
-			: await provider.getChannelVods(target.channel, { limit });
+		let items;
+		if (clips) {
+			({ items } = await listChannelClips(provider, target.channel, options, limit));
+		} else {
+			info(`Fetching ${label} for ${c.bold(target.channel)}…`);
+			items = await provider.getChannelVods(target.channel, { limit });
+		}
 
 		if (items.length === 0) {
 			// Only a fresh run has nothing to fall back to. Having switched, the
@@ -214,6 +224,46 @@ async function resolveMedia(target, provider, options) {
 		if (chosen !== SWITCH_KIND) return chosen;
 		clips = !clips;
 	}
+}
+
+const PERIOD_WORDS = { day: 'past day', week: 'past week', month: 'past month', all: 'all time' };
+
+/**
+ * A channel's clips, narrowed and ordered by --sort, --period, --since and
+ * --min-views — for the listing, the picker and --all alike, so --list shows
+ * exactly what --all would take.
+ *
+ * The site is asked for the period and order it can do; whatever it cannot is
+ * done here, on what it returned, and said out loud. So is a listing that
+ * ended for the site's reasons rather than ours (Twitch's single page, Kick
+ * refusing further pages), unless --limit was met anyway and nothing that
+ * would have been taken is missing.
+ */
+async function listChannelClips(provider, channel, options, limit) {
+	const sort = options.sort ?? 'views';
+	const plan = planClipListing(provider.clipListing, { sort, period: options.period, since: options.since });
+
+	const scope = [PERIOD_WORDS[plan.period], sort === 'date' ? 'newest first' : 'most viewed first'];
+	if (options.minViews > 0) scope.push(`at least ${options.minViews.toLocaleString('en-US')} views`);
+	info(`Fetching clips for ${c.bold(channel)} (${scope.join(', ')})…`);
+	for (const note of plan.notes) warn(note);
+
+	const limits = [];
+	const listed = await provider.getChannelClips(channel, {
+		limit,
+		sort: plan.sort,
+		period: plan.period,
+		minViews: options.minViews,
+		since: options.since,
+		onLimit: (message) => limits.push(message),
+		onProgress: ({ pages, clips }) => {
+			if (pages % 10 === 0) info(`Listed ${clips.toLocaleString('en-US')} clips so far (${pages} pages)…`);
+		},
+	});
+
+	const items = selectClips(listed, { sort, minViews: options.minViews, since: options.since, limit });
+	if (limit == null || items.length < limit) for (const message of limits) warn(message);
+	return { items, listed, period: plan.period };
 }
 
 /**
@@ -383,29 +433,34 @@ async function downloadStream({
 	metadata,
 	chapters,
 	progressFields = null,
+	signal = null,
 }) {
-	const { segments, totalSeconds, init } = await getSegments(playlistUrl);
-	const { segments: wanted, leadingSeconds } = selectSegmentRange(segments, { from, to });
 	const partPath = `${outputPath}.part`;
+	// Ctrl+C while the playlist is still being fetched: nothing has been written
+	// for this range yet, and whatever an earlier run left stays as it was.
+	const stoppedEarly = () => ({ interrupted: true, seconds: 0, partial: partPath, completed: 0 });
 
-	const controller = new AbortController();
-	const onSigint = () => controller.abort();
-	process.on('SIGINT', onSigint);
-
-	let fetched;
+	let playlist;
 	try {
-		fetched = await downloadSegments({
-			segments: wanted,
-			target: partPath,
-			init,
-			totalSeconds,
-			concurrency: connections,
-			onProgress: reporter.onProgress,
-			signal: controller.signal,
-		});
-	} finally {
-		process.off('SIGINT', onSigint);
+		playlist = await getSegments(playlistUrl, { signal });
+	} catch (error) {
+		if (signal?.aborted) return stoppedEarly();
+		throw error;
 	}
+	if (signal?.aborted) return stoppedEarly();
+
+	const { segments, totalSeconds, init } = playlist;
+	const { segments: wanted, leadingSeconds } = selectSegmentRange(segments, { from, to });
+
+	const fetched = await downloadSegments({
+		segments: wanted,
+		target: partPath,
+		init,
+		totalSeconds,
+		concurrency: connections,
+		onProgress: reporter.onProgress,
+		signal,
+	});
 
 	reporter.done();
 
@@ -442,6 +497,13 @@ async function downloadStream({
 	});
 
 	combining.done();
+
+	// Ctrl+C while combining: ffmpeg was told to stop, so what it wrote is not
+	// the finished file. It goes, and the pieces stay where they are.
+	if (result.interrupted) {
+		rmSync(outputPath, { force: true });
+		return { interrupted: true, seconds: fetched.seconds, partial: partPath, completed: fetched.completed };
+	}
 
 	// ffmpeg exits 0 on a short read, so what it wrote is measured against what
 	// it was given. A second run truncating the pieces mid-remux has exactly this
@@ -485,6 +547,7 @@ async function fetchRange({
 	part = null,
 	parts = null,
 	chapter = null,
+	signal = null,
 }) {
 	const metadata = fileMetadata({ ...media, webUrl: provider.webUrl(media), part, parts, chapter });
 	const sliceSeconds = (to ?? media.durationSec ?? 0) - (from ?? 0);
@@ -521,6 +584,7 @@ async function fetchRange({
 				metadata,
 				chapters,
 				progressFields: options.progressFields,
+				signal,
 			})
 		: await download({
 				url: sourceUrl,
@@ -578,7 +642,7 @@ function fileSize(path) {
  * are on disk, because moving the finished ones away is the entire point. The
  * register is the one file that must not be deleted along with them.
  */
-async function downloadInParts({ sourceUrl, outputDir, outputName, from, to, media, options, variant, provider }) {
+async function downloadInParts({ sourceUrl, outputDir, outputName, from, to, media, options, variant, provider, signal = null }) {
 	const byChapter = isChapterSplit(options.split);
 	const bytesPerSecond = variant?.bandwidth ? variant.bandwidth / 8 : null;
 	// Worked out only when a plan by time is actually made or checked: a resumed
@@ -679,8 +743,18 @@ async function downloadInParts({ sourceUrl, outputDir, outputName, from, to, med
 	info(planHeadline(registry));
 	process.stderr.write('\n');
 
+	const stopped = (part) => {
+		warn(`Stopped during part ${part.index} of ${total}.`);
+		info('Run the same command again — it continues from where it stopped.');
+		return 130;
+	};
+
 	for (const part of registry.parts) {
 		if (part.done) continue;
+
+		// Ctrl+C between parts, or before the first one got going. The register
+		// already says which parts are finished, so there is nothing to save.
+		if (signal?.aborted) return stopped(part);
 
 		const estimate = estimateBytes(variant, part.to - part.from);
 		const freeBytes = freeSpaceBytes(outputDir);
@@ -720,13 +794,10 @@ async function downloadInParts({ sourceUrl, outputDir, outputName, from, to, med
 			part: part.index,
 			parts: total,
 			chapter: part.title ?? null,
+			signal,
 		});
 
-		if (result.interrupted) {
-			warn(`Stopped during part ${part.index} of ${total}.`);
-			info('Run the same command again — it continues from where it stopped.');
-			return 130;
-		}
+		if (result.interrupted) return stopped(part);
 
 		part.done = true;
 		part.file = name;
@@ -808,8 +879,10 @@ export async function run(argv) {
  * Resolves `{ code, status, file, id }`: code is the exit code a single download
  * returns; status is saved, skipped, stopped, cancelled, no-space or done (for
  * --qualities and --json, which print rather than download).
+ *
+ * Exported so the interrupt test can drive it with a stand-in provider.
  */
-async function downloadMedia(chosen, provider, options, { from, to, batch = null }) {
+export async function downloadMedia(chosen, provider, options, { from, to, batch = null }) {
 	// Skipping as early as the name allows: a listing entry knows its channel,
 	// date and title, and finding it already saved costs no request at all.
 	// A name with {quality} in it has to wait for the playlist.
@@ -1003,6 +1076,16 @@ async function downloadMedia(chosen, provider, options, { from, to, batch = null
 	const placed = placeOutput(outputDir, requestedName);
 	mkdirSync(placed.dir, { recursive: true });
 	const lock = await acquireLock(placed.path);
+
+	// From here to the end Ctrl+C asks the download to stop rather than ending
+	// the process, wherever it lands: while a playlist is still being looked up,
+	// between two parts, during the fetch or the remux. Each of those stops at
+	// its own clean point and returns, so the message is always printed and the
+	// lock always released. Without this, Node's default handler ended the
+	// process outright whenever no narrower listener happened to be installed.
+	const interrupt = new AbortController();
+	const onSigint = () => interrupt.abort();
+	process.on('SIGINT', onSigint);
 	try {
 		if (options.split && isStream) {
 			const code = await downloadInParts({
@@ -1015,6 +1098,7 @@ async function downloadMedia(chosen, provider, options, { from, to, batch = null
 				options,
 				variant,
 				provider,
+				signal: interrupt.signal,
 			});
 			const status = code === 0 ? 'saved' : code === 75 ? 'no-space' : 'stopped';
 			return done(code, status, placed.path, media);
@@ -1030,13 +1114,18 @@ async function downloadMedia(chosen, provider, options, { from, to, batch = null
 			options,
 			estimate,
 			provider,
+			signal: interrupt.signal,
 		});
 
 		if (result.interrupted) {
 			if (result.partial) {
 				// Kept deliberately, and named so it is obvious it is not the finished
 				// file. Running the same command again picks up from here.
-				const partialSize = statSync(result.partial).size;
+				const partialSize = fileSize(result.partial);
+				if (partialSize === 0) {
+					warn('Stopped before anything was downloaded.');
+					return done(130, 'stopped', outputPath, media);
+				}
 				warn(`Stopped after ${formatDuration(result.seconds)} (${formatBytes(partialSize)}).`);
 				info('Run the same command again to resume from here.');
 				return done(130, 'stopped', outputPath, media);
@@ -1049,6 +1138,7 @@ async function downloadMedia(chosen, provider, options, { from, to, batch = null
 		success(`Saved ${c.bold(outputPath)} (${formatBytes(result.size)})`);
 		return done(0, 'saved', outputPath, media);
 	} finally {
+		process.off('SIGINT', onSigint);
 		await lock.release();
 	}
 }
@@ -1126,6 +1216,8 @@ async function batchItems(options) {
 		);
 	}
 
+	if (options.clips) return clipBatchItems(provider, target.channel, options);
+
 	info(`Fetching VODs for ${c.bold(target.channel)}…`);
 	const listed = await provider.getChannelVods(target.channel, { limit: Infinity });
 	const items = selectChannelItems(listed, { since: options.since, limit: options.limit });
@@ -1145,6 +1237,25 @@ async function batchItems(options) {
 	}));
 }
 
+/** --all --clips: the clips listChannelClips settles on, in its order. */
+async function clipBatchItems(provider, channel, options) {
+	const { items, listed, period } = await listChannelClips(provider, channel, options, options.limit);
+
+	if (listed.length === 0) {
+		info(`${provider.label} lists no clips for ${channel} (${PERIOD_WORDS[period]}).`);
+		return [];
+	}
+	if (items.length !== listed.length) {
+		info(`${items.length} of the ${listed.length} clips listed match --min-views/--since/--limit.`);
+	}
+
+	return items.map((media) => ({
+		label: `${formatDate(media.startTime).slice(0, 10)} ${media.title} (${media.views.toLocaleString('en-US')} views)`,
+		media,
+		provider,
+	}));
+}
+
 /**
  * --batch and --all: the single-item path, once per item, without ever asking.
  *
@@ -1159,6 +1270,16 @@ async function runBatch(options) {
 	// download that does not fit fails, and no picker is ever drawn.
 	const itemOptions = { ...options, yes: true };
 	const json = options.progress === 'json';
+
+	// Clip titles repeat, so in bulk a clip's name carries its id, or the second
+	// "LOL" of an evening would be taken for the first and skipped. A template
+	// given by the user is respected, with a word if it leaves the id out.
+	if (options.all && options.clips) {
+		if (!options.outputTemplate) itemOptions.outputTemplate = BULK_CLIP_TEMPLATE;
+		else if (!templateUses(options.outputTemplate, 'id')) {
+			warn('--output-template has no {id}: clips with the same title and date get the same name, and only the first is saved.');
+		}
+	}
 
 	const items = await batchItems(options);
 	if (items.length === 0) {

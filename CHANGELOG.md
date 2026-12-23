@@ -1,5 +1,44 @@
 # Changelog
 
+## Unreleased
+
+- **`--clips --all` downloads a channel's clips**, narrowed and ordered:
+  `--sort views` (the default, most viewed first) or `--sort date` (newest
+  first), `--min-views n`, `--period day|week|month|all` (the sites' own
+  buckets) and `--since YYYY-MM-DD` on top. `--limit n` keeps the first n in
+  that order. Like `--all` for VODs it never asks, skips clips already on disk,
+  carries on past a failed item and ends with the same summary and exit codes.
+  In bulk a clip's file name carries its id, `<channel> - <date> - <title>
+  [<id>].mp4`, because clip titles repeat and the second "LOL" of an evening
+  would otherwise be skipped as already saved; a `--output-template` without
+  `{id}` gets a warning. What each site allows is said rather than papered
+  over: Kick sorts both ways and is paged through to the end, stopping early
+  once nothing further can pass `--min-views` or `--since`, and waits out a
+  rate limit before carrying on with what it has; Twitch sorts by views only
+  and gives at most 100 clips of a period, so `--sort date` re-orders those and
+  says so, and the run says when more would have qualified. `--since` alone
+  asks for the shortest period that reaches back to it. The same options work
+  with `--clips --list` and the clip picker, so a listing shows what `--all`
+  would take.
+- **Kick clip listings work again, without a browser.** The old listing
+  returned empty pages for recent clips when sorted by date; listings now come
+  from Kick's web API, which needs no Chrome (the channel's numeric id still
+  does). A Kick clip listing is now sorted by views unless `--sort date` asks
+  otherwise, the same as Twitch's.
+- **Kick clips made since December 2026 download again**, by link or from a
+  listing. The old clip endpoint answers them with nothing but a message; the
+  web API is asked first now. They come as a master playlist, so the quality
+  picker and `--quality` apply to them as they do to Twitch clips.
+- **Ctrl+C stops cleanly wherever it lands.** Pressed while a `--split` part
+  was still being looked up — between parts, or before the first one had
+  started — it ended the process without the "Stopped during part N" line and
+  left the lock file behind for the next run to clear. It now prints that line
+  and releases the lock there too, and a single download interrupted before
+  any of it arrived says "Stopped before anything was downloaded" instead of
+  failing on the missing `.part` file. Ctrl+C while the pieces are being
+  combined into the MP4 also stops with that message now, rather than with an
+  error about the remux coming out short.
+
 ## 4.4.0
 
 - **Bulk downloads: `--batch <file>` and `--all`.** `--batch` (or `-a`) takes

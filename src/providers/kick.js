@@ -1,4 +1,6 @@
+import { clipPagingDone } from '../batch.js';
 import { fetchJson } from '../browser.js';
+import { getVariants } from '../hls.js';
 import { getJson, getText, postJson } from '../http.js';
 import { isUuid, UserFacingError, uuidV7Timestamp } from '../util.js';
 
@@ -260,9 +262,16 @@ export async function getVideo(id, { channel } = {}) {
 	};
 }
 
-/** A listing carries no stream URL; only the item actually chosen pays for one. */
+/**
+ * A listing carries no stream URL; only the item actually chosen pays for one.
+ *
+ * A clip is the exception: its listing entry already has a playlist. What it
+ * lacks is the choice of sizes, when that playlist is a master — read here, so
+ * only the clip being downloaded costs the request.
+ */
 export async function resolvePlayable(media) {
-	if (media.masterUrl) return media;
+	if (media.masterUrl || media.variants?.length) return media;
+	if (media.kind === 'clip') return clipWithVariants(media.directUrl ? media : await getClip(media.id));
 	const masterUrl = await playableMaster(await requestPlayback(media.id, media.channel));
 	if (!masterUrl) throw new UserFacingError(`VOD ${media.id} has no playable source.`);
 	return { ...media, masterUrl };
@@ -276,20 +285,128 @@ export async function getChannelVods(channel, { limit = 20 } = {}) {
 		.map((entry) => normalizeVod(entry, channel));
 }
 
-export async function getChannelClips(channel, { limit = 20 } = {}) {
-	const data = await fetchJson(
-		`${API_BASE}/v2/channels/${encodeURIComponent(channel)}/clips?cursor=0&sort=date&time=all`
-	);
+/**
+ * What Kick's clip listing can do: both orders, the usual period buckets, and
+ * paging through to the end. Read by planClipListing in batch.js.
+ */
+export const clipListing = { label, sorts: ['views', 'date'], periods: ['day', 'week', 'month', 'all'], cap: null };
 
-	const clips = data?.clips ?? data;
-	if (!Array.isArray(clips)) {
-		throw new UserFacingError(`Channel "${channel}" not found, or it has no clips.`);
+// The listing's own names for the periods happen to match ours, except "all".
+const CLIP_PERIOD = { day: 'day', week: 'week', month: 'month', all: 'all' };
+
+// A pause between pages, and longer ones when Kick answers 429. Paging a
+// channel's week of clips at full speed was refused after roughly a hundred
+// requests ("Request blocked by security policy"); it lets up after a minute.
+const PAGE_PAUSE_MS = 400;
+const RATE_LIMIT_WAITS_MS = [5_000, 20_000, 60_000];
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Follow the listing's cursor until the end, or until nothing further can
+ * qualify (see clipPagingDone). Pulled out of getChannelClips with the request
+ * passed in, so the paging, the stopping and the rate-limit handling can be
+ * tested without Kick.
+ *
+ * Kick pages are uneven — a page may come back with fewer clips than usual, or
+ * none at all, and still carry a cursor — so only a missing cursor ends it.
+ */
+export async function pageClips({
+	fetchPage,
+	sort = 'views',
+	minViews = 0,
+	since = null,
+	limit = null,
+	onProgress = null,
+	onLimit = null,
+	wait = sleep,
+	pauseMs = PAGE_PAUSE_MS,
+	rateLimitWaits = RATE_LIMIT_WAITS_MS,
+}) {
+	const collected = [];
+	const seen = new Set();
+	let cursor = null;
+	let pages = 0;
+
+	for (;;) {
+		let page;
+		for (let attempt = 0; ; attempt += 1) {
+			try {
+				page = await fetchPage(cursor);
+				break;
+			} catch (error) {
+				if (error.status !== 429) throw error;
+				if (attempt < rateLimitWaits.length) {
+					await wait(rateLimitWaits[attempt]);
+					continue;
+				}
+				if (collected.length === 0) {
+					throw new UserFacingError(
+						'Kick is refusing to list clips right now (HTTP 429, too many requests).',
+						'Wait a few minutes and run the same command again.'
+					);
+				}
+				onLimit?.(
+					`Kick stopped answering after ${pages} pages (HTTP 429, too many requests): ${collected.length} clips were listed and the rest were not reached. Running the same command later skips what is saved.`
+				);
+				return collected;
+			}
+		}
+
+		pages += 1;
+		for (const clip of page.clips) {
+			if (seen.has(clip.id)) continue;
+			seen.add(clip.id);
+			collected.push(clip);
+		}
+		onProgress?.({ pages, clips: collected.length });
+
+		cursor = page.cursor;
+		if (!cursor || clipPagingDone(collected, { sort, minViews, since, limit })) return collected;
+		await wait(pauseMs);
 	}
-
-	return clips.slice(0, limit).map((clip) => normalizeClip(clip, channel));
 }
 
-function normalizeClip(clip, channelName) {
+/**
+ * A channel's clips, from the web API: no browser, either order, any of the
+ * period buckets, every page. The numeric channel id still comes from
+ * kick.com/api, which is behind Cloudflare.
+ *
+ * The old kick.com/api/v2 listing still answers, but since December 2026 it
+ * returns empty pages for recent clips when sorted by date, cursor and all.
+ */
+export async function getChannelClips(
+	channel,
+	{ limit = 20, sort = 'views', period = 'all', minViews = 0, since = null, onProgress = null, onLimit = null } = {}
+) {
+	const id = await channelId(channel);
+
+	const fetchPage = async (cursor) => {
+		const url = new URL(`${WEB_API}/channels/${id}/clips`);
+		url.searchParams.set('sort', sort === 'date' ? 'date' : 'views');
+		url.searchParams.set('time', CLIP_PERIOD[period] ?? 'all');
+		if (cursor) url.searchParams.set('cursor', cursor);
+		const data = await getJson(url.href, { headers: WEB_HEADERS });
+		return {
+			clips: (data?.data?.clips ?? []).map((clip) => normalizeClip(clip, channel)),
+			cursor: data?.data?.cursor || null,
+		};
+	};
+
+	return pageClips({ fetchPage, sort, minViews, since, limit: limit === Infinity ? null : limit, onProgress, onLimit });
+}
+
+/**
+ * One shape for a clip, from either API. The web API names the view count
+ * views_count and the playlist playback_url; the old one says views and
+ * clip_url.
+ *
+ * The playlist is never treated as a VOD's master, even when it is one: a
+ * clip's segments are byte ranges of a single file, which the segment
+ * downloader refuses and ffmpeg reads without trouble. So a clip goes to
+ * ffmpeg whole, as it always has.
+ */
+export function normalizeClip(clip, channelName) {
 	return {
 		kind: 'clip',
 		id: clip.id,
@@ -297,20 +414,44 @@ function normalizeClip(clip, channelName) {
 		channel: channelName || clip.channel?.slug || 'kick',
 		startTime: clip.created_at || null,
 		durationSec: Number(clip.duration) || null,
-		views: Number(clip.views) || 0,
+		views: Number(clip.views_count ?? clip.views ?? clip.view_count) || 0,
 		category: clip.category?.name || null,
-		// Clips are served as a plain MP4 — no HLS master involved.
-		directUrl: clip.clip_url || clip.video_url || null,
+		directUrl: clip.playback_url || clip.clip_url || clip.video_url || null,
 		masterUrl: null,
 	};
 }
 
+/**
+ * Clips made since late 2026 come as a master playlist, which also lists
+ * subtitle tracks; older ones as a single variant playlist. A master is read
+ * into the same variants a Twitch clip has, so the picker and --quality work
+ * and ffmpeg is handed one video playlist rather than a master whose subtitle
+ * tracks an MP4 cannot take as they are.
+ */
+async function clipWithVariants(clip) {
+	if (!/\/master\.m3u8(?:\?|$)/.test(clip.directUrl ?? '')) return clip;
+	return { ...clip, variants: await getVariants(clip.directUrl) };
+}
+
+/**
+ * A single clip. The web API first, which needs no browser and knows the clips
+ * made since December 2026 that the old endpoint answers with nothing but a
+ * message; the old one as the fallback, in case the web API is the one that
+ * changes next.
+ */
 export async function getClip(id) {
+	try {
+		const data = await getJson(`${WEB_API}/clips/${encodeURIComponent(id)}`, { headers: WEB_HEADERS });
+		if (data?.data?.playback_url) return normalizeClip(data.data, data.data.channel?.slug);
+	} catch {
+		// Fall through to the old endpoint, which says plainly when there is no clip.
+	}
+
 	const data = await fetchJson(`${API_BASE}/v2/clips/${encodeURIComponent(id)}`);
 	const clip = data?.clip ?? data;
 
 	if (!clip || (!clip.clip_url && !clip.video_url)) {
-		throw new UserFacingError(`Clip ${id} has no downloadable video.`);
+		throw new UserFacingError(`Clip ${id} has no downloadable video.`, 'It may have been deleted, or the id is mistyped.');
 	}
 
 	return normalizeClip(clip, clip.channel?.slug);
