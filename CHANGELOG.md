@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.4.0
 
 - **Bulk downloads: `--batch <file>` and `--all`.** `--batch` (or `-a`) takes
   a text file of links, one per line, with blank lines and `#` comments
