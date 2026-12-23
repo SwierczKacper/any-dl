@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.3.0
 
 - **Twitch VODs served as fragmented MP4 download again.** Since December 2026
   many Twitch VODs come as an initialisation segment plus `.mp4` pieces instead
