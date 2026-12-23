@@ -208,3 +208,13 @@ test('freeSpaceBytes returns null rather than guessing for a bad path', () => {
 	// Callers must treat null as "unknown", never as "no space left".
 	assert.equal(freeSpaceBytes('/no/such/path/anywhere-12345'), null);
 });
+
+test('uniquePath honours an absolute filename instead of nesting it under the directory', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'any-dl-test-'));
+	const elsewhere = mkdtempSync(join(tmpdir(), 'any-dl-test-'));
+	const target = join(elsewhere, 'x.mp4');
+	assert.equal(uniquePath(dir, target), target);
+
+	writeFileSync(target, '');
+	assert.equal(uniquePath(dir, target), join(elsewhere, 'x (2).mp4'));
+});

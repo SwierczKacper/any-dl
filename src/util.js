@@ -133,15 +133,20 @@ export function freeSpaceBytes(path) {
 	}
 }
 
-/** Append " (2)", " (3)", … until the path is free, so we never clobber a finished download. */
+/**
+ * Append " (2)", " (3)", … until the path is free, so we never clobber a finished download.
+ *
+ * An absolute filename stands on its own rather than being nested under `dir`.
+ */
 export function uniquePath(dir, filename) {
-	const ext = extname(filename);
-	const stem = filename.slice(0, filename.length - ext.length);
+	const full = resolve(dir, filename);
+	const ext = extname(full);
+	const stem = full.slice(0, full.length - ext.length);
 
-	let candidate = join(dir, filename);
+	let candidate = full;
 	let counter = 2;
 	while (existsSync(candidate)) {
-		candidate = join(dir, `${stem} (${counter})${ext}`);
+		candidate = `${stem} (${counter})${ext}`;
 		counter += 1;
 	}
 	return candidate;

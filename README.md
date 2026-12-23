@@ -332,7 +332,7 @@ export ANY_DL_PROVIDER=twitch
 | --- | --- |
 | `-q, --quality <q>` | `best`, `worst`, or an exact variant: `1080p60`, `720p60`, `720`, … Omit it to pick from a list |
 | `--qualities` | list what this VOD offers, with estimated sizes, then exit |
-| `-o, --output <file>` | output filename (default: `<channel> - <date> - <title>.mp4`) |
+| `-o, --output <file>` | output filename (default: `<channel> - <date> - <title>.mp4`); an absolute path is used as given, ignoring `--dir` and `ANY_DL_DIR` |
 | `--output-template <pattern>` | name the file from a pattern, where `/` makes folders: `"{channel}/{date} - {title}"`. Fields: `{channel}` `{date}` `{title}` `{id}` `{quality}` `{provider}` `{kind}` — see [Where files land](#where-files-land-and-what-theyre-called) |
 | `-d, --dir <dir>` | output directory (default: `$ANY_DL_DIR`, otherwise the current directory) |
 | `--channel-dir` | save into a per-channel subdirectory of the output directory |
@@ -556,6 +556,10 @@ echo 'export ANY_DL_DIR="$HOME/Videos/kick"' >> ~/.bashrc
 ```
 ~/Videos/kick/xmerghani/xmerghani - 2026-08-07 - LAST DANCE GTA RP.mp4
 ```
+
+A relative `--output` name lands inside that directory too. An absolute one is
+taken exactly as written: `-o /tmp/x.mp4` writes `/tmp/x.mp4`, whatever
+`--dir`, `ANY_DL_DIR` or `--channel-dir` say.
 
 Filenames are built as `<channel> - <date> - <title>.mp4`. Stream titles
 tend to end in a run of chat commands that describe nothing, so those are stripped,

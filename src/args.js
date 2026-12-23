@@ -78,7 +78,8 @@ Options
   -q, --quality <q>     best, worst, or an exact variant like 1080p60 / 720
                         (omit it and you get a picker showing sizes)
       --qualities       list the available qualities and sizes, then exit
-  -o, --output <file>   output filename
+  -o, --output <file>   output filename, inside the output directory unless it
+                        is an absolute path, which is used exactly as given
                         (default: "<channel> - <date> - <title>.mp4")
       --output-template <pattern>
                         name the file from a pattern; "/" makes folders, e.g.

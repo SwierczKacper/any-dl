@@ -31,6 +31,11 @@
   parts, their names and their registers are unchanged, so downloads already in
   progress resume as before.
 
+- **An absolute `--output` path is used as given.** `-o /tmp/x.mp4` used to
+  land in `<output directory>/tmp/x.mp4` — under `ANY_DL_DIR`, `--dir` or the
+  current directory. It now writes `/tmp/x.mp4`. Relative names, the default
+  name and `--output-template` land exactly where they did before.
+
 ## 4.3.0
 
 - **Twitch VODs served as fragmented MP4 download again.** Since December 2026
