@@ -200,14 +200,84 @@ function masterUrlFor(videoId, token) {
 	return `${USHER_VOD}/${encodeURIComponent(videoId)}.m3u8?${query}`;
 }
 
+/**
+ * Turn the player's chapter markers into `{ title, startSec, durationSec }`.
+ *
+ * A VOD that stayed on one game has no markers at all, which is what Twitch's
+ * own player shows for it too, so that is an empty list rather than one chapter
+ * spanning the lot. The last marker of a broadcast often comes with a duration
+ * of zero — it runs until the end — so a missing length is taken from the next
+ * marker, or from the end of the video.
+ *
+ * Exported so the shape can be tested without a live VOD.
+ */
+export function chaptersFromMoments(moments, lengthSeconds) {
+	const markers = (moments?.edges ?? [])
+		.map((edge) => edge?.node)
+		.filter((node) => node && Number.isFinite(Number(node.positionMilliseconds)))
+		.sort((a, b) => Number(a.positionMilliseconds) - Number(b.positionMilliseconds));
+
+	const videoEnd = Number(lengthSeconds) || null;
+
+	return markers
+		.map((node, index) => {
+			const startSec = Number(node.positionMilliseconds) / 1000;
+			const next = markers[index + 1];
+			const end = next ? Number(next.positionMilliseconds) / 1000 : videoEnd;
+			const given = Number(node.durationMilliseconds) / 1000;
+			let durationSec = given > 0 ? given : end != null ? end - startSec : 0;
+			if (videoEnd != null) durationSec = Math.min(durationSec, videoEnd - startSec);
+
+			return {
+				title: node.details?.game?.displayName || node.description || node.details?.game?.name || 'Untitled',
+				startSec,
+				durationSec,
+			};
+		})
+		.filter((chapter) => chapter.durationSec > 0);
+}
+
+/**
+ * Asked for separately, and allowed to fail. Chapters are a nicety: a VOD whose
+ * markers Twitch cannot produce ("server error" is what an ill-formed moments
+ * request gets) must still download, so this never takes the download down with
+ * it. It runs alongside the main request and costs no extra wait.
+ */
+async function getChapters(id) {
+	try {
+		const data = await gql(
+			`query ($id: ID!) {
+				video(id: $id) {
+					lengthSeconds
+					moments(momentRequestType: VIDEO_CHAPTER_MARKERS, types: [GAME_CHANGE]) {
+						edges {
+							node {
+								positionMilliseconds durationMilliseconds description
+								details { ... on GameChangeMomentDetails { game { name displayName } } }
+							}
+						}
+					}
+				}
+			}`,
+			{ id }
+		);
+		return chaptersFromMoments(data.video?.moments, data.video?.lengthSeconds);
+	} catch {
+		return [];
+	}
+}
+
 export async function getVideo(id) {
-	const data = await gql(
-		`query ($id: ID!) {
-			video(id: $id) { ${MEDIA_FIELDS} }
-			videoPlaybackAccessToken(id: $id, ${TOKEN_PARAMS}) { value signature }
-		}`,
-		{ id }
-	);
+	const [data, chapters] = await Promise.all([
+		gql(
+			`query ($id: ID!) {
+				video(id: $id) { ${MEDIA_FIELDS} }
+				videoPlaybackAccessToken(id: $id, ${TOKEN_PARAMS}) { value signature }
+			}`,
+			{ id }
+		),
+		getChapters(id),
+	]);
 
 	if (!data.video) {
 		throw new UserFacingError(
@@ -219,6 +289,7 @@ export async function getVideo(id) {
 	return {
 		...normalizeVod(data.video),
 		masterUrl: masterUrlFor(id, data.videoPlaybackAccessToken),
+		chapters,
 	};
 }
 

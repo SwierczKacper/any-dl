@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { clipVariants, matchUrl, parseTarget, webUrl } from '../src/providers/twitch.js';
+import { chaptersFromMoments, clipVariants, matchUrl, parseTarget, webUrl } from '../src/providers/twitch.js';
 
 test('parseTarget reads a VOD link', () => {
 	assert.deepEqual(parseTarget('https://www.twitch.tv/videos/2832871456'), {
@@ -173,4 +173,73 @@ test('clipVariants skips an entry with nothing to download', () => {
 
 test('clipVariants copes with a clip that has no qualities at all', () => {
 	assert.deepEqual(clipVariants({}), []);
+});
+
+// Real answers from gql.twitch.tv (moments, VIDEO_CHAPTER_MARKERS), trimmed.
+function moment(position, duration, game, description = game) {
+	return {
+		node: {
+			positionMilliseconds: position,
+			durationMilliseconds: duration,
+			description,
+			details: { game: { name: game, displayName: game } },
+		},
+	};
+}
+
+test('chaptersFromMoments reads the game changes in seconds', () => {
+	const moments = {
+		edges: [
+			moment(0, 6532000, 'Fortnite'),
+			moment(6532000, 5322000, 'Exodus', 'EXODUS'),
+			moment(11854000, 120000, 'Just Chatting'),
+		],
+	};
+
+	assert.deepEqual(chaptersFromMoments(moments, 11974), [
+		{ title: 'Fortnite', startSec: 0, durationSec: 6532 },
+		// The game's own name, not the streamer's capitalisation of it.
+		{ title: 'Exodus', startSec: 6532, durationSec: 5322 },
+		{ title: 'Just Chatting', startSec: 11854, durationSec: 120 },
+	]);
+});
+
+test('chaptersFromMoments runs a last marker with no length to the end of the video', () => {
+	// Exactly what Twitch returned for a VOD that went back to its first game.
+	const moments = {
+		edges: [moment(0, 6864000, 'ROB RUN'), moment(6864000, 7115000, 'DayZ'), moment(13979000, 0, 'ROB RUN')],
+	};
+
+	assert.deepEqual(chaptersFromMoments(moments, 30076).at(-1), { title: 'ROB RUN', startSec: 13979, durationSec: 16097 });
+});
+
+test('chaptersFromMoments takes a missing length from the next marker', () => {
+	const moments = { edges: [moment(0, 0, 'A'), moment(60000, 0, 'B')] };
+	assert.deepEqual(chaptersFromMoments(moments, 100), [
+		{ title: 'A', startSec: 0, durationSec: 60 },
+		{ title: 'B', startSec: 60, durationSec: 40 },
+	]);
+});
+
+test('chaptersFromMoments sorts the markers and keeps them inside the video', () => {
+	const moments = { edges: [moment(60000, 0, 'B'), moment(0, 60000, 'A'), moment(90000, 500000, 'C')] };
+	assert.deepEqual(
+		chaptersFromMoments(moments, 100).map((c) => [c.title, c.startSec, c.durationSec]),
+		[
+			['A', 0, 60],
+			['B', 60, 30],
+			['C', 90, 10],
+		]
+	);
+});
+
+test('chaptersFromMoments falls back to the description when there is no game', () => {
+	const moments = { edges: [{ node: { positionMilliseconds: 0, durationMilliseconds: 1000, description: 'Something' } }] };
+	assert.equal(chaptersFromMoments(moments, 10)[0].title, 'Something');
+});
+
+test('chaptersFromMoments gives nothing for a VOD that stayed on one game', () => {
+	assert.deepEqual(chaptersFromMoments({ edges: [] }, 22240), []);
+	assert.deepEqual(chaptersFromMoments(null, 22240), []);
+	assert.deepEqual(chaptersFromMoments(undefined), []);
 });

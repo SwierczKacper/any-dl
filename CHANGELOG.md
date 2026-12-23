@@ -17,6 +17,14 @@
   fetched. It works with `--split`, resuming and the never-overwrite rule.
   Without it, file names, part names and the parts register are unchanged, so
   downloads already in progress resume as before.
+- **Twitch chapters are written into the MP4.** Twitch marks a VOD up with each
+  game played and when; those markers now become real chapters in the file, so
+  a player can jump from one game to the next. A `--from` / `--to` slice and
+  each `--split` part get the chapters that fall inside them, moved to match.
+  They are listed before the download starts, and `--json` gains a `chapters`
+  array of `{ title, startSec, durationSec }` — empty for Kick, for clips, and
+  for a VOD that stayed on one game. The field is an addition, so
+  `schemaVersion` stays at 1.
 - **The title, channel, stream date and source link are written into the MP4.**
   Players and file managers show them, and a file moved out of its folder still
   says what it is. Parts of a `--split` download carry "(part 3/21)" in the

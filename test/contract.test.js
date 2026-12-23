@@ -38,6 +38,7 @@ test('mediaToJson emits exactly the agreed fields', () => {
 		'availableQualities',
 		'category',
 		'channel',
+		'chapters',
 		'durationSec',
 		'id',
 		'kind',
@@ -78,6 +79,25 @@ test('mediaToJson fills in for an item with no variants', () => {
 	assert.equal(json.selectedQuality, null);
 	assert.equal(json.sourceUrl, null);
 	assert.deepEqual(json.availableQualities, []);
+});
+
+test('mediaToJson lists the chapters in the agreed shape', () => {
+	const json = mediaToJson(
+		sampleMedia({ chapters: [{ title: 'Fortnite', startSec: 0, durationSec: 6532, gameId: '33214' }] }),
+		provider,
+		{}
+	);
+
+	assert.deepEqual(json.chapters, [{ title: 'Fortnite', startSec: 0, durationSec: 6532 }]);
+});
+
+test('mediaToJson gives an empty chapter list for a site that has none', () => {
+	assert.deepEqual(mediaToJson(sampleMedia(), provider, {}).chapters, []);
+});
+
+test('listingToJson leaves the chapters out, which a listing does not fetch', () => {
+	const [entry] = listingToJson([sampleMedia({ chapters: [{ title: 'x', startSec: 0, durationSec: 1 }] })], provider);
+	assert.equal('chapters' in entry, false);
 });
 
 test('listingToJson omits the stream URL, which a listing must not fetch', () => {
