@@ -1,0 +1,169 @@
+import { basename, dirname, join } from 'node:path';
+
+import { formatDate } from './ui.js';
+import { normalizeTitle, sanitizeFilename, UserFacingError } from './util.js';
+
+/**
+ * Where a download lands, relative to the output directory.
+ *
+ * There are three ways to name a file — the built-in shape, an exact --output
+ * name, and an --output-template pattern — and all of them go through
+ * outputName() so the choice is made in one place.
+ *
+ * The built-in shape is deliberately not re-expressed as a template. Resumed
+ * downloads, locks and --split registers are found by file name, so the default
+ * has to stay byte-for-byte what it has always been; a template that "looks the
+ * same" would differ on the edge cases (a missing date, the overall length cap)
+ * and orphan every partial file on disk.
+ */
+
+/** Every field a template may use, and what it means — also the hint for a typo. */
+export const TEMPLATE_FIELDS = {
+	channel: 'the channel name',
+	date: 'the start date, YYYY-MM-DD',
+	title: 'the title, without trailing chat commands',
+	id: 'the VOD or clip id',
+	quality: 'the chosen quality, e.g. 1080p60 (original for a single-file clip)',
+	provider: 'the site, kick or twitch',
+	kind: 'vod or clip',
+};
+
+// A field is a name in braces. Anything else in braces is left as literal text,
+// so only something that looks like a field and is not one is an error.
+const FIELD_PATTERN = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+
+// Both slashes separate folders in a template: a Windows user will reach for
+// the backslash, and neither is ever valid inside a single name.
+const SEPARATOR = /[\\/]/;
+
+// Per path component. Windows refuses components past 255 characters, and a
+// shorter cap leaves room for the " (2)" and " - part 03" suffixes.
+const SEGMENT_MAX = 120;
+// Per field value, so one enormous field cannot crowd out the others.
+const VALUE_MAX = 80;
+
+const RESERVED_STEM = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+
+/** One built-in shape: "<channel> - <date> - <title>.mp4". Exported for testing. */
+export function buildFilename(media) {
+	const date = media.startTime ? formatDate(media.startTime).slice(0, 10) : '';
+	const fields = [media.channel, date, normalizeTitle(media.title)].filter(Boolean);
+	return `${sanitizeFilename(fields.join(' - '))}.mp4`;
+}
+
+/**
+ * Check a template before anything touches the network: an unknown field, or
+ * a "." / ".." folder that would climb out of the output directory.
+ */
+export function validateTemplate(template) {
+	const text = String(template ?? '');
+	if (!text.trim()) {
+		throw new UserFacingError('--output-template needs a pattern, e.g. "{channel}/{date} - {title}".');
+	}
+
+	const unknown = [...text.matchAll(FIELD_PATTERN)]
+		.map((match) => match[1])
+		.filter((name) => !Object.hasOwn(TEMPLATE_FIELDS, name));
+	if (unknown.length > 0) {
+		throw new UserFacingError(
+			`Unknown field in --output-template: ${[...new Set(unknown)].map((name) => `{${name}}`).join(', ')}`,
+			`Available fields: ${Object.keys(TEMPLATE_FIELDS).map((name) => `{${name}}`).join(' ')}`
+		);
+	}
+
+	for (const segment of text.split(SEPARATOR)) {
+		if (segment.trim() === '.' || segment.trim() === '..') {
+			throw new UserFacingError(
+				'--output-template cannot contain "." or ".." folders.',
+				'The template is always placed inside the output directory; choose that with --dir.'
+			);
+		}
+	}
+
+	return text;
+}
+
+/** Whether the template needs a field that is only known later, e.g. the quality. */
+export function templateUses(template, field) {
+	if (!template) return false;
+	return [...String(template).matchAll(FIELD_PATTERN)].some((match) => match[1] === field);
+}
+
+/**
+ * One field's value, made safe to sit inside a path component. Separators,
+ * control characters and Windows-forbidden characters go, so a title can never
+ * add a folder or point at "..". An empty value stays empty rather than
+ * becoming "video": it is only part of a name, and the component as a whole is
+ * checked afterwards.
+ */
+function cleanValue(value) {
+	return sanitizeFilename(value, VALUE_MAX, '');
+}
+
+function fieldValues(media, { provider, quality } = {}) {
+	return {
+		channel: media.channel ?? '',
+		date: media.startTime ? formatDate(media.startTime).slice(0, 10) : '',
+		title: normalizeTitle(media.title),
+		id: media.id ?? '',
+		quality: quality ?? '',
+		provider: provider ?? '',
+		kind: media.kind ?? '',
+	};
+}
+
+/**
+ * Expand a template into a relative path such as "xqc/2026-08-07 - Title.mp4".
+ *
+ * Folder separators come only from the template itself; each component is then
+ * cleaned as a whole (trailing dots and spaces, reserved names like CON, the
+ * length cap) and empty ones are dropped, so the result is always a plain
+ * relative path inside the output directory.
+ */
+export function expandTemplate(template, media, context = {}) {
+	validateTemplate(template);
+	const values = fieldValues(media, context);
+
+	const segments = String(template)
+		.split(SEPARATOR)
+		.map((segment) => {
+			if (!segment.trim()) return '';
+			const expanded = segment.replace(FIELD_PATTERN, (_, name) => cleanValue(values[name]));
+			// A component left with nothing but whitespace and punctuation once its
+			// fields came out empty is dropped rather than named "video".
+			if (!/[\p{L}\p{N}]/u.test(expanded)) return '';
+			const clean = sanitizeFilename(expanded, SEGMENT_MAX);
+			// Windows reserves CON, NUL and the rest with any extension too.
+			return RESERVED_STEM.test(clean) ? `_${clean}` : clean;
+		})
+		.filter(Boolean);
+
+	if (segments.length === 0) segments.push('video');
+
+	const last = segments.length - 1;
+	if (!segments[last].toLowerCase().endsWith('.mp4')) {
+		segments[last] = `${segments[last]}.mp4`;
+	}
+	return segments.join('/');
+}
+
+/**
+ * Where a relative name lands under the output directory: the full path, the
+ * folder it goes in, and the bare file name. A name with no folders lands in
+ * outputDir itself, exactly as before templates existed, so --split parts and
+ * their register keep their old paths.
+ */
+export function placeOutput(outputDir, name) {
+	const path = join(outputDir, name);
+	return { path, dir: dirname(path), file: basename(path) };
+}
+
+/**
+ * The single place a download's name is decided. Returns a path relative to the
+ * output directory, using "/" between folders.
+ */
+export function outputName(media, { output = null, template = null, provider = null, quality = null } = {}) {
+	if (template) return expandTemplate(template, media, { provider, quality });
+	if (output) return output.toLowerCase().endsWith('.mp4') ? output : `${output}.mp4`;
+	return buildFilename(media);
+}

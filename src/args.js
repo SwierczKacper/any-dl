@@ -1,3 +1,4 @@
+import { validateTemplate } from './naming.js';
 import { UserFacingError } from './util.js';
 
 const FLAGS = new Set([
@@ -54,6 +55,10 @@ Options
       --qualities       list the available qualities and sizes, then exit
   -o, --output <file>   output filename
                         (default: "<channel> - <date> - <title>.mp4")
+      --output-template <pattern>
+                        name the file from a pattern; "/" makes folders, e.g.
+                        "{channel}/{date} - {title}". Fields: {channel} {date}
+                        {title} {id} {quality} {provider} {kind}
   -d, --dir <dir>       output directory (default: $ANY_DL_DIR, else current dir)
       --channel-dir     save into a per-channel subdirectory of the output directory
       --provider <site> which site to use, when a link does not already say
@@ -90,6 +95,7 @@ Examples
   any-dl kick somechannel --quality 720p60 --dir ~/Videos
   any-dl twitch somechannel --list
   any-dl <url> --dir ~/Videos --channel-dir
+  any-dl <url> --dir ~/Videos --output-template "{channel}/{date} - {title} [{quality}]"
   any-dl <url> --from 01:00:00 --to 01:15:00 -o highlight.mp4
 
 Not affiliated with Kick or Twitch. For personal, lawful use only — you are
@@ -106,6 +112,9 @@ export function parseArgs(argv) {
 		// null means "ask" — an explicit --quality skips the picker.
 		quality: null,
 		output: null,
+		// A pattern such as "{channel}/{date} - {title}", checked here so a typo
+		// fails before any network work. See naming.js.
+		outputTemplate: null,
 		// Left null so the caller can fall back to ANY_DL_DIR before the cwd.
 		dir: null,
 		channelDir: false,
@@ -158,6 +167,7 @@ export function parseArgs(argv) {
 		switch (name) {
 			case '--quality': options.quality = takeValue(); break;
 			case '--output': options.output = takeValue(); break;
+			case '--output-template': options.outputTemplate = validateTemplate(takeValue()); break;
 			case '--dir': options.dir = takeValue(); break;
 			case '--from': options.from = takeValue(); break;
 			case '--to': options.to = takeValue(); break;
@@ -212,6 +222,13 @@ export function parseArgs(argv) {
 		if (inlineValue != null && FLAGS.has(name)) {
 			throw new UserFacingError(`Option ${name} does not take a value.`);
 		}
+	}
+
+	if (options.output && options.outputTemplate) {
+		throw new UserFacingError(
+			'--output and --output-template both name the file; use one of them.',
+			'--output takes an exact name, --output-template a pattern with fields.'
+		);
 	}
 
 	// One argument is the target. Two means the site was named first, as in
