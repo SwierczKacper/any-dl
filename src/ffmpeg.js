@@ -68,7 +68,9 @@ export function requireFfmpeg() {
 			'                  brew install ffmpeg       (macOS)',
 			'                  winget install ffmpeg     (Windows)',
 			'or let npm supply one:  npm install ffmpeg-static',
-			'or point the tool at a binary:  export FFMPEG_PATH=/path/to/ffmpeg',
+			process.platform === 'win32'
+				? 'or point the tool at a binary:  $env:FFMPEG_PATH = "C:\\path\\to\\ffmpeg.exe"   (PowerShell)'
+				: 'or point the tool at a binary:  export FFMPEG_PATH=/path/to/ffmpeg',
 		].join('\n  ')
 	);
 }
@@ -173,6 +175,43 @@ export async function download({ url, output, durationSec, from, to, faststart =
 	}
 }
 
+// How long a Windows ffmpeg gets to act on "q" before it is ended outright. It
+// reads the key between packets, so a read stuck on the network can delay it.
+const WINDOWS_STOP_GRACE_MS = 15_000;
+
+/** What ffmpeg's stdin is: a pipe on Windows, where it carries the stop key. */
+export function ffmpegStdin(platform = process.platform) {
+	return platform === 'win32' ? 'pipe' : 'ignore';
+}
+
+/**
+ * Ask a running ffmpeg to stop and finish the file it is writing, so a partial
+ * MP4 still gets its index and plays.
+ *
+ * On Linux and macOS that is SIGINT. Windows has no signals: kill() there is
+ * TerminateProcess whatever signal is named, which cuts ffmpeg off before it
+ * writes the index — and when Ctrl+C was typed in a console, ffmpeg has already
+ * received it itself and is busy finishing when the kill lands. ffmpeg also
+ * reads its keyboard from stdin, and "q" there stops it the way Ctrl+C does, so
+ * on Windows that is what it is sent instead. Returns a function that cancels
+ * the fallback timer.
+ */
+export function stopFfmpeg(child, platform = process.platform, graceMs = WINDOWS_STOP_GRACE_MS) {
+	if (platform !== 'win32') {
+		child.kill('SIGINT');
+		return () => {};
+	}
+
+	if (child.stdin && !child.stdin.destroyed && !child.stdin.writableEnded) {
+		// It may already be gone — a console Ctrl+C reaches it directly.
+		child.stdin.on('error', () => {});
+		child.stdin.end('q');
+	}
+	const timer = setTimeout(() => child.kill(), graceMs);
+	timer.unref?.();
+	return () => clearTimeout(timer);
+}
+
 function runFfmpeg({ ffmpegPath, url, output, durationSec, from, to, faststart, metadata, chaptersFile, onProgress }) {
 	const args = buildArgs({ url, output, from, to, faststart, metadata, chaptersFile });
 
@@ -180,10 +219,11 @@ function runFfmpeg({ ffmpegPath, url, output, durationSec, from, to, faststart, 
 		to != null ? to - (from ?? 0) : durationSec != null ? durationSec - (from ?? 0) : null;
 
 	return new Promise((resolve, reject) => {
-		const child = spawn(ffmpegPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+		const child = spawn(ffmpegPath, args, { stdio: [ffmpegStdin(), 'pipe', 'pipe'] });
 
 		let stderrTail = [];
 		let interrupted = false;
+		let cancelStop = () => {};
 		// Last position ffmpeg reported, so the caller can tell an empty result
 		// from a real one — ffmpeg exits 0 either way.
 		let writtenSeconds = 0;
@@ -191,7 +231,12 @@ function runFfmpeg({ ffmpegPath, url, output, durationSec, from, to, faststart, 
 		// Ctrl+C: ask ffmpeg to finalise the container so the partial file stays playable.
 		const onSigint = () => {
 			interrupted = true;
-			child.kill('SIGINT');
+			const previous = cancelStop;
+			const cancel = stopFfmpeg(child);
+			cancelStop = () => {
+				previous();
+				cancel();
+			};
 		};
 		process.on('SIGINT', onSigint);
 
@@ -219,11 +264,13 @@ function runFfmpeg({ ffmpegPath, url, output, durationSec, from, to, faststart, 
 
 		child.on('error', (err) => {
 			process.off('SIGINT', onSigint);
+			cancelStop();
 			reject(new UserFacingError(`Could not run ffmpeg: ${err.message}`));
 		});
 
 		child.on('close', (code, signal) => {
 			process.off('SIGINT', onSigint);
+			cancelStop();
 
 			if (interrupted) {
 				resolve({ output, interrupted: true, seconds: writtenSeconds });

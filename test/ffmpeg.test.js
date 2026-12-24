@@ -1,13 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 
-import { buildArgs, download, fileMetadata, findFfmpeg, isUsingBundledFfmpeg, remuxFellShort } from '../src/ffmpeg.js';
+import {
+	buildArgs,
+	download,
+	ffmpegStdin,
+	fileMetadata,
+	findFfmpeg,
+	isUsingBundledFfmpeg,
+	remuxFellShort,
+	stopFfmpeg,
+} from '../src/ffmpeg.js';
 
 const BASE = { url: 'https://cdn.example.com/playlist.m3u8', output: 'out.mp4' };
 
@@ -168,6 +178,107 @@ test('download reports ~0 seconds when the range yields no frames', { skip: SKIP
 	const result = await download({ url: source, output: join(dir, 'empty.mp4'), from: 30, to: 33 });
 
 	assert.ok(result.seconds < 0.1, `expected an empty result, got ${result.seconds}`);
+});
+
+/** A stand-in child process that records how it was asked to stop. */
+function fakeChild() {
+	const calls = [];
+	const stdin = {
+		destroyed: false,
+		writableEnded: false,
+		on() {},
+		end(data) {
+			calls.push(['stdin', data]);
+			this.writableEnded = true;
+		},
+	};
+	return { calls, stdin, kill: (signal) => calls.push(['kill', signal]) };
+}
+
+test('ffmpeg is stopped with SIGINT outside Windows and gets no stdin', () => {
+	const child = fakeChild();
+	stopFfmpeg(child, 'linux')();
+	assert.deepEqual(child.calls, [['kill', 'SIGINT']]);
+	assert.equal(ffmpegStdin('linux'), 'ignore');
+	assert.equal(ffmpegStdin('darwin'), 'ignore');
+});
+
+test('on Windows ffmpeg is sent "q" instead of being killed, which would lose the index', () => {
+	const child = fakeChild();
+	const cancel = stopFfmpeg(child, 'win32', 10_000);
+	cancel();
+	assert.deepEqual(child.calls, [['stdin', 'q']]);
+	assert.equal(ffmpegStdin('win32'), 'pipe');
+
+	// A second Ctrl+C does not write to a stdin that is already closed.
+	stopFfmpeg(child, 'win32', 10_000)();
+	assert.deepEqual(child.calls, [['stdin', 'q']]);
+});
+
+test('on Windows an ffmpeg that ignores "q" is ended after the grace period', async () => {
+	const child = fakeChild();
+	stopFfmpeg(child, 'win32', 5);
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	assert.deepEqual(child.calls, [['stdin', 'q'], ['kill', undefined]]);
+});
+
+/** The length ffmpeg reads back from a file, or null when it cannot open it. */
+function readDuration(path) {
+	const probe = spawnSync(FFMPEG, ['-hide_banner', '-i', path], { encoding: 'utf8' });
+	const match = probe.stderr.match(/Duration: (\d+):(\d+):([\d.]+)/);
+	return match ? Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) : null;
+}
+
+test('Ctrl+C during a download leaves a playable file', { skip: SKIP_INTEGRATION, timeout: 60_000 }, async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'any-dl-ffmpeg-'));
+	const source = join(dir, 'source.ts');
+	const made = spawnSync(
+		FFMPEG,
+		['-y', '-f', 'lavfi', '-i', 'testsrc=duration=20:size=320x240:rate=10', '-c:v', 'mpeg4', '-f', 'mpegts', source],
+		{ stdio: 'ignore' }
+	);
+	if (made.status !== 0) return; // this ffmpeg build cannot produce the fixture
+
+	// Served in small slices so the copy is still running when Ctrl+C arrives.
+	const data = readFileSync(source);
+	const server = createServer((request, response) => {
+		response.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': data.length });
+		let offset = 0;
+		const timer = setInterval(() => {
+			if (offset >= data.length || response.destroyed) {
+				clearInterval(timer);
+				response.end();
+				return;
+			}
+			response.write(data.subarray(offset, offset + 8192));
+			offset += 8192;
+		}, 40);
+		response.on('close', () => clearInterval(timer));
+	});
+	await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+	try {
+		const output = join(dir, 'out.mp4');
+		let sent = false;
+		const result = await download({
+			url: `http://127.0.0.1:${server.address().port}/source.ts`,
+			output,
+			onProgress: ({ seconds }) => {
+				if (sent || seconds < 1) return;
+				sent = true;
+				// What a Ctrl+C in the terminal delivers to this process.
+				process.emit('SIGINT', 'SIGINT');
+			},
+		});
+
+		assert.equal(result.interrupted, true);
+		const duration = readDuration(output);
+		assert.ok(duration > 0 && duration < 20, `expected a playable partial file, got ${duration}`);
+	} finally {
+		server.closeAllConnections?.();
+		await new Promise((resolve) => server.close(resolve));
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 test('buildArgs omits reconnect flags for non-HTTP inputs', () => {

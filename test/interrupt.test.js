@@ -63,7 +63,12 @@ async function interruptDuringLookup(extraArgs) {
 	}
 }
 
-test('Ctrl+C while a --split part is being looked up says which part and releases the lock', async () => {
+// Windows has no signals to send: kill('SIGINT') ends the child outright, the
+// way SIGKILL would, so the handler under test never gets to run. A real Ctrl+C
+// in a Windows console does reach Node as SIGINT; it just cannot be sent from here.
+const NO_SIGINT = process.platform === 'win32' && 'a child cannot be sent SIGINT on Windows';
+
+test('Ctrl+C while a --split part is being looked up says which part and releases the lock', { skip: NO_SIGINT }, async () => {
 	const { code, signal, stderr, files } = await interruptDuringLookup(['--split', '1m']);
 
 	assert.equal(signal, null, 'the process ends by itself rather than being killed by the signal');
@@ -75,7 +80,7 @@ test('Ctrl+C while a --split part is being looked up says which part and release
 	assert.ok(files.some((name) => name.endsWith('.parts.json')), files.join(', '));
 });
 
-test('Ctrl+C while a single download is being looked up stops cleanly and releases the lock', async () => {
+test('Ctrl+C while a single download is being looked up stops cleanly and releases the lock', { skip: NO_SIGINT }, async () => {
 	const { code, signal, stderr, files } = await interruptDuringLookup([]);
 
 	assert.equal(signal, null);

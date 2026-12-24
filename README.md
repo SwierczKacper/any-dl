@@ -186,7 +186,7 @@ This one:
 | --- | --- | --- |
 | **Node.js ≥ 18** | runtime | [nodejs.org](https://nodejs.org) |
 | **ffmpeg** | downloads the HLS stream and writes the MP4 | comes with `npm install` — see below |
-| **Chrome / Chromium** | **Kick only.** Its API sits behind Cloudflare, which rejects non-browser clients | `apt install chromium-browser`, or any Chrome / Brave / Edge you already have |
+| **Chrome / Chromium** | **Kick only.** Its API sits behind Cloudflare, which rejects non-browser clients | `apt install chromium-browser`, or any Chrome / Brave / Edge you already have (on Windows, Edge comes with the system) |
 
 Twitch needs no browser — its API answers an ordinary request — so if Twitch is
 all you use, ffmpeg is the only thing required.
@@ -203,6 +203,16 @@ some other project. Override either with an environment variable:
 ```bash
 export CHROME_PATH=/usr/bin/chromium
 export FFMPEG_PATH=/usr/local/bin/ffmpeg
+```
+
+On Windows, Chrome, Brave and Edge are looked for under Program Files and in
+your own `AppData\Local`, where Chrome goes when it is installed without admin
+rights. A system ffmpeg is one `winget install ffmpeg` away. In PowerShell the
+overrides are:
+
+```powershell
+$env:CHROME_PATH = "C:\Program Files\Google\Chrome\Application\chrome.exe"
+$env:FFMPEG_PATH = "C:\ffmpeg\bin\ffmpeg.exe"
 ```
 
 Two more exist: `ANY_DL_DIR` sets where downloads go — see
@@ -293,7 +303,7 @@ any-dl --completion fish > ~/.config/fish/completions/any-dl.fish
 ```
 
 Open a new shell afterwards. Re-run the command after upgrading so new options
-are completed too.
+are completed too. There is no PowerShell completion yet.
 
 ---
 

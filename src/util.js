@@ -92,9 +92,12 @@ export function normalizeTitle(title, maxLength = 90) {
 	return clean || 'untitled';
 }
 
-function expandHome(path) {
+function expandHome(path, platform) {
 	if (path === '~') return homedir();
 	if (path.startsWith('~/')) return join(homedir(), path.slice(2));
+	// Neither cmd nor PowerShell expands "~" for a program, so on Windows it
+	// arrives as typed, with its own separator. Elsewhere "~\x" is a real name.
+	if (platform === 'win32' && path.startsWith('~\\')) return join(homedir(), path.slice(2));
 	return path;
 }
 
@@ -104,8 +107,8 @@ function expandHome(path) {
  * An explicit --dir wins, then the ANY_DL_DIR environment variable, then the
  * current directory — which keeps the default behaving like any other CLI tool.
  */
-export function resolveOutputDir({ dir, envDir, channel, perChannel = false, cwd = process.cwd() }) {
-	const base = expandHome(String(dir || envDir || cwd));
+export function resolveOutputDir({ dir, envDir, channel, perChannel = false, cwd = process.cwd(), platform = process.platform }) {
+	const base = expandHome(String(dir || envDir || cwd), platform);
 	const absolute = isAbsolute(base) ? base : resolve(cwd, base);
 
 	if (!perChannel || !channel) return absolute;

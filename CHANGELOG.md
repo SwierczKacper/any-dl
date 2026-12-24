@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- **Windows: Ctrl+C during a download now leaves a playable file.** ffmpeg was
+  stopped with `kill('SIGINT')`, which on Windows ends a process outright: the
+  MP4 lost its index (`moov atom not found`), so the partial file a stopped
+  clip download keeps could not be opened. On Windows ffmpeg is now sent `q`
+  on its stdin, which it treats like Ctrl+C, and is only ended if it has not
+  stopped 15 seconds later. Linux and macOS are unchanged.
+- **Windows: Chrome installed without admin rights is found.** Browser
+  discovery looked only in `C:\Program Files` and `C:\Program Files (x86)`, so
+  a per-user Chrome in `%LOCALAPPDATA%` — the installer's default when it is
+  not elevated — was missed and Kick failed with "No Chrome/Chromium
+  installation found." The folders now come from the environment, and Brave
+  and Edge are looked for in each of them as well.
+- **Windows: `-d ~\Videos` means your Videos folder.** Neither cmd nor
+  PowerShell expands `~` for a program; `~/` was already handled, and now the
+  backslash form is too, on Windows only.
+- On Windows the "not found" hints for ffmpeg and Chrome show the PowerShell
+  form of setting `FFMPEG_PATH` / `CHROME_PATH` instead of `export`.
+
 ## 4.7.1
 
 - **A range too short to hold a keyframe is reported instead of saved.** For a
