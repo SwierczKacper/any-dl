@@ -23,6 +23,7 @@ import { download } from '../src/ffmpeg.js';
 import { getVariants, selectVariant } from '../src/hls.js';
 import * as kick from '../src/providers/kick.js';
 import * as twitch from '../src/providers/twitch.js';
+import * as youtube from '../src/providers/youtube.js';
 import { formatBytes, formatDuration } from '../src/ui.js';
 
 // VODs get pruned, so no fixed id can be relied on. These are simply large,
@@ -104,16 +105,59 @@ async function checkSite(site) {
 	}
 }
 
+/**
+ * YouTube serves only about the first minute of a video without a token, so
+ * its check takes a video shorter than that which will not go away: the first
+ * one ever uploaded, nineteen seconds long, with chapters. The listing is read
+ * from a channel that is not going anywhere either.
+ */
+async function checkYouTube() {
+	log(`\n── ${youtube.label} ──`);
+
+	const listed = await youtube.getChannelVods('@YouTube', { limit: 3 });
+	if (listed.length === 0) throw new Error('The @YouTube channel listed no videos.');
+	log(`✓ listing read — ${listed.length} videos, newest "${listed[0].title}"`);
+
+	const video = await youtube.getVideo('jNQXAC9IVRw');
+	if (video.refusal) throw new Error(video.refusal.message);
+	log(`✓ API reachable — ${video.channel}: "${video.title}" (${formatDuration(video.durationSec)}), ${video.chapters.length} chapters`);
+
+	const variant = selectVariant(video.variants, 'worst');
+	const dir = mkdtempSync(join(tmpdir(), 'any-dl-smoke-'));
+	const output = join(dir, 'smoke.mp4');
+	try {
+		const result = await download({
+			url: variant.url,
+			audioUrl: variant.audioUrl,
+			output,
+			durationSec: video.durationSec,
+			from: 2,
+			to: 2 + SLICE_SECONDS,
+		});
+		if (result.seconds < SLICE_SECONDS * 0.5) {
+			throw new Error(`ffmpeg wrote only ${result.seconds.toFixed(2)}s — expected about ${SLICE_SECONDS}s`);
+		}
+		log(`✓ downloaded ${result.seconds.toFixed(1)}s of ${variant.name}, video and audio joined (${formatBytes(statSync(output).size)})`);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
 log('Live smoke test');
 
 const failures = [];
 
-for (const site of SITES) {
+const checks = [
+	...SITES.map((site) => ({ label: site.provider.label, run: () => checkSite(site) })),
+	{ label: youtube.label, run: checkYouTube },
+];
+
+for (const check of checks) {
 	try {
-		await checkSite(site);
+		await check.run();
 	} catch (error) {
-		failures.push({ label: site.provider.label, error });
-		log(`✗ ${site.provider.label}: ${error.message}`);
+		failures.push({ label: check.label, error });
+		log(`✗ ${check.label}: ${error.message}`);
 		if (error.hint) log(`  ${error.hint}`);
 	}
 }

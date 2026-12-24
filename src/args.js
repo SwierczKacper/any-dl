@@ -69,6 +69,9 @@ Usage
 Supported sites
   kick.com     VODs, clips and live streams
   twitch.tv    VODs, clips and live streams
+  youtube.com  Shorts and other videos of about a minute; channel listings and
+               --json for any video (longer videos are refused: YouTube serves
+               only their first minute without a token)
 
   A link picks its site by itself. A bare channel name cannot, so name the site
   first, use --provider, or set ANY_DL_PROVIDER — otherwise you are asked which
@@ -79,6 +82,9 @@ Targets
   https://kick.com/<channel>?clip=clip_xxx   a specific clip
   https://www.twitch.tv/videos/<id>          a specific VOD
   https://clips.twitch.tv/<slug>             a specific clip
+  https://www.youtube.com/shorts/<id>        a specific YouTube video, also
+                                             watch?v=<id>, youtu.be/<id>
+  @<handle>                                  a YouTube channel, with youtube first
   <channel>                                  pick from that channel's latest VODs
   <id>                                       a VOD by id
 
@@ -154,7 +160,7 @@ Environment
   ANY_DL_DIR       default output directory, so you can run this from anywhere
   ANY_DL_PROVIDER  the site to use for bare channel names, instead of asking
   CHROME_PATH      path to a Chrome/Chromium binary (auto-detected otherwise)
-                   needed for Kick only; Twitch does not use a browser
+                   needed for Kick only; Twitch and YouTube use no browser
   FFMPEG_PATH      path to an ffmpeg binary (auto-detected otherwise)
 
 Examples
@@ -166,13 +172,15 @@ Examples
   any-dl kick somechannel --clips --all --period month --min-views 1000
   any-dl --batch links.txt --dir ~/Videos --quality 720p60
   any-dl twitch somechannel --live --wait --dir ~/Videos
+  any-dl https://www.youtube.com/shorts/<id>
+  any-dl youtube @somechannel --list --json
   any-dl <url> --dir ~/Videos --channel-dir
   any-dl <url> --dir ~/Videos --output-template "{channel}/{date} - {title} [{quality}]"
   any-dl <url> --from 01:00:00 --to 01:15:00 -o highlight.mp4
   any-dl <url> --from 01:00:00 --length 90s -o highlight.mp4
   any-dl <url> --chapter exodus
 
-Not affiliated with Kick or Twitch. For personal, lawful use only — you are
+Not affiliated with Kick, Twitch or YouTube. For personal, lawful use only — you are
 responsible for respecting each site's Terms of Service and the rights of
 content creators. See the README for the full disclaimer.
 `.trim();

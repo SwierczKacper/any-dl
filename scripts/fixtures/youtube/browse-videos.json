@@ -1,0 +1,291 @@
+{
+ "resolve": {
+  "endpoint": {
+   "browseEndpoint": {
+    "browseId": "UCSMOQeBJ2RAnuFungnQOxLg"
+   }
+  }
+ },
+ "home": {
+  "metadata": {
+   "channelMetadataRenderer": {
+    "title": "Blender",
+    "vanityChannelUrl": "http://www.youtube.com/@BlenderOfficial"
+   }
+  },
+  "contents": {
+   "twoColumnBrowseResultsRenderer": {
+    "tabs": [
+     {
+      "tabRenderer": {
+       "title": "Home",
+       "endpoint": {
+        "browseEndpoint": {
+         "browseId": "UCSMOQeBJ2RAnuFungnQOxLg",
+         "params": "EghmZWF0dXJlZPIGBAoCMgA%3D"
+        }
+       }
+      }
+     },
+     {
+      "tabRenderer": {
+       "title": "Videos",
+       "endpoint": {
+        "browseEndpoint": {
+         "browseId": "UCSMOQeBJ2RAnuFungnQOxLg",
+         "params": "EgZ2aWRlb3PyBgQKAjoA"
+        }
+       }
+      }
+     },
+     {
+      "tabRenderer": {
+       "title": "Shorts",
+       "endpoint": {
+        "browseEndpoint": {
+         "browseId": "UCSMOQeBJ2RAnuFungnQOxLg",
+         "params": "EgZzaG9ydHPyBgUKA5oBAA%3D%3D"
+        }
+       }
+      }
+     },
+     {
+      "tabRenderer": {
+       "title": "Live",
+       "endpoint": {
+        "browseEndpoint": {
+         "browseId": "UCSMOQeBJ2RAnuFungnQOxLg",
+         "params": "EgdzdHJlYW1z8gYECgJ6AA%3D%3D"
+        }
+       }
+      }
+     },
+     {
+      "tabRenderer": {
+       "title": "Podcasts",
+       "endpoint": {
+        "browseEndpoint": {
+         "browseId": "UCSMOQeBJ2RAnuFungnQOxLg",
+         "params": "Eghwb2RjYXN0c_IGBQoDugEA"
+        }
+       }
+      }
+     },
+     {
+      "tabRenderer": {
+       "title": "Playlists",
+       "endpoint": {
+        "browseEndpoint": {
+         "browseId": "UCSMOQeBJ2RAnuFungnQOxLg",
+         "params": "EglwbGF5bGlzdHPyBgoKCEIGCgIQaCIA"
+        }
+       }
+      }
+     },
+     {
+      "tabRenderer": {
+       "title": "Posts",
+       "endpoint": {
+        "browseEndpoint": {
+         "browseId": "UCSMOQeBJ2RAnuFungnQOxLg",
+         "params": "EgVwb3N0c_IGBAoCSgA%3D"
+        }
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ "videos": {
+  "contents": {
+   "twoColumnBrowseResultsRenderer": {
+    "tabs": [
+     {
+      "tabRenderer": {
+       "title": "Videos",
+       "selected": true,
+       "content": {
+        "richGridRenderer": {
+         "contents": [
+          {
+           "richItemRenderer": {
+            "content": {
+             "lockupViewModel": {
+              "contentId": "pvUy69I_Xuk",
+              "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+              "contentImage": {
+               "thumbnailViewModel": {
+                "overlays": [
+                 {
+                  "thumbnailBottomOverlayViewModel": {
+                   "badges": [
+                    {
+                     "thumbnailBadgeViewModel": {
+                      "text": "28:01"
+                     }
+                    }
+                   ]
+                  }
+                 }
+                ]
+               }
+              },
+              "metadata": {
+               "lockupMetadataViewModel": {
+                "title": {
+                 "content": "What's New in Blender 5.3! Official Overview"
+                },
+                "metadata": {
+                 "contentMetadataViewModel": {
+                  "metadataRows": [
+                   {
+                    "metadataParts": [
+                     {
+                      "text": {
+                       "content": "372K views"
+                      }
+                     },
+                     {
+                      "text": {
+                       "content": "1 month ago"
+                      }
+                     }
+                    ]
+                   }
+                  ]
+                 }
+                }
+               }
+              }
+             }
+            }
+           }
+          },
+          {
+           "richItemRenderer": {
+            "content": {
+             "lockupViewModel": {
+              "contentId": "mHrHLqQj7Ts",
+              "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+              "contentImage": {
+               "thumbnailViewModel": {
+                "overlays": [
+                 {
+                  "thumbnailBottomOverlayViewModel": {
+                   "badges": [
+                    {
+                     "thumbnailBadgeViewModel": {
+                      "text": "4:40"
+                     }
+                    }
+                   ]
+                  }
+                 }
+                ]
+               }
+              },
+              "metadata": {
+               "lockupMetadataViewModel": {
+                "title": {
+                 "content": "Making of: The Blender Open Movies Exhibition"
+                },
+                "metadata": {
+                 "contentMetadataViewModel": {
+                  "metadataRows": [
+                   {
+                    "metadataParts": [
+                     {
+                      "text": {
+                       "content": "21K views"
+                      }
+                     },
+                     {
+                      "text": {
+                       "content": "1 month ago"
+                      }
+                     }
+                    ]
+                   }
+                  ]
+                 }
+                }
+               }
+              }
+             }
+            }
+           }
+          },
+          {
+           "richItemRenderer": {
+            "content": {
+             "lockupViewModel": {
+              "contentId": "dVrELpmfcEQ",
+              "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+              "contentImage": {
+               "thumbnailViewModel": {
+                "overlays": [
+                 {
+                  "thumbnailBottomOverlayViewModel": {
+                   "badges": [
+                    {
+                     "thumbnailBadgeViewModel": {
+                      "text": "2:04:42"
+                     }
+                    }
+                   ]
+                  }
+                 }
+                ]
+               }
+              },
+              "metadata": {
+               "lockupMetadataViewModel": {
+                "title": {
+                 "content": "Blender Education Community Meeting — BCON26"
+                },
+                "metadata": {
+                 "contentMetadataViewModel": {
+                  "metadataRows": [
+                   {
+                    "metadataParts": [
+                     {
+                      "text": {
+                       "content": "14K views"
+                      }
+                     },
+                     {
+                      "text": {
+                       "content": "2 months ago"
+                      }
+                     }
+                    ]
+                   }
+                  ]
+                 }
+                }
+               }
+              }
+             }
+            }
+           }
+          },
+          {
+           "continuationItemRenderer": {
+            "continuationEndpoint": {
+             "continuationCommand": {
+              "token": "NEXT_PAGE_TOKEN"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    ]
+   }
+  }
+ }
+}

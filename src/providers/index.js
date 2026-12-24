@@ -1,6 +1,7 @@
 import { UserFacingError } from '../util.js';
 import * as kick from './kick.js';
 import * as twitch from './twitch.js';
+import * as youtube from './youtube.js';
 
 /**
  * Every site the tool knows how to read. Adding one means writing a module
@@ -13,8 +14,13 @@ import * as twitch from './twitch.js';
  * ever return, so --all can say when older ones are out of reach. And
  * `getLive(channel)`, for --live: the channel's current broadcast as an item
  * with `kind: 'live'` and a `masterUrl`, or null when it is not live.
+ *
+ * An item's `variants` may carry an `audioUrl` beside `url`, for a site that
+ * serves picture and sound as separate files; ffmpeg joins them. And an item
+ * may carry `refusal: { message, hint }` when it can be described but not
+ * downloaded — --json and --qualities still answer, a download says why not.
  */
-export const PROVIDERS = [kick, twitch];
+export const PROVIDERS = [kick, twitch, youtube];
 
 /**
  * The provider a link belongs to, decided by its hostname.

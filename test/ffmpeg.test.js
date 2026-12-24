@@ -153,6 +153,28 @@ test('buildArgs reads chapters from a second input placed before the output opti
 	assert.ok(args.indexOf('-ss') < args.indexOf('-i'));
 });
 
+test('buildArgs joins separately served audio as a second input, seeking both', () => {
+	const audioUrl = 'https://cdn.example.com/audio.m4a';
+	const args = buildArgs({ ...BASE, audioUrl, from: 10, to: 40, chaptersFile: '/tmp/x/chapters.txt' });
+
+	const inputs = args.flatMap((arg, index) => (arg === '-i' ? [args[index + 1]] : []));
+	assert.deepEqual(inputs, [BASE.url, audioUrl, '/tmp/x/chapters.txt']);
+	// Input options belong to the input after them, so each media input gets its own.
+	assert.equal(args.filter((arg) => arg === '-ss').length, 2);
+	assert.equal(args.filter((arg) => arg === '-reconnect').length, 2);
+	assert.deepEqual(args.slice(args.indexOf(audioUrl) - 3, args.indexOf(audioUrl)), ['-ss', '10', '-i']);
+	// Picture from the first, sound from the second; chapters now from the third.
+	assert.deepEqual(args.slice(args.indexOf('-map'), args.indexOf('-map') + 4), ['-map', '0:v:0', '-map', '1:a:0']);
+	assert.equal(valueAfter(args, '-map_chapters'), '2');
+	assert.equal(valueAfter(args, '-t'), '30');
+	assert.equal(valueAfter(args, '-c'), 'copy');
+});
+
+test('buildArgs is unchanged when there is no separate audio', () => {
+	assert.deepEqual(buildArgs({ ...BASE, audioUrl: null, from: 5 }), buildArgs({ ...BASE, from: 5 }));
+	assert.ok(!buildArgs(BASE).includes('-map'));
+});
+
 test('buildArgs adds no chapters input without a chapters file', () => {
 	const args = buildArgs(BASE);
 	assert.equal(args.filter((arg) => arg === '-i').length, 1);

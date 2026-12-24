@@ -14,10 +14,13 @@ npm install -g any-dl
 Paste a link, get the file. No re-encoding, no quality cap, **no required dependencies**.
 
 **Supported sites:** [kick.com](https://kick.com) and [twitch.tv](https://twitch.tv)
-— VODs, clips and live streams on both. More are planned;
+— VODs, clips and live streams on both — and [youtube.com](https://youtube.com),
+for Shorts and other videos of about a minute plus channel listings and
+metadata of any video (longer YouTube videos are refused for now, see
+[YouTube](#youtube)). More are planned;
 [ask for one](https://github.com/SwierczKacper/any-dl/issues/new/choose).
 
-A command-line VOD and clip downloader for Kick and Twitch: it saves past
+A command-line VOD and clip downloader for Kick, Twitch and YouTube Shorts: it saves past
 broadcasts at up to 1080p60, cuts a slice out of a long stream, records a
 channel while it is live, and works from a link or just a channel name.
 
@@ -92,7 +95,7 @@ any-dl twitch ewroon --list -n 3
     https://www.twitch.tv/videos/2832056864
 ```
 
-> **Not affiliated with Kick or Twitch.** Please read
+> **Not affiliated with Kick, Twitch or YouTube.** Please read
 > [Legal & disclaimer](#️-legal--disclaimer) before use.
 
 ---
@@ -111,7 +114,7 @@ ugly, or asked what a number on the progress bar meant, and it changed.
 What is already planned — more sites among other things — is listed in the
 [roadmap](ROADMAP.md). Asking for something is the quickest way to move it up.
 
-If it stops working entirely, that is worth reporting too — neither site offers
+If it stops working entirely, that is worth reporting too — no site here offers
 a public API for this, and Kick has broken once already.
 
 ---
@@ -188,8 +191,8 @@ This one:
 | **ffmpeg** | downloads the HLS stream and writes the MP4 | comes with `npm install` — see below |
 | **Chrome / Chromium** | **Kick only.** Its API sits behind Cloudflare, which rejects non-browser clients | `apt install chromium-browser`, or any Chrome / Brave / Edge you already have |
 
-Twitch needs no browser — its API answers an ordinary request — so if Twitch is
-all you use, ffmpeg is the only thing required.
+Twitch and YouTube need no browser — their APIs answer an ordinary request — so
+if those are all you use, ffmpeg is the only thing required.
 
 **ffmpeg is included.** `ffmpeg-static` is an optional dependency, so a normal
 install brings a working binary with it and there is nothing else to set up. A
@@ -315,6 +318,9 @@ Run it with no arguments at all and it will ask for a link or channel name.
 | `https://www.twitch.tv/videos/<id>` | downloads that VOD |
 | `https://www.twitch.tv/<channel>/clip/<slug>` | downloads that clip |
 | `https://clips.twitch.tv/<slug>` | downloads that clip |
+| `https://www.youtube.com/watch?v=<id>`, `https://youtu.be/<id>` | downloads that video, when YouTube serves it in full — see [YouTube](#youtube) |
+| `https://www.youtube.com/shorts/<id>`, `.../live/<id>` | the same, for a Short or a finished live stream |
+| `https://www.youtube.com/@<handle>`, `.../channel/UC…` | the channel's uploads, like a channel name |
 | `<channel>` | shows an arrow-key picker over that channel's recent VODs |
 | `<channel> --live` | records what the channel is broadcasting right now |
 | `<id>` | a VOD by id (on Kick, old-style ids only — see [FAQ](#faq)) |
@@ -671,6 +677,90 @@ under way. `--from`, `--to`, `--length`, `--chapter`, `--split`, `--clips`,
 `--list`, `--all` and `--batch` need a finished video and cannot be combined with `--live`; once the
 broadcast is over, its VOD can be downloaded with all of them.
 
+### YouTube
+
+A Short, or any other video of about a minute, downloads like a clip:
+
+```bash
+any-dl https://www.youtube.com/shorts/J9OD_v3tduY
+```
+
+```
+› no you don’t understand @LillySingh now we NEED a horror movie from you
+› 2026-12-22 18:00 · 00:00:17 · Entertainment · 13,727 views
+› File:    YouTube - 2026-12-22 - no you don’t understand @LillySingh now we NEED a horror movie from you.mp4
+
+› Quality: 1080p24 (2.94 Mbps)
+✓ Saved YouTube - 2026-12-22 - no you don’t understand @LillySingh now we NEED a horror movie from you.mp4 (5.9 MB)
+```
+
+A channel is named by its handle, with or without the `@`, or by its `UC…` id:
+
+```bash
+any-dl youtube @BlenderOfficial --list -n 3
+```
+
+```
+› Fetching VODs for @BlenderOfficial…
+ 1. What's New in Blender 5.3! Official Overview
+    2026-11-10 17:07 · 00:28:01 · 372,000 views
+    https://www.youtube.com/watch?v=pvUy69I_Xuk
+ 2. Making of: The Blender Open Movies Exhibition
+    2026-11-02 14:54 · 00:04:40 · 21,000 views
+    https://www.youtube.com/watch?v=mHrHLqQj7Ts
+ 3. Blender Education Community Meeting — BCON26
+    2026-10-23 11:37 · 02:04:42 · 14,000 views
+    https://www.youtube.com/watch?v=dVrELpmfcEQ
+```
+
+**Longer videos are refused, and why.** YouTube hands every client plain
+stream addresses, but serves each one for roughly the first minute of the
+video and answers `403` past that. The rest needs a proof-of-origin token that
+YouTube's own player mints in a real browser, and this tool does not make one.
+Rather than fail a minute into a download, it asks for the last bytes of the
+video's audio first, and when those are refused it says so straight away:
+
+```
+✗ YouTube serves only about the first minute of this video to a program like this one.
+  The rest needs a proof-of-origin token that only YouTube's own player, in a real browser, can make — this tool does not. Shorts and other videos of about a minute download in full; --json and --list still work for any video.
+```
+
+The check is made against YouTube's answer each time rather than against the
+video's length, so if YouTube stops enforcing this — or does not enforce it on
+your connection — longer videos download without any change here.
+
+What does work for every public video:
+
+- **`--json`** — title, channel (the handle), publication time, length, views,
+  category, chapters, and the qualities on offer. `sourceUrl` is the chosen
+  quality's *video* stream; YouTube serves the sound as a separate file.
+- **`--list`** and **`--list --json`** — the channel's Videos tab, newest first,
+  page after page up to `--limit`. Shorts and past live streams live on tabs of
+  their own and are not included. The tab only says "3 weeks ago", so the
+  newest fifteen get their exact time from the channel's feed and older entries
+  carry a date that is about right; downloading one reads the exact date from
+  the video.
+- **Chapters**, from the video's progress bar — written into the description
+  or generated by YouTube — in the same place Twitch's chapters go, so
+  `--chapter` and `--split chapters` read them too (for a video that can be
+  downloaded at all).
+- **Refusals in plain words**: age-restricted, members-only, private, not
+  available in your country, deleted, a premiere or live stream that has not
+  finished, and YouTube's "confirm you're not a bot".
+
+The best quality is **1080p**: picture and sound come as separate files, and
+the pair an MP4 can hold without re-encoding is H.264 video with AAC audio,
+which YouTube encodes up to 1080p. Its 1440p and 4K are VP9 or AV1 only. Names
+follow the other sites — `1080p60`, `720p30` — and a vertical Short is named by
+its shorter side, as YouTube names it, so a 1080x1920 Short is `1080p30`.
+
+Not supported yet: recording a YouTube live stream (`--live`), playlists,
+YouTube's own clips (`youtube.com/clip/…`) and `--clips` listings. `--from`,
+`--to`, `--length`, `--chapter` and `--split` (by time or by chapter) work as on
+the other sites; ffmpeg reads the two files directly rather than in pieces, so
+an interrupted YouTube download starts that file again instead of resuming —
+at a minute long, there is little to resume.
+
 ### Exit codes
 
 | Code | Meaning |
@@ -967,6 +1057,19 @@ whole VOD so they can be handed straight to `--from`:
 
 If Twitch cannot produce them, the download goes ahead without.
 
+*YouTube* is read through InnerTube, the JSON API behind its own players, with
+three requests sent side by side. The player endpoint is asked as YouTube's iOS
+app, whose answer carries plain stream addresses: the web player's would need
+its scrambled signatures undone by YouTube's own JavaScript, and a token on top.
+When an app client is told to "confirm you're not a bot", the next is tried —
+the VR app, with a visitor id, then the Android app. The same endpoint asked as
+the web player refuses to play but is the only one that says when the video was
+published, its category and its owner's handle. The `next` endpoint, which
+draws the watch page, gives the chapters on its progress bar; if it cannot be
+read, chapters written into the description are parsed by YouTube's own rule.
+Channel listings come from the `browse` endpoint, the Videos tab found by its
+title rather than by a stored parameter that YouTube could change.
+
 **2. Ask each site for the stream.** In December 2026 Kick gave every VOD a new
 id and stopped putting the stream URL in its listings: the old endpoints now
 return an empty `source` or a 404. The site's own player instead posts to
@@ -983,6 +1086,9 @@ fills in the date when the listing cannot be read. Twitch ids are plain numbers.
 CDN directly, on Twitch via a signed playback token. Either way it is parsed
 into variants (typically 1080p60 / 720p60 / 480p30 / 360p30 / 160p30), sorted by
 bitrate, and `--quality` selects one. Clips are plain MP4s and skip this step.
+A YouTube video has no playlist: its qualities are the H.264 video files on
+offer, each paired with the AAC audio file, and ffmpeg joins the two with a
+stream copy.
 
 **4. Download.** A stream is not one file: it is a playlist of ten-second pieces.
 Those pieces are fetched here — several at once, written strictly in order — and
@@ -1061,6 +1167,7 @@ bin/any-dl.js           entry point and top-level error handling
 src/providers/          one module per supported site, plus the registry
 src/providers/kick.js   Kick endpoints, link parsing, playback requests
 src/providers/twitch.js Twitch GraphQL, link parsing, playback tokens
+src/providers/youtube.js YouTube InnerTube, link parsing, formats, refusals
 src/contract.js         the machine-readable output shapes, built explicitly
 src/http.js             plain HTTP, for everything that needs no browser
 src/browser.js          Chrome detection + reading the Cloudflare-protected API
@@ -1108,6 +1215,17 @@ non-partnered channels that is a fortnight.
 The VOD is subscriber-only. This tool uses no account and bypasses no access
 control, so there is nothing to be done about it here.
 
+**`YouTube serves only about the first minute of this video…`**
+Without a proof-of-origin token YouTube refuses everything past roughly the
+first minute, and this tool does not make one. Shorts and videos of about a
+minute download; for longer ones `--json` and `--list` still work. See
+[YouTube](#youtube).
+
+**`YouTube asked to "confirm you're not a bot"…`**
+YouTube does this to addresses it distrusts, VPNs and data centres especially,
+and answering it needs a signed-in account. Another network, or trying again
+later, usually helps.
+
 **`<channel> is not live on … right now.`**
 `--live` records a broadcast under way. Add `--wait` to start as soon as the
 channel goes live, or use `-l` to list the VODs of past broadcasts.
@@ -1146,6 +1264,19 @@ something promised.
 **Why is 1080p the highest Twitch quality I see?**
 Because that is what Twitch offers to a viewer who is not signed in. Anything
 above it is gated behind an account, and this tool deliberately uses none.
+
+**Why can I not download a whole YouTube video?**
+YouTube serves roughly the first minute of every video to a client without a
+proof-of-origin token, a value its own player computes inside a real browser.
+Making one means running YouTube's obfuscated attestation script, which is
+exactly the kind of moving part that breaks the tools built on it, so this one
+stops at what works reliably: Shorts, short videos, metadata and listings. It
+checks rather than assumes, so longer videos start working by themselves if
+that ever changes. Why 1080p at most there: see [YouTube](#youtube).
+
+**Does it use yt-dlp for YouTube?**
+No. Every site here is read by its own hand-written module, YouTube included,
+with no dependency added.
 
 **Why does a Twitch download have silent stretches?**
 Twitch mutes sections of a VOD when it detects copyrighted music. The audio is
@@ -1365,8 +1496,8 @@ for the sites that require it — Kick today — and never for Twitch.
 
 **This project is not affiliated with, associated with, authorised by, endorsed by,
 or in any way officially connected to Kick, Kick Streaming Pty Ltd, Twitch, Twitch
-Interactive, Inc., Amazon, or any of their subsidiaries or affiliates.** The names
-"Kick" and "Twitch", their logos, and all related marks are the property of their
+Interactive, Inc., Amazon, YouTube, Google LLC, or any of their subsidiaries or
+affiliates.** The names "Kick", "Twitch" and "YouTube", their logos, and all related marks are the property of their
 respective owners and are used here only to describe what this software
 interoperates with.
 

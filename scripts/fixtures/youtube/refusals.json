@@ -1,0 +1,29 @@
+{
+ "ageIos": {
+  "status": "LOGIN_REQUIRED",
+  "reason": "This video may be inappropriate for some users."
+ },
+ "ageWeb": {
+  "status": "LOGIN_REQUIRED",
+  "reason": "Sign in to confirm your age"
+ },
+ "unavailable": {
+  "status": "ERROR",
+  "reason": "This video is unavailable",
+  "errorScreen": {
+   "playerErrorMessageRenderer": {
+    "reason": {
+     "runs": [
+      {
+       "text": "This video is unavailable"
+      }
+     ]
+    }
+   }
+  }
+ },
+ "botCheck": {
+  "status": "LOGIN_REQUIRED",
+  "reason": "Sign in to confirm you’re not a bot"
+ }
+}

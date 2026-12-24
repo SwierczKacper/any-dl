@@ -14,9 +14,34 @@ Nothing here is claimed to work yet. For what does work today, see the
 The provider layer landed in 3.0.0, so each of these is a self-contained module
 rather than surgery on the core. Twitch arrived in 4.0.0 and was the proof that
 the interface holds: it needed no change to anything outside its own module.
+YouTube needed two small additions, both optional for every other site: a
+separate audio URL for ffmpeg to join, and a refusal an item can carry.
 
-- **YouTube** — next in line. Regular videos first, live replays if they turn
-  out not to be a separate problem.
+- **YouTube, past the first minute.** YouTube is a site here, but every
+  stream address it hands out — to the iOS, Android and VR app clients alike —
+  is served for roughly the first minute of the video and answered with 403
+  past it (measured December 2026: the cut fell at ~62 s of a 635 s video,
+  regardless of format). The rest needs a GVS proof-of-origin token, which
+  YouTube's player computes by running an obfuscated attestation script in a
+  real browser. So Shorts and short videos download and longer ones are
+  refused up front. What remains, and what each needs:
+  - **A token.** Either run the attestation in the Chrome that `browser.js`
+    already drives for Kick, or find a client that is not asked for one. The
+    first is real work and the kind of moving part that breaks; worth it only
+    if it can be kept as robust as the rest.
+  - **Fetching in ranges once that is solved.** ffmpeg reads a googlevideo
+    URL with one open-ended request, which YouTube throttles and refuses on
+    large files; even the first minute of a long video fails that way, since
+    the request asks past the cut. Full-length downloads should fetch the
+    video and audio files in ~10 MB `range=` pieces through the downloader, so
+    they resume like HLS pieces do, with the DASH index (`indexRange`) mapping
+    `--from`/`--to` to byte offsets.
+  - **Live streams and `--live`.** Not looked into; live HLS may be served
+    differently.
+  - **Playlists, YouTube's own clips, and Shorts/Live tabs in listings.**
+  - Only observed from a VPN address, where YouTube also asks some clients to
+    "confirm you're not a bot"; whether the minute limit applies everywhere is
+    not known. The download path checks rather than assumes, so it will notice.
 - **Facebook** — video and reels.
 - **TikTok** and **Instagram** — deliberately last. Signed requests and forced
   logins make them a different class of problem from the HLS sites, and they

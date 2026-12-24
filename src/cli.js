@@ -533,6 +533,7 @@ async function downloadStream({
 async function fetchRange({
 	isStream,
 	sourceUrl,
+	audioUrl = null,
 	outputPath,
 	from,
 	to,
@@ -584,6 +585,7 @@ async function fetchRange({
 			})
 		: await download({
 				url: sourceUrl,
+				audioUrl,
 				output: outputPath,
 				durationSec: media.durationSec,
 				from,
@@ -638,7 +640,7 @@ function fileSize(path) {
  * are on disk, because moving the finished ones away is the entire point. The
  * register is the one file that must not be deleted along with them.
  */
-async function downloadInParts({ sourceUrl, outputDir, outputName, from, to, media, options, variant, provider, signal = null }) {
+async function downloadInParts({ isStream = true, sourceUrl, outputDir, outputName, from, to, media, options, variant, provider, signal = null }) {
 	const byChapter = isChapterSplit(options.split);
 	const bytesPerSecond = variant?.bandwidth ? variant.bandwidth / 8 : null;
 	// Worked out only when a plan by time is actually made or checked: a resumed
@@ -778,7 +780,8 @@ async function downloadInParts({ sourceUrl, outputDir, outputName, from, to, med
 		info(`${c.bold(`Part ${part.index}/${total}`)}   ${formatDuration(part.from)} → ${formatDuration(part.to)}${game}`);
 
 		const result = await fetchRange({
-			isStream: true,
+			isStream,
+			audioUrl: variant?.audioUrl ?? null,
 			sourceUrl,
 			outputPath: partPath,
 			from: part.from,
@@ -940,6 +943,11 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 		return done(0, 'done', null, media);
 	}
 
+	// What it is can be told, but it cannot be downloaded: the site serves only
+	// part of it, say. Past --json and --qualities on purpose, so the metadata of
+	// such an item can still be read.
+	if (media.refusal) throw new UserFacingError(media.refusal.message, media.refusal.hint);
+
 	if (media.durationSec && from != null && from >= media.durationSec) {
 		throw new UserFacingError(
 			`--from (${formatDuration(from)}) is past the end of the video (${formatDuration(media.durationSec)}).`
@@ -1093,8 +1101,11 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	const onSigint = () => interrupt.abort();
 	process.on('SIGINT', onSigint);
 	try {
-		if (options.split && isStream) {
+		// A stream, or a pair of files ffmpeg reads directly (YouTube): either
+		// can be cut into parts. A single-file clip is never split, as before.
+		if (options.split && (isStream || variant?.audioUrl)) {
 			const code = await downloadInParts({
+				isStream,
 				sourceUrl,
 				outputDir: placed.dir,
 				outputName: placed.file,
@@ -1113,6 +1124,8 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 		const result = await fetchRange({
 			isStream,
 			sourceUrl,
+			// Sound served as a file of its own, joined to the picture by ffmpeg.
+			audioUrl: variant?.audioUrl ?? null,
 			outputPath,
 			from,
 			to,

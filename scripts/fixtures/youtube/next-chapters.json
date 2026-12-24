@@ -1,0 +1,87 @@
+{
+ "playerOverlays": {
+  "playerOverlayRenderer": {
+   "decoratedPlayerBarRenderer": {
+    "decoratedPlayerBarRenderer": {
+     "playerBar": {
+      "multiMarkersPlayerBarRenderer": {
+       "markersMap": [
+        {
+         "key": "DESCRIPTION_CHAPTERS",
+         "value": {
+          "chapters": [
+           {
+            "chapterRenderer": {
+             "title": {
+              "simpleText": "Part 1 The Basics"
+             },
+             "timeRangeStartMillis": 0
+            }
+           },
+           {
+            "chapterRenderer": {
+             "title": {
+              "simpleText": "Part 2 Basic Modelling"
+             },
+             "timeRangeStartMillis": 1696000
+            }
+           },
+           {
+            "chapterRenderer": {
+             "title": {
+              "simpleText": "Part 3 Organic Modelling"
+             },
+             "timeRangeStartMillis": 3545000
+            }
+           },
+           {
+            "chapterRenderer": {
+             "title": {
+              "simpleText": "Part 4 Materials"
+             },
+             "timeRangeStartMillis": 5413000
+            }
+           },
+           {
+            "chapterRenderer": {
+             "title": {
+              "simpleText": "Part 5 Texturing"
+             },
+             "timeRangeStartMillis": 7426000
+            }
+           },
+           {
+            "chapterRenderer": {
+             "title": {
+              "simpleText": "Part 6 UV Unwrapping"
+             },
+             "timeRangeStartMillis": 9340000
+            }
+           },
+           {
+            "chapterRenderer": {
+             "title": {
+              "simpleText": "Part 7 Scattering"
+             },
+             "timeRangeStartMillis": 11366000
+            }
+           },
+           {
+            "chapterRenderer": {
+             "title": {
+              "simpleText": "Part 8 Lighting and Rendering"
+             },
+             "timeRangeStartMillis": 13571000
+            }
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    }
+   }
+  }
+ }
+}

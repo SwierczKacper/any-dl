@@ -62,7 +62,18 @@ test('the refusal names a way to be explicit', () => {
 });
 
 test('a link to an unsupported site is refused by name', () => {
-	assert.throws(() => providerFor('https://www.youtube.com/watch?v=abc'), /youtube\.com/i);
+	assert.throws(() => providerFor('https://www.facebook.com/watch/?v=123'), /facebook\.com/i);
+});
+
+test('YouTube links are routed to YouTube, short links included', () => {
+	for (const link of [
+		'https://www.youtube.com/watch?v=aqz-KE-bpKQ',
+		'https://m.youtube.com/watch?v=aqz-KE-bpKQ',
+		'https://youtu.be/aqz-KE-bpKQ',
+		'https://www.youtube-nocookie.com/embed/aqz-KE-bpKQ',
+	]) {
+		assert.equal(providerFor(link).key, 'youtube', link);
+	}
 });
 
 test('an unparseable URL is refused as such', () => {

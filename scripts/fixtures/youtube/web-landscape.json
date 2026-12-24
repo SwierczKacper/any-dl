@@ -1,0 +1,28 @@
+{
+ "playabilityStatus": {
+  "status": "UNPLAYABLE",
+  "reason": "The page needs to be reloaded."
+ },
+ "microformat": {
+  "playerMicroformatRenderer": {
+   "title": {
+    "simpleText": "Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film"
+   },
+   "lengthSeconds": "635",
+   "ownerProfileUrl": "http://www.youtube.com/@BlenderOfficial",
+   "externalChannelId": "UCSMOQeBJ2RAnuFungnQOxLg",
+   "isFamilySafe": true,
+   "isUnlisted": false,
+   "hasYpcMetadata": false,
+   "viewCount": "23718990",
+   "category": "Film & Animation",
+   "publishDate": "2014-11-10T06:05:55-08:00",
+   "ownerChannelName": "Blender",
+   "uploadDate": "2014-11-10T06:05:55-08:00",
+   "isShortsEligible": false,
+   "externalVideoId": "aqz-KE-bpKQ",
+   "likeCount": "111091",
+   "canonicalUrl": "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
+  }
+ }
+}

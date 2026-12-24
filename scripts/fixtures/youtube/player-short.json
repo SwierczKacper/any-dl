@@ -1,0 +1,337 @@
+{
+ "playabilityStatus": {
+  "status": "OK"
+ },
+ "videoDetails": {
+  "videoId": "d29ODTeZDUQ",
+  "title": "our inner child is screaming rn @The_Hayeks",
+  "lengthSeconds": "45",
+  "channelId": "UCBR8-60-B28hp2BmDPdntcQ",
+  "isOwnerViewing": false,
+  "shortDescription": "",
+  "isCrawlable": true,
+  "allowRatings": true,
+  "viewCount": "13530",
+  "author": "YouTube",
+  "isPrivate": false,
+  "isUnpluggedCorpus": false,
+  "isLiveContent": false,
+  "isTvfilmVideo": false
+ },
+ "streamingData": {
+  "formats": [],
+  "adaptiveFormats": [
+   {
+    "itag": 137,
+    "mimeType": "video/mp4; codecs=\"avc1.640028\"",
+    "bitrate": 4216721,
+    "width": 1080,
+    "height": 1920,
+    "contentLength": "18083958",
+    "approxDurationMs": "44499",
+    "qualityLabel": "1080p",
+    "fps": 30,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=137"
+   },
+   {
+    "itag": 248,
+    "mimeType": "video/webm; codecs=\"vp09.00.40.08\"",
+    "bitrate": 2661318,
+    "width": 1080,
+    "height": 1920,
+    "contentLength": "14080078",
+    "approxDurationMs": "44500",
+    "qualityLabel": "1080p",
+    "fps": 30,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=248"
+   },
+   {
+    "itag": 399,
+    "mimeType": "video/mp4; codecs=\"av01.0.08M.08\"",
+    "bitrate": 2185369,
+    "width": 1080,
+    "height": 1920,
+    "contentLength": "10391964",
+    "approxDurationMs": "44499",
+    "qualityLabel": "1080p",
+    "fps": 30,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=399"
+   },
+   {
+    "itag": 136,
+    "mimeType": "video/mp4; codecs=\"avc1.4D401F\"",
+    "bitrate": 1495792,
+    "width": 720,
+    "height": 1280,
+    "contentLength": "6545537",
+    "approxDurationMs": "44499",
+    "qualityLabel": "720p",
+    "fps": 30,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=136"
+   },
+   {
+    "itag": 247,
+    "mimeType": "video/webm; codecs=\"vp09.00.31.08\"",
+    "bitrate": 1586140,
+    "width": 720,
+    "height": 1280,
+    "contentLength": "8383644",
+    "approxDurationMs": "44500",
+    "qualityLabel": "720p",
+    "fps": 30,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=247"
+   },
+   {
+    "itag": 398,
+    "mimeType": "video/mp4; codecs=\"av01.0.05M.08\"",
+    "bitrate": 1408781,
+    "width": 720,
+    "height": 1280,
+    "contentLength": "7075853",
+    "approxDurationMs": "44499",
+    "qualityLabel": "720p",
+    "fps": 30,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=398"
+   },
+   {
+    "itag": 779,
+    "mimeType": "video/webm; codecs=\"vp09.00.31.08\"",
+    "bitrate": 528427,
+    "width": 608,
+    "height": 1080,
+    "contentLength": "2741983",
+    "approxDurationMs": "44500",
+    "qualityLabel": "480p",
+    "fps": 30,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=779"
+   },
+   {
+    "itag": 780,
+    "mimeType": "video/webm; codecs=\"vp09.00.31.08\"",
+    "bitrate": 930430,
+    "width": 608,
+    "height": 1080,
+    "contentLength": "4902636",
+    "approxDurationMs": "44500",
+    "qualityLabel": "480p",
+    "fps": 30,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=780"
+   },
+   {
+    "itag": 787,
+    "mimeType": "video/mp4; codecs=\"av01.0.04M.08\"",
+    "bitrate": 568261,
+    "width": 608,
+    "height": 1080,
+    "contentLength": "2810557",
+    "approxDurationMs": "44499",
+    "qualityLabel": "480p",
+    "fps": 30,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=787"
+   },
+   {
+    "itag": 788,
+    "mimeType": "video/mp4; codecs=\"av01.0.04M.08\"",
+    "bitrate": 1075320,
+    "width": 608,
+    "height": 1080,
+    "contentLength": "5180754",
+    "approxDurationMs": "44499",
+    "qualityLabel": "480p",
+    "fps": 30,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=788"
+   },
+   {
+    "itag": 135,
+    "mimeType": "video/mp4; codecs=\"avc1.4D401F\"",
+    "bitrate": 1056125,
+    "width": 480,
+    "height": 854,
+    "contentLength": "4314782",
+    "approxDurationMs": "44499",
+    "qualityLabel": "480p",
+    "fps": 30,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=135"
+   },
+   {
+    "itag": 134,
+    "mimeType": "video/mp4; codecs=\"avc1.4D401E\"",
+    "bitrate": 632924,
+    "width": 360,
+    "height": 640,
+    "contentLength": "2572202",
+    "approxDurationMs": "44499",
+    "qualityLabel": "360p",
+    "fps": 30,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=134"
+   },
+   {
+    "itag": 243,
+    "mimeType": "video/webm; codecs=\"vp09.00.21.08\"",
+    "bitrate": 205527,
+    "width": 360,
+    "height": 640,
+    "contentLength": "1017973",
+    "approxDurationMs": "44500",
+    "qualityLabel": "360p",
+    "fps": 30,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=243"
+   },
+   {
+    "itag": 396,
+    "mimeType": "video/mp4; codecs=\"av01.0.01M.08\"",
+    "bitrate": 374088,
+    "width": 360,
+    "height": 640,
+    "contentLength": "1821572",
+    "approxDurationMs": "44499",
+    "qualityLabel": "360p",
+    "fps": 30,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=396"
+   },
+   {
+    "itag": 133,
+    "mimeType": "video/mp4; codecs=\"avc1.4D4015\"",
+    "bitrate": 245113,
+    "width": 240,
+    "height": 426,
+    "contentLength": "1035097",
+    "approxDurationMs": "44499",
+    "qualityLabel": "240p",
+    "fps": 30,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=133"
+   },
+   {
+    "itag": 242,
+    "mimeType": "video/webm; codecs=\"vp09.00.20.08\"",
+    "bitrate": 109404,
+    "width": 240,
+    "height": 426,
+    "contentLength": "549783",
+    "approxDurationMs": "44500",
+    "qualityLabel": "240p",
+    "fps": 30,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=242"
+   },
+   {
+    "itag": 395,
+    "mimeType": "video/mp4; codecs=\"av01.0.00M.08\"",
+    "bitrate": 100866,
+    "width": 240,
+    "height": 426,
+    "contentLength": "525291",
+    "approxDurationMs": "44499",
+    "qualityLabel": "240p",
+    "fps": 30,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=395"
+   },
+   {
+    "itag": 160,
+    "mimeType": "video/mp4; codecs=\"avc1.4D400C\"",
+    "bitrate": 111213,
+    "width": 144,
+    "height": 256,
+    "contentLength": "464982",
+    "approxDurationMs": "44499",
+    "qualityLabel": "144p",
+    "fps": 30,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=160"
+   },
+   {
+    "itag": 139,
+    "mimeType": "audio/mp4; codecs=\"mp4a.40.5\"",
+    "bitrate": 49825,
+    "contentLength": "273361",
+    "approxDurationMs": "44628",
+    "audioChannels": 2,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=139"
+   },
+   {
+    "itag": 139,
+    "mimeType": "audio/mp4; codecs=\"mp4a.40.5\"",
+    "bitrate": 49800,
+    "contentLength": "273389",
+    "approxDurationMs": "44628",
+    "audioChannels": 2,
+    "isDrc": true,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=139&drc=1"
+   },
+   {
+    "itag": 140,
+    "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+    "bitrate": 130430,
+    "contentLength": "722533",
+    "approxDurationMs": "44559",
+    "audioChannels": 2,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=140"
+   },
+   {
+    "itag": 140,
+    "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+    "bitrate": 130448,
+    "contentLength": "722550",
+    "approxDurationMs": "44559",
+    "audioChannels": 2,
+    "isDrc": true,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=140&drc=1"
+   },
+   {
+    "itag": 249,
+    "mimeType": "audio/webm; codecs=\"opus\"",
+    "bitrate": 48996,
+    "contentLength": "264541",
+    "approxDurationMs": "44521",
+    "audioChannels": 2,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=249"
+   },
+   {
+    "itag": 249,
+    "mimeType": "audio/webm; codecs=\"opus\"",
+    "bitrate": 49700,
+    "contentLength": "265779",
+    "approxDurationMs": "44521",
+    "audioChannels": 2,
+    "isDrc": true,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=249&drc=1"
+   },
+   {
+    "itag": 250,
+    "mimeType": "audio/webm; codecs=\"opus\"",
+    "bitrate": 65203,
+    "contentLength": "352134",
+    "approxDurationMs": "44521",
+    "audioChannels": 2,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=250"
+   },
+   {
+    "itag": 250,
+    "mimeType": "audio/webm; codecs=\"opus\"",
+    "bitrate": 66183,
+    "contentLength": "353627",
+    "approxDurationMs": "44521",
+    "audioChannels": 2,
+    "isDrc": true,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=250&drc=1"
+   },
+   {
+    "itag": 251,
+    "mimeType": "audio/webm; codecs=\"opus\"",
+    "bitrate": 131048,
+    "contentLength": "711395",
+    "approxDurationMs": "44521",
+    "audioChannels": 2,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=251"
+   },
+   {
+    "itag": 251,
+    "mimeType": "audio/webm; codecs=\"opus\"",
+    "bitrate": 131119,
+    "contentLength": "711833",
+    "approxDurationMs": "44521",
+    "audioChannels": 2,
+    "isDrc": true,
+    "url": "https://rr.example.googlevideo.com/videoplayback?itag=251&drc=1"
+   }
+  ]
+ }
+}
