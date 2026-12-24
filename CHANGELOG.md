@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.10.0
 
 - **Every clip of a Twitch channel, and in date order.** Twitch answers only
   the first page of a listing, which held `--clips --all` to the 100 most
