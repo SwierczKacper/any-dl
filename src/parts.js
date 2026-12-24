@@ -173,6 +173,16 @@ export function planChapterParts({ chapters, from = 0, to = null }) {
 		);
 	}
 
+	// The parts must cover the whole range, chapters or not: a stretch before the
+	// first marker, between two, or after a last one whose length falls short of
+	// the end would otherwise never be fetched by anything. Each chapter runs
+	// until the next begins, the first from the start of the range and the last
+	// to its end — which also keeps two overlapping markers from saving the
+	// same minutes twice.
+	inRange[0].from = start;
+	for (let i = 0; i < inRange.length - 1; i += 1) inRange[i].to = inRange[i + 1].from;
+	if (to != null) inRange[inRange.length - 1].to = to;
+
 	const parts = [];
 	for (const chapter of inRange) {
 		const previous = parts.at(-1);
