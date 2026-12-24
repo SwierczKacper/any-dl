@@ -1,0 +1,73 @@
+// A stand-in for ffmpeg, for the tests that drive a whole download offline.
+//
+// It understands just enough of the command line the tool builds to behave
+// like a stream copy: it reads -i, -ss and -t, copies the input file to the
+// output and reports a position on -progress pipe:1. It also refuses
+// -reconnect for anything but an http(s) input, exactly as the real binary
+// does, so a regression there fails the test instead of passing silently.
+//
+// Behaviour is chosen through the environment, which the child inherits:
+//   FAKE_FFMPEG_MODE     copy (default) | empty | fail | segv
+//   FAKE_FFMPEG_SECONDS  the position to report, overriding the computed one
+//   FAKE_FFMPEG_BPS      bytes per second of the input (default 6.4, so a
+//                        64-byte test segment stands for 10 seconds)
+//   FAKE_FFMPEG_LOG      a file each invocation's arguments are appended to
+import { appendFileSync, copyFileSync, existsSync, statSync, writeFileSync } from 'node:fs';
+
+const args = process.argv.slice(2);
+
+if (args[0] === '-version') {
+	process.stdout.write('ffmpeg version fake\n');
+	process.exit(0);
+}
+
+if (process.env.FAKE_FFMPEG_LOG) appendFileSync(process.env.FAKE_FFMPEG_LOG, `${JSON.stringify(args)}\n`);
+
+const valueOf = (flag) => {
+	const at = args.indexOf(flag);
+	return at === -1 ? null : args[at + 1];
+};
+
+const input = valueOf('-i');
+const output = args.at(-1);
+const mode = process.env.FAKE_FFMPEG_MODE || 'copy';
+
+if (args.includes('-reconnect') && !/^https?:/i.test(input ?? '')) {
+	process.stderr.write('Option reconnect not found.\n');
+	process.exit(1);
+}
+
+if (mode === 'fail') {
+	process.stderr.write(`${input}: Invalid data found when processing input\n`);
+	process.exit(1);
+}
+
+if (mode === 'segv') process.kill(process.pid, 'SIGSEGV');
+
+const progress = (seconds, size) => {
+	process.stdout.write(`out_time_us=${Math.round(seconds * 1_000_000)}\ntotal_size=${size}\nspeed=10x\nprogress=end\n`);
+};
+
+if (mode === 'empty') {
+	// What a range shorter than the gap to the next keyframe produces: a
+	// container header and no frames, with exit code 0.
+	writeFileSync(output, Buffer.alloc(262));
+	progress(0, 262);
+	process.exit(0);
+}
+
+const local = input && existsSync(input);
+if (local) copyFileSync(input, output);
+else writeFileSync(output, 'x');
+
+const size = statSync(output).size;
+const bytesPerSecond = Number(process.env.FAKE_FFMPEG_BPS) || 6.4;
+const duration = valueOf('-t');
+const seek = Number(valueOf('-ss') ?? 0);
+const seconds = process.env.FAKE_FFMPEG_SECONDS
+	? Number(process.env.FAKE_FFMPEG_SECONDS)
+	: duration != null
+		? Number(duration)
+		: Math.max(0, (local ? size : 0) / bytesPerSecond - seek);
+
+progress(seconds, size);

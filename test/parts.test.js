@@ -327,6 +327,17 @@ test('registrySignature is unchanged for a time-based split and distinct for cha
 	assert.equal(registrySignature({ ...base, mode: 'chapters' }), 'kick:abc:1080p60:0:79200:chapters');
 });
 
+test('registrySignature leaves the part length out, so a re-run with another --split keeps its plan', () => {
+	const base = { provider: 'kick', id: 'abc', quality: '1080p60', from: 0, to: 79200 };
+	// --split auto works its length out from the free space of the moment: were
+	// it part of the signature, every re-run would orphan the finished parts.
+	assert.equal(registrySignature({ ...base, splitSeconds: 3360 }), registrySignature({ ...base, splitSeconds: 4860 }));
+	assert.equal(registrySignature({ ...base, split: '2h' }), registrySignature(base));
+	// What does belong to the download still tells two apart.
+	assert.notEqual(registrySignature({ ...base, to: 79201 }), registrySignature(base));
+	assert.notEqual(registrySignature({ ...base, id: 'abd' }), registrySignature(base));
+});
+
 // --- Re-planning the parts still to come -------------------------------------
 
 /** A register as a run leaves it: 6 x 10 min over an hour, the first two saved. */

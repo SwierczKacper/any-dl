@@ -118,6 +118,10 @@ test('alreadySaved with --split goes by the register, not by the parts on disk',
 		assert.equal(alreadySaved(halfway, { split: true }), false);
 		// Without --split a register is not a file anyone asked for.
 		assert.equal(alreadySaved(finished), false);
+		// A register cut short mid-write proves nothing: the item is resumed, not skipped.
+		const torn = join(dir, 'torn.mp4');
+		writeFileSync(join(dir, 'torn.parts.json'), '{"complete": tr');
+		assert.equal(alreadySaved(torn, { split: true }), false);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

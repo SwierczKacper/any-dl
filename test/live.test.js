@@ -573,3 +573,80 @@ test('the partial recording is described by a record kept beside it', async () =
 		cleanup();
 	}
 });
+
+test('a live playlist packing segments by byte range is refused', () => {
+	assert.throws(
+		() => parseLivePlaylist('#EXTM3U\n#EXT-X-BYTERANGE:100@0\n#EXTINF:2,live\na.ts\n', URL_BASE),
+		(error) => error instanceof UserFacingError && /packs several segments/.test(error.message)
+	);
+});
+
+const fmp4Live = (from, count = 2) =>
+	`#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:${from}\n#EXT-X-MAP:URI="init.mp4"\n` +
+	Array.from(
+		{ length: count },
+		(_, i) => `#EXT-X-PROGRAM-DATE-TIME:${new Date(Date.UTC(2026, 11, 1) + (from + i) * 2000).toISOString()}\n#EXTINF:2.0,live\nf-${from + i}.m4s`
+	).join('\n') +
+	'\n';
+
+test('a fragmented-MP4 recording carried on by a second run gets no second init', async () => {
+	const { target, cleanup } = scratch();
+	try {
+		const controller = new AbortController();
+		const first = fakeNetwork([fmp4Live(0), fmp4Live(0)], { onPoll: (n) => n === 2 && controller.abort() });
+		await recordLive({ playlistUrl: URL_BASE, reopen: async () => null, target, broadcast: 'b1', signal: controller.signal, deps: first.deps });
+		assert.deepEqual(pieces(target), ['[init.mp4]', '[f-0.m4s]', '[f-1.m4s]']);
+
+		const second = fakeNetwork([fmp4Live(1, 3) + '#EXT-X-ENDLIST\n']);
+		const result = await recordLive({ playlistUrl: URL_BASE, reopen: async () => null, target, broadcast: 'b1', append: true, deps: second.deps });
+		assert.equal(result.reason, 'ended');
+		assert.deepEqual(pieces(target), ['[init.mp4]', '[f-0.m4s]', '[f-1.m4s]', '[f-2.m4s]', '[f-3.m4s]']);
+	} finally {
+		cleanup();
+	}
+});
+
+test('a fragmented-MP4 partial that does not begin with this init is not extended', async () => {
+	const { target, cleanup } = scratch();
+	try {
+		const controller = new AbortController();
+		const first = fakeNetwork([fmp4Live(0), fmp4Live(0)], { onPoll: (n) => n === 2 && controller.abort() });
+		await recordLive({ playlistUrl: URL_BASE, reopen: async () => null, target, broadcast: 'b1', signal: controller.signal, deps: first.deps });
+		const before = readFileSync(target, 'utf8');
+
+		// The same broadcast, but its init now holds different bytes: fragments
+		// appended to the old one would make a file nothing can play.
+		const second = fakeNetwork([fmp4Live(2) + '#EXT-X-ENDLIST\n']);
+		const fetchSegment = second.deps.fetchSegment;
+		second.deps.fetchSegment = async (url) => (url.endsWith('init.mp4') ? Buffer.from('[INIT.mp4]') : fetchSegment(url));
+		const result = await recordLive({ playlistUrl: URL_BASE, reopen: async () => null, target, broadcast: 'b1', append: true, deps: second.deps });
+		assert.equal(result.reason, 'format');
+		assert.equal(readFileSync(target, 'utf8'), before);
+	} finally {
+		cleanup();
+	}
+});
+
+test('a reopen that fails is asked again on a later round rather than ending the recording', async () => {
+	const { target, cleanup } = scratch();
+	try {
+		let asked = 0;
+		const net = fakeNetwork([fixture('kick-1'), gone(404)]);
+		const result = await recordLive({
+			playlistUrl: URL_BASE,
+			reopen: async () => {
+				asked += 1;
+				if (asked === 1) throw new Error('network down');
+				return null;
+			},
+			target,
+			broadcast: 'b1',
+			deps: net.deps,
+		});
+		assert.equal(result.reason, 'ended');
+		assert.equal(asked, 2);
+		assert.equal(result.segments, 14);
+	} finally {
+		cleanup();
+	}
+});

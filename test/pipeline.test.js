@@ -1,0 +1,351 @@
+import assert from 'node:assert/strict';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+/**
+ * A whole download, end to end and offline: a local server plays the site's
+ * CDN, and a stand-in ffmpeg (scripts/fake-ffmpeg.mjs) plays the remux. What is
+ * under test is everything between the two — segment fetching, resuming, the
+ * remux checks, the lock, --split and its register — which the unit tests only
+ * see in pieces.
+ *
+ * The stand-in is reached through FFMPEG_PATH, which is read once per process
+ * and wins over any ffmpeg on PATH. It needs a shell to run, hence no Windows.
+ */
+const SKIP = process.platform === 'win32' ? 'the stand-in ffmpeg is a shell script' : false;
+
+const FAKE = fileURLToPath(new URL('../scripts/fake-ffmpeg.mjs', import.meta.url));
+const binDir = mkdtempSync(join(tmpdir(), 'any-dl-fake-ffmpeg-'));
+const wrapper = join(binDir, 'ffmpeg');
+writeFileSync(wrapper, `#!/bin/sh\nexec '${process.execPath}' '${FAKE}' "$@"\n`);
+chmodSync(wrapper, 0o755);
+process.env.FFMPEG_PATH = wrapper;
+process.on('exit', () => rmSync(binDir, { recursive: true, force: true }));
+
+const { parseArgs } = await import('../src/args.js');
+const { downloadMedia } = await import('../src/cli.js');
+const { download } = await import('../src/ffmpeg.js');
+
+const SEGMENTS = 6; // 10 s each: a one-minute VOD
+
+/** Segment n is 64 bytes of the digit n, so the order in the output is readable. */
+const bodyFor = (index) => Buffer.alloc(64, String(index % 10));
+const wholeVideo = () => Buffer.concat(Array.from({ length: SEGMENTS }, (_, i) => bodyFor(i)));
+
+const MASTER = ['#EXTM3U', '#EXT-X-STREAM-INF:BANDWIDTH=51200,RESOLUTION=640x360,FRAME-RATE=30.000', 'media.m3u8', ''].join('\n');
+const MEDIA = [
+	'#EXTM3U',
+	'#EXT-X-VERSION:3',
+	'#EXT-X-TARGETDURATION:10',
+	'#EXT-X-MEDIA-SEQUENCE:0',
+	...Array.from({ length: SEGMENTS }, (_, i) => `#EXTINF:10.000,\n${i}.ts`),
+	'#EXT-X-ENDLIST',
+	'',
+].join('\n');
+
+const provider = { key: 'test', label: 'Test', webUrl: () => 'https://example.invalid/videos/1' };
+
+function vod(base) {
+	return {
+		kind: 'vod',
+		id: 'v1',
+		title: 'Pipeline',
+		channel: 'tester',
+		startTime: '2026-12-01T12:00:00Z',
+		durationSec: SEGMENTS * 10,
+		views: 0,
+		category: null,
+		masterUrl: `${base}/master.m3u8`,
+	};
+}
+
+/**
+ * The server, a temp dir and a quiet stderr for the length of one test.
+ * `hold(index)` makes that segment wait until the test lets it go, so a run
+ * can be caught at a known point.
+ */
+async function withSite(run) {
+	const requests = [];
+	const held = new Map();
+	const holds = new Set();
+	const arrived = new Map();
+
+	const server = createServer((request, response) => {
+		requests.push(request.url);
+		if (request.url === '/master.m3u8') return response.end(MASTER);
+		if (request.url === '/media.m3u8') return response.end(MEDIA);
+		if (request.url === '/clip.mp4') return response.end('clip');
+		const index = Number(/^\/(\d+)\.ts$/.exec(request.url)?.[1]);
+		if (!Number.isInteger(index)) {
+			response.statusCode = 404;
+			return response.end();
+		}
+		if (holds.has(index)) {
+			held.set(index, () => response.end(bodyFor(index)));
+			arrived.get(index)?.();
+			return undefined;
+		}
+		return response.end(bodyFor(index));
+	});
+	await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+	const base = `http://127.0.0.1:${server.address().port}`;
+	const dir = mkdtempSync(join(tmpdir(), 'any-dl-pipeline-'));
+	const log = join(dir, 'ffmpeg-args.log');
+	process.env.FAKE_FFMPEG_LOG = log;
+
+	const site = {
+		base,
+		dir,
+		requests,
+		segmentRequests: () => requests.filter((url) => url.endsWith('.ts')).sort(),
+		ffmpegCalls: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []),
+		files: () => readdirSync(dir).filter((name) => name !== 'ffmpeg-args.log').sort(),
+		hold(index) {
+			holds.add(index);
+			return new Promise((resolve) => arrived.set(index, resolve));
+		},
+		release(index) {
+			holds.delete(index);
+			held.get(index)?.();
+			held.delete(index);
+		},
+		options: (...extra) => parseArgs(['x', '--yes', '--progress', 'none', '--dir', dir, ...extra]),
+	};
+
+	const originalErr = process.stderr.write;
+	process.stderr.write = () => true;
+	try {
+		return await run(site);
+	} finally {
+		process.stderr.write = originalErr;
+		for (const name of ['FAKE_FFMPEG_LOG', 'FAKE_FFMPEG_MODE', 'FAKE_FFMPEG_SECONDS']) delete process.env[name];
+		server.closeAllConnections?.();
+		await new Promise((resolve) => server.close(resolve));
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+const OUTPUT = 'tester - 2026-12-01 - Pipeline.mp4';
+
+test('a stream is fetched, remuxed from the local pieces and cleaned up after', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const result = await downloadMedia(vod(site.base), provider, site.options(), { from: null, to: null });
+
+		assert.equal(result.code, 0);
+		assert.equal(result.status, 'saved');
+		assert.deepEqual(site.files(), [OUTPUT], 'no .part, .state or .lock left behind');
+		assert.deepEqual(readFileSync(join(site.dir, OUTPUT)), wholeVideo());
+
+		const [args] = site.ffmpegCalls();
+		assert.ok(args[args.indexOf('-i') + 1].endsWith('.mp4.part'), 'ffmpeg reads the assembled pieces');
+		// The pieces are a local file: the HTTP-only flags would make ffmpeg refuse to start.
+		assert.ok(!args.includes('-reconnect'));
+		assert.deepEqual(args.slice(args.indexOf('-c'), args.indexOf('-c') + 2), ['-c', 'copy']);
+		assert.ok(args.includes('title=Pipeline'));
+	});
+});
+
+test('a range fetches only the segments it touches and trims the first one locally', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const result = await downloadMedia(vod(site.base), provider, site.options(), { from: 15, to: 35 });
+
+		assert.equal(result.code, 0);
+		assert.deepEqual(site.segmentRequests(), ['/1.ts', '/2.ts', '/3.ts']);
+		const [args] = site.ffmpegCalls();
+		// 15 s is 5 s into segment 1; 20 s of video from there.
+		assert.equal(args[args.indexOf('-ss') + 1], '5');
+		assert.equal(args[args.indexOf('-t') + 1], '20');
+		assert.ok(args.indexOf('-ss') < args.indexOf('-i'), '-ss before -i, so ffmpeg seeks');
+	});
+});
+
+test('ffmpeg exiting 0 with no frames is a failure, and the empty file is removed', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		process.env.FAKE_FFMPEG_MODE = 'empty';
+		await assert.rejects(
+			downloadMedia(vod(site.base), provider, site.options(), { from: 15, to: 17 }),
+			(error) => /produced an empty file/.test(error.message) && /keyframe/.test(error.hint)
+		);
+		assert.ok(!existsSync(join(site.dir, OUTPUT)), 'the 262-byte MP4 is not left as if it were the video');
+	});
+});
+
+test('an empty clip says the stream may be gone, and its HTTP input keeps the reconnect flags', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		process.env.FAKE_FFMPEG_MODE = 'empty';
+		const clip = { ...vod(site.base), kind: 'clip', id: 'c1', durationSec: 20, masterUrl: null, directUrl: `${site.base}/clip.mp4` };
+		await assert.rejects(downloadMedia(clip, provider, site.options(), { from: null, to: null }), (error) =>
+			/pruned by Test/.test(error.hint)
+		);
+		const [args] = site.ffmpegCalls();
+		assert.equal(args[args.indexOf('-i') + 1], `${site.base}/clip.mp4`);
+		assert.ok(args.includes('-reconnect'), 'a long HTTP read should survive a dropped connection');
+	});
+});
+
+test('a remux that comes out short is refused and the pieces are kept', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		// A second run truncating the pieces mid-remux: ffmpeg exits 0 with less video.
+		process.env.FAKE_FFMPEG_SECONDS = '10';
+		await assert.rejects(
+			downloadMedia(vod(site.base), provider, site.options(), { from: null, to: null }),
+			/Combining produced 00:00:10 of video out of 00:01:00 of segments/
+		);
+		assert.ok(!existsSync(join(site.dir, OUTPUT)), 'the short MP4 is not kept as if it were finished');
+		assert.ok(existsSync(join(site.dir, `${OUTPUT}.part`)), 'the pieces are kept');
+		assert.ok(!site.files().some((name) => name.endsWith('.lock')));
+	});
+});
+
+test.todo('after a short remux, the next run finishes from the kept pieces without fetching them again', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		process.env.FAKE_FFMPEG_SECONDS = '10';
+		await assert.rejects(downloadMedia(vod(site.base), provider, site.options(), { from: null, to: null }));
+		delete process.env.FAKE_FFMPEG_SECONDS;
+		const before = site.segmentRequests().length;
+
+		const result = await downloadMedia(vod(site.base), provider, site.options(), { from: null, to: null });
+		assert.equal(result.code, 0);
+		assert.equal(site.segmentRequests().length, before, 'every segment was already on disk');
+	});
+});
+
+/** Call the SIGINT handlers a download added, as Ctrl+C would, without signalling the test process. */
+function pressCtrlC(before) {
+	for (const listener of process.listeners('SIGINT')) if (!before.includes(listener)) listener('SIGINT');
+}
+
+test('Ctrl+C mid-fetch keeps a resumable partial, and the next run fetches only the rest', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const reached = site.hold(3);
+		const listeners = process.listeners('SIGINT');
+		const first = downloadMedia(vod(site.base), provider, site.options(), { from: null, to: null });
+		await reached;
+		// Let the segments before the held one land before stopping.
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		pressCtrlC(listeners);
+		const stopped = await first;
+		site.release(3);
+
+		assert.equal(stopped.code, 130);
+		assert.equal(stopped.status, 'stopped');
+		assert.deepEqual(site.files(), [`${OUTPUT}.part`, `${OUTPUT}.part.state`], 'lock released, partial and state kept');
+		const state = JSON.parse(readFileSync(join(site.dir, `${OUTPUT}.part.state`), 'utf8'));
+		assert.deepEqual(state.offsets, [64, 128, 192]);
+		assert.deepEqual(site.ffmpegCalls(), [], 'nothing was remuxed');
+
+		site.requests.length = 0;
+		const resumed = await downloadMedia(vod(site.base), provider, site.options(), { from: null, to: null });
+		assert.equal(resumed.code, 0);
+		assert.deepEqual(site.segmentRequests(), ['/3.ts', '/4.ts', '/5.ts']);
+		assert.deepEqual(readFileSync(join(site.dir, OUTPUT)), wholeVideo());
+		assert.deepEqual(site.files(), [OUTPUT]);
+	});
+});
+
+test('a second run on the same output is refused while the first is still writing', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const reached = site.hold(2);
+		const first = downloadMedia(vod(site.base), provider, site.options(), { from: null, to: null });
+		await reached;
+
+		await assert.rejects(
+			downloadMedia(vod(site.base), provider, site.options(), { from: null, to: null }),
+			/Another download is already writing to this file/
+		);
+
+		site.release(2);
+		const result = await first;
+		assert.equal(result.code, 0, 'the refused run did not disturb the first');
+		assert.deepEqual(readFileSync(join(site.dir, OUTPUT)), wholeVideo());
+		assert.deepEqual(site.files(), [OUTPUT]);
+	});
+});
+
+test('--split saves each part, records them, and a re-run fetches nothing', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const result = await downloadMedia(vod(site.base), provider, site.options('--split', '20s'), { from: null, to: null });
+		assert.equal(result.code, 0);
+		assert.equal(result.status, 'saved');
+
+		const register = JSON.parse(readFileSync(join(site.dir, 'tester - 2026-12-01 - Pipeline.parts.json'), 'utf8'));
+		assert.equal(register.complete, true);
+		assert.equal(register.splitSeconds, 20);
+		assert.deepEqual(register.parts.map((part) => [part.from, part.to, part.done]), [
+			[0, 20, true],
+			[20, 40, true],
+			[40, 60, true],
+		]);
+		for (const part of register.parts) {
+			assert.ok(existsSync(join(site.dir, part.file)), part.file);
+			assert.equal(part.bytes, 128, 'two segments per part');
+		}
+		// Each part asks ffmpeg for exactly its own stretch, labelled as a part.
+		const calls = site.ffmpegCalls();
+		assert.equal(calls.length, 3);
+		assert.ok(calls[1].includes('title=Pipeline (part 2/3)'));
+		assert.ok(!site.files().some((name) => /\.(part|state|lock)$/.test(name)));
+
+		site.requests.length = 0;
+		const again = await downloadMedia(vod(site.base), provider, site.options('--split', '20s'), { from: null, to: null });
+		assert.equal(again.code, 0);
+		assert.deepEqual(site.segmentRequests(), [], 'a finished register means nothing to fetch');
+	});
+});
+
+test('a resumed --split keeps the plan it started with, whatever --split says now', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const reached = site.hold(3);
+		const listeners = process.listeners('SIGINT');
+		const first = downloadMedia(vod(site.base), provider, site.options('--split', '20s'), { from: null, to: null });
+		await reached;
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		pressCtrlC(listeners);
+		assert.equal((await first).code, 130);
+		site.release(3);
+
+		const result = await downloadMedia(vod(site.base), provider, site.options('--split', '30s'), { from: null, to: null });
+		assert.equal(result.code, 0);
+		const register = JSON.parse(readFileSync(join(site.dir, 'tester - 2026-12-01 - Pipeline.parts.json'), 'utf8'));
+		assert.equal(register.splitSeconds, 20);
+		assert.equal(register.parts.length, 3);
+		assert.ok(register.complete);
+	});
+});
+
+test('ffmpeg failing reports its exit code and the end of what it said', { skip: SKIP }, async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'any-dl-pipeline-'));
+	const saved = process.env.FAKE_FFMPEG_MODE;
+	process.env.FAKE_FFMPEG_MODE = 'fail';
+	try {
+		writeFileSync(join(dir, 'in.ts'), 'x');
+		await assert.rejects(
+			download({ url: join(dir, 'in.ts'), output: join(dir, 'out.mp4') }),
+			(error) => error.name === 'UserFacingError' && /exit code 1/.test(error.message) && /Invalid data/.test(error.hint)
+		);
+	} finally {
+		if (saved === undefined) delete process.env.FAKE_FFMPEG_MODE;
+		else process.env.FAKE_FFMPEG_MODE = saved;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test('ffmpeg killed by a signal says so rather than quoting an exit code', { skip: SKIP }, async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'any-dl-pipeline-'));
+	const saved = process.env.FAKE_FFMPEG_MODE;
+	process.env.FAKE_FFMPEG_MODE = 'segv';
+	try {
+		await assert.rejects(
+			download({ url: join(dir, 'in.ts'), output: join(dir, 'out.mp4') }),
+			(error) => error.name === 'UserFacingError' && /killed by SIGSEGV/.test(error.message)
+		);
+	} finally {
+		if (saved === undefined) delete process.env.FAKE_FFMPEG_MODE;
+		else process.env.FAKE_FFMPEG_MODE = saved;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
