@@ -4,3 +4,5 @@ node_modules/
 downloads/
 .DS_Store
 npm-debug.log*
+# The MP4 tag fixtures are tiny files made by ffmpeg, kept on purpose.
+!scripts/fixtures/mp4/*.mp4
