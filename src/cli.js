@@ -658,7 +658,7 @@ function fileSize(path) {
  * are on disk, because moving the finished ones away is the entire point. The
  * register is the one file that must not be deleted along with them.
  */
-async function downloadInParts({ sourceUrl, outputDir, outputName, from, to, media, options, variant, provider, signal = null }) {
+async function downloadInParts({ isStream = true, sourceUrl, outputDir, outputName, from, to, media, options, variant, provider, signal = null }) {
 	const byChapter = isChapterSplit(options.split);
 	const bytesPerSecond = variant?.bandwidth ? variant.bandwidth / 8 : null;
 	// Worked out only when a plan by time is actually made or checked: a resumed
@@ -798,7 +798,7 @@ async function downloadInParts({ sourceUrl, outputDir, outputName, from, to, med
 		info(`${c.bold(`Part ${part.index}/${total}`)}   ${formatDuration(part.from)} → ${formatDuration(part.to)}${game}`);
 
 		const result = await fetchRange({
-			isStream: true,
+			isStream,
 			sourceUrl,
 			outputPath: partPath,
 			from: part.from,
@@ -1119,8 +1119,11 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	const onSigint = () => interrupt.abort();
 	process.on('SIGINT', onSigint);
 	try {
-		if (options.split && isStream) {
+		// A stream, or a whole video served as one file (Facebook), which ffmpeg
+		// cuts by seeking in it. A clip is never split, as before.
+		if (options.split && (isStream || media.kind === 'vod')) {
 			const code = await downloadInParts({
+				isStream,
 				sourceUrl,
 				outputDir: placed.dir,
 				outputName: placed.file,

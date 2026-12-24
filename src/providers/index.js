@@ -1,6 +1,7 @@
 import { UserFacingError } from '../util.js';
 import * as kick from './kick.js';
 import * as twitch from './twitch.js';
+import * as facebook from './facebook.js';
 
 /**
  * Every site the tool knows how to read. Adding one means writing a module
@@ -12,9 +13,11 @@ import * as twitch from './twitch.js';
  * to become playable, and `listingCap`, the most VODs a channel listing can
  * ever return, so --all can say when older ones are out of reach. And
  * `getLive(channel)`, for --live: the channel's current broadcast as an item
- * with `kind: 'live'` and a `masterUrl`, or null when it is not live.
+ * with `kind: 'live'` and a `masterUrl`, or null when it is not live. And
+ * `channels: false` for a site with no channel listings, which is then not
+ * offered for a bare channel name.
  */
-export const PROVIDERS = [kick, twitch];
+export const PROVIDERS = [kick, twitch, facebook];
 
 /**
  * The provider a link belongs to, decided by its hostname.
@@ -100,6 +103,9 @@ export async function resolveProvider({ target, provider, env, chooseSite, provi
 
 	if (provider) return requireProvider(provider, providers);
 	if (env) return requireProvider(env, providers);
+
+	// Only the sites that have channels can be what a bare name means.
+	providers = providers.filter((candidate) => candidate.channels !== false);
 	if (providers.length === 1) return providers[0];
 
 	if (!chooseSite) {

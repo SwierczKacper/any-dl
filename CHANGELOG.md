@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+- **Facebook, as a third site: public videos and reels by link.** Every form a
+  link is copied in works: a page's `/videos/<id>` (with or without the title
+  slug), `/reel/<id>`, `watch/?v=`, `watch/live/?v=`, `video.php?v=`, the
+  embed player's `plugins/video.php?href=`, `m.`, `web.` and language
+  subdomains, and the short and share links `fb.watch/…`, `/share/v/…` and
+  `/share/r/…`, which are opened and read off where they land. Read from the
+  video's own page, with no account, no browser and no dependency: the page
+  carries the video's two finished MP4 files, picture and sound together, so
+  ffmpeg copies one and nothing is joined. Qualities are those two files,
+  typically 720p and 360p, named by the shorter side and by what the first
+  64 KB of each file say (size and codec); Facebook's larger sizes are VP9 or
+  AV1 only and are not offered. `--json` (`provider: "facebook"`,
+  `kind: "vod"`), `--qualities`, `--from`/`--to`/`--length`, `--split` and
+  `--batch` work. Refused in plain words: a video Facebook does not show
+  without logging in (private, removed, gated, and most recorded live
+  broadcasts, which its page cannot tell apart), a live broadcast still under
+  way, a post link, a share link that leads to a post, and page listings
+  (`--list`, `--all`, `--clips`), which Facebook does not show to a visitor who
+  is not logged in. A bare channel name is no longer offered Facebook in the
+  site picker, since it has no channels.
+- **`--split` also cuts a whole video served as one file** (Facebook's), by
+  ffmpeg seeks. Streams split exactly as before; clips are still never split.
+- **Requests to a host with both IPv4 and IPv6 addresses no longer fail on a
+  slow connection where IPv6 goes nowhere.** Node gave each address family
+  250 ms before moving on, so over a VPN every request to such a host could end
+  in `ETIMEDOUT` while curl got through. Each attempt now gets two seconds.
+
 ## 4.8.0
 
 - **Tab completes channels you have only looked up, not just downloaded.**

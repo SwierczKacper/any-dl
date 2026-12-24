@@ -4,7 +4,8 @@
  * Everything in test/ is offline, which means a change on a site's side — an API
  * move, a Cloudflare policy change, a new id scheme — would go unnoticed until a
  * user hit it. This exercises the whole path once per site: read the API,
- * resolve a VOD, parse its playlist, and copy a few seconds with ffmpeg.
+ * resolve a VOD, parse its playlist (or take the files a site hands over), and
+ * copy a few seconds with ffmpeg.
  *
  * Deliberately small: it takes ~12 seconds of the *lowest* quality (a few
  * hundred KB), from whichever channel answers first, and deletes it immediately.
@@ -21,6 +22,7 @@ import { join } from 'node:path';
 
 import { download } from '../src/ffmpeg.js';
 import { getVariants, selectVariant } from '../src/hls.js';
+import * as facebook from '../src/providers/facebook.js';
 import * as kick from '../src/providers/kick.js';
 import * as twitch from '../src/providers/twitch.js';
 import { formatBytes, formatDuration } from '../src/ui.js';
@@ -31,6 +33,9 @@ import { formatBytes, formatDuration } from '../src/ui.js';
 const SITES = [
 	{ provider: kick, channels: ['xqc', 'trainwreckstv', 'adinross', 'roshtein', 'xmerghani'] },
 	{ provider: twitch, channels: ['xqc', 'kaicenat', 'jynxzi', 'ibai', 'ewroon'] },
+	// Facebook lists nothing to a visitor who is not logged in, so these are
+	// videos rather than channels: long-standing uploads of large public pages.
+	{ provider: facebook, videos: ['350516239033939', '612827576607505'] },
 ];
 
 const SLICE_START = 60;
@@ -42,7 +47,22 @@ function log(message) {
 	process.stdout.write(`${message}\n`);
 }
 
-async function findUsableVod({ provider, channels }) {
+async function findUsableVideo({ provider, videos }) {
+	for (const id of videos) {
+		try {
+			log(`· checking ${id}…`);
+			const video = await provider.getVideo(id);
+			if (video.variants?.length && (video.durationSec ?? 0) > SLICE_START + SLICE_SECONDS) return video;
+			log(`  ${id}: no playable source, or too short`);
+		} catch (error) {
+			log(`  ${id} unavailable: ${error.message}`);
+		}
+	}
+	return null;
+}
+
+async function findUsableVod({ provider, channels, videos }) {
+	if (videos) return findUsableVideo({ provider, videos });
 	for (const channel of channels) {
 		try {
 			log(`· checking ${channel}…`);
@@ -72,12 +92,13 @@ async function checkSite(site) {
 
 	const vod = await findUsableVod(site);
 	if (!vod) {
-		throw new Error(`None of the channels returned a usable VOD: ${site.channels.join(', ')}`);
+		throw new Error(`None of these returned a usable VOD: ${(site.channels ?? site.videos).join(', ')}`);
 	}
 
 	log(`✓ API reachable — ${vod.channel}: "${vod.title}" (${formatDuration(vod.durationSec)})`);
 
-	const variants = await getVariants(vod.masterUrl);
+	// A site that serves finished files hands its qualities over directly.
+	const variants = vod.masterUrl ? await getVariants(vod.masterUrl) : vod.variants;
 	log(`✓ playlist parsed — ${variants.length} qualities: ${variants.map((v) => v.name).join(', ')}`);
 
 	// Lowest quality on purpose: this is a liveness check, not a download.
