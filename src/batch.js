@@ -244,9 +244,13 @@ export function keyFromUrl(url, providers) {
 	}
 }
 
-/** A --split part is titled "<title> (part 2/5)" or "(part 2/5: Chapter)": one piece, not the item. */
+/**
+ * A --split part is titled "<title> (part 2/5)" or "(part 2/5: Chapter)": one
+ * piece, not the item. The chapter is a game name and may hold brackets of its
+ * own ("Resident Evil 4 (2005)"), so anything up to the final bracket counts.
+ */
 export function isPartTitle(title) {
-	return /\(part \d+\/\d+(?::[^)]*)?\)\s*$/.test(String(title ?? ''));
+	return /\(part \d+\/\d+(?::.*)?\)\s*$/.test(String(title ?? ''));
 }
 
 /**

@@ -635,6 +635,25 @@ async function fetchRange({
 		);
 	}
 
+	// A file read straight from its address has no pieces to check against, and
+	// ffmpeg exits 0 when the connection dies for good part way ("Stream ends
+	// prematurely"), keeping what it had copied. Its length against what was
+	// asked for is the only sign — and for a --split part, the difference between
+	// a register that says "done" over half a part and one that fetches it again.
+	if (!isStream && !result.interrupted) {
+		const end = to ?? media.durationSec ?? null;
+		const available = media.durationSec ? media.durationSec - (from ?? 0) : null;
+		const asked = end != null ? end - (from ?? 0) : null;
+		const expected = asked != null && available != null ? Math.min(asked, available) : asked;
+		if (remuxFellShort(result.seconds, expected)) {
+			rmSync(outputPath, { force: true });
+			throw new UserFacingError(
+				`ffmpeg wrote ${formatDuration(result.seconds)} of video out of ${formatDuration(expected)} asked for.`,
+				`The connection to ${provider.label} most likely dropped part way. Run the same command again.`
+			);
+		}
+	}
+
 	return { ...result, size };
 }
 

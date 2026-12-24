@@ -383,3 +383,41 @@ test('ffmpeg killed by a signal says so rather than quoting an exit code', { ski
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+/** A video served as one finished MP4, as Facebook serves them: no playlist. */
+function singleFile(base, durationSec = 600) {
+	return { ...vod(base), masterUrl: null, durationSec, directUrl: `${base}/clip.mp4` };
+}
+
+test('a single-file download that comes out short is refused, not reported as saved', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		// ffmpeg reading over HTTP exits 0 when the connection dies for good
+		// ("Stream ends prematurely"), with whatever it had copied so far.
+		process.env.FAKE_FFMPEG_SECONDS = '200';
+		await assert.rejects(
+			downloadMedia(singleFile(site.base), provider, site.options(), { from: null, to: null }),
+			/00:03:20 of video out of 00:10:00/
+		);
+		assert.ok(!existsSync(join(site.dir, OUTPUT)), 'the short MP4 is not kept as if it were finished');
+	});
+});
+
+test('a --split part of a single file that comes out short is not recorded as done', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		process.env.FAKE_FFMPEG_SECONDS = '100';
+		await assert.rejects(
+			downloadMedia(singleFile(site.base), provider, site.options('--split', '300s'), { from: null, to: null }),
+			/00:01:40 of video out of 00:05:00/
+		);
+		const register = JSON.parse(readFileSync(join(site.dir, 'tester - 2026-12-01 - Pipeline.parts.json'), 'utf8'));
+		assert.deepEqual(register.parts.map((part) => part.done), [false, false]);
+		assert.ok(!register.complete);
+
+		// A whole part on the next run is accepted, the last one measured to the end.
+		delete process.env.FAKE_FFMPEG_SECONDS;
+		const result = await downloadMedia(singleFile(site.base), provider, site.options('--split', '300s'), { from: null, to: null });
+		assert.equal(result.code, 0);
+		const done = JSON.parse(readFileSync(join(site.dir, 'tester - 2026-12-01 - Pipeline.parts.json'), 'utf8'));
+		assert.ok(done.complete);
+	});
+});
