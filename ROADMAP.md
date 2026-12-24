@@ -42,12 +42,15 @@ Want one that is not listed? Ask — the order is not fixed.
   asking for the next page meets the same integrity challenge as clips. Rare
   for VODs, which Twitch keeps for weeks rather than years, but a channel that
   streams several times a day can exceed it, and `--all` can only warn.
-- **Re-planning a `--batch` from what is on disk.** A batch skips an item when
-  its file is already there, which is decided by name. A file renamed or moved
-  since is fetched again, and an item whose title was edited on the site gets a
-  new name and is fetched again too. Matching on the id written into the MP4's
-  metadata instead would survive both, at the cost of reading every file in the
-  output directory first.
+- **What a batch still cannot tell from what is on disk.** A saved file is
+  recognised by name or by the link in its metadata, but only within the
+  output directory and a folder or so below it: one moved further away is
+  fetched again. A file found by name is trusted whatever its length, so a
+  `--from`/`--to` cut saved under the default name passes for the whole VOD in
+  a later run without a range; the length check the metadata lookup makes
+  could apply there too. And a `--split` download is recognised only by its
+  register, not by the parts' metadata, so parts kept without their
+  `.parts.json` are fetched again.
 - **Reaching content that needs an account**, such as a subscriber-only VOD.
   Currently no site is given credentials at all, which is the reason nothing
   gated is downloadable; whether that should change is a decision, not an

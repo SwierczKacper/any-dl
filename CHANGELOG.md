@@ -14,6 +14,21 @@
 - **Completion follows a `-d`/`--dir` typed on the same line**, in bash, zsh
   and fish: the channels of the files and folders there are offered, as those
   of `$ANY_DL_DIR` are without it.
+- **`--batch`, `--all` and `--clips --all` recognise a saved file by the link in
+  its metadata**, not only by its name. A file renamed or moved since, or saved
+  under a title the site has edited since, was fetched again; now an item not
+  found by name is looked up among the MP4s in the output directory and one
+  folder below it (deeper when the `--output-template` has more folders). Only
+  the header of each file is read — a few hundred bytes, whatever its size,
+  with no ffmpeg or ffprobe — and only once per run. A file has to be about as
+  long as the item, so a `--from`/`--to` cut does not stand in for a whole VOD,
+  and `--split` parts never stand in for the item. Files from before 4.3.0 carry
+  no link and are still matched by name. The lookup is not made for runs with
+  `--from`/`--to`/`--length`, `--chapter`, `--split` or a `{quality}` template.
+- The batch summary says how many items were found by name and how many by id,
+  once any were found by id, and `item` lines in `--progress json` gain
+  `skippedBy`: `"name"`, `"id"`, or `null` when the item was not skipped. A new
+  field; nothing existing changes.
 
 ## 4.7.3
 

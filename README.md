@@ -172,7 +172,8 @@ This one:
 - **Downloads in bulk** — every VOD of a channel with `--all`, every clip
   with `--clips --all` (by views or by date, above a view count, within a
   period), or a file of links with `--batch`. What is already saved is
-  skipped, so running the same command again fetches only what is new, and
+  skipped — recognised by the link in its metadata even after you rename or
+  move it — so running the same command again fetches only what is new, and
   one broken link does not stop the rest
 - **Records a channel while it is live** with `--live`, Twitch adverts left
   out, saving an MP4 when the stream ends or you press Ctrl+C; `--wait` starts
@@ -544,6 +545,29 @@ Each item goes through exactly the path a single download does, with the same
   what the last run wrote and fetches only the rest. A `--split` download counts
   as saved once its `.parts.json` says it is complete, even with the parts moved
   away. A half-finished item is resumed, not skipped.
+- **A renamed or moved file is still recognised.** Every MP4 this tool writes
+  carries the item's link in its metadata, so an item not found under its name
+  is looked up by that link among the MP4s in the output directory and one
+  folder below it (deeper when your `--output-template` has more folders) —
+  a file you renamed, sorted into a channel folder, or saved under a title the
+  site has edited since. Only each file's header is read, a few hundred bytes
+  however big the video, and only once per run. A file has to be about as long
+  as the item to count, so a `--from` / `--to` cut of a VOD does not stand in
+  for the whole of it. Files from versions before 4.3.0, which have no link in
+  them, are still recognised by name only. This lookup is not made when the
+  run itself cuts or sorts differently — with `--from` / `--to` / `--length`,
+  `--chapter`, `--split`, or a template using `{quality}` — and the files keep
+  being matched by name as before:
+
+  ```
+  › [1/2] line 1: https://www.twitch.tv/shroud/clip/DelightfulModernSandstormPogChamp-naCORUnyW-uWir2s
+  › Already saved as ~/Videos/funny one.mp4 (recognised by the link in its metadata)
+
+  › [2/2] line 2: https://www.twitch.tv/videos/2963389851
+  › Already saved: ~/Videos/moistcr1tikal - 2026-12-19 - Bodycams then gaming.mp4
+
+  ✓ Done: 0 saved, 2 already present (1 by name, 1 by id), 0 failed (of 2).
+  ```
 - **A failed item does not stop the batch.** The summary at the end lists every
   failure with its reason, and the exit code is `1` if there was any.
 - **Ctrl+C stops the whole batch.** The item underway keeps its pieces and
@@ -963,12 +987,19 @@ one `item` line saying how it went:
 | `status` | string | `saved`, `skipped` (already on disk), `failed` or `stopped` (Ctrl+C) |
 | `file` | string or null | the absolute path of the file written or found; with `--split`, the name the parts are numbered from |
 | `reason` | string or null | why it failed; `null` otherwise |
+| `skippedBy` | string or null | for a skipped item, how the file on disk was recognised: `name` (under the name this run would give it) or `id` (by the link in its metadata, after a rename, a move or a title edited on the site); `null` otherwise |
 
 ```json
-{"event":"item","item":1,"total":2,"id":null,"status":"failed","file":null,"reason":"Twitch has no video 9999999999."}
-{"event":"progress","seconds":0,"totalSeconds":10,"bytes":9391,"estimatedBytes":310135,"ratio":0,"speed":0,"item":2,"id":"2963389851"}
+{"event":"item","item":1,"total":2,"id":null,"status":"failed","file":null,"reason":"Twitch has no video 9999999999.","skippedBy":null}
+{"event":"progress","seconds":0,"totalSeconds":10,"bytes":17508,"estimatedBytes":310135,"ratio":0,"speed":0,"item":2,"id":"2963389851"}
 {"event":"combining","seconds":0,"totalSeconds":10,"bytes":75,"estimatedBytes":310135,"ratio":0,"speed":0,"item":2,"id":"2963389851"}
-{"event":"item","item":2,"total":2,"id":"2963389851","status":"saved","file":"/videos/moistcr1tikal - 2026-12-19 - Bodycams then gaming.mp4","reason":null}
+{"event":"item","item":2,"total":2,"id":"2963389851","status":"saved","file":"/videos/moistcr1tikal - 2026-12-19 - Bodycams then gaming.mp4","reason":null,"skippedBy":null}
+```
+
+And an item found on disk after it was renamed:
+
+```json
+{"event":"item","item":1,"total":1,"id":"DelightfulModernSandstormPogChamp-naCORUnyW-uWir2s","status":"skipped","file":"/videos/funny one.mp4","reason":null,"skippedBy":"id"}
 ```
 
 A single download writes exactly what it always has: no `item` fields and no
@@ -1171,6 +1202,7 @@ src/chapters.js         fitting chapters to a range, and the file ffmpeg reads t
 src/prompt.js           arrow-key list picker and prompts (no dependencies)
 src/cli.js              orchestration, for one item or a batch of them
 src/batch.js            --batch and --all: the list, the order, clip filters, what is already saved
+src/mp4tags.js          an MP4's tags read from its header, to recognise saved files
 src/args.js             argument parsing and the option table
 src/range.js            --from, --to and --length turned into one range
 src/completion.js       bash, zsh and fish completion, generated from that table

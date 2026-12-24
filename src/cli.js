@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
-import { dirname, extname, join } from 'node:path';
+import { dirname, extname, isAbsolute, join, relative, sep } from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
@@ -7,6 +7,8 @@ import { DEFAULT_LIST_LIMIT, HELP_TEXT, parseArgs } from './args.js';
 import {
 	alreadySaved,
 	BULK_CLIP_TEMPLATE,
+	createIdIndex,
+	mediaKey,
 	planClipListing,
 	readBatchList,
 	selectChannelItems,
@@ -43,7 +45,7 @@ import {
 	saveRegistry,
 } from './parts.js';
 import { confirm, input, isInteractive, select } from './prompt.js';
-import { resolveProvider } from './providers/index.js';
+import { PROVIDERS, resolveProvider } from './providers/index.js';
 import {
 	c,
 	error,
@@ -908,7 +910,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	// date and title, and finding it already saved costs no request at all.
 	// A name with {quality} in it has to wait for the playlist.
 	if (batch && !templateUses(options.outputTemplate, 'quality')) {
-		const existing = savedPath(chosen, provider, options, null);
+		const existing = savedPath(chosen, provider, options, null, batch);
 		if (existing) return skipped(existing, chosen, options);
 	}
 
@@ -990,7 +992,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	// The resolved item can name itself differently from its listing entry (a
 	// title edited since, say), so the check is made again with what was fetched.
 	if (batch && requestedName) {
-		const existing = savedPath(media, provider, options, null);
+		const existing = savedPath(media, provider, options, null, batch);
 		if (existing) return skipped(existing, media, options);
 	}
 
@@ -1048,7 +1050,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	if (nameWaitsForQuality) {
 		requestedName = nameFor(variant);
 		if (batch) {
-			const existing = savedPath(media, provider, options, variant);
+			const existing = savedPath(media, provider, options, variant, batch);
 			if (existing) return skipped(existing, media, options);
 		}
 		outputPath = uniquePath(outputDir, requestedName);
@@ -1177,12 +1179,13 @@ function done(code, status, file, media) {
 	return { code, status, file, id: media?.id ?? null };
 }
 
-function skipped(path, media, options) {
+function skipped({ path, by }, media, options) {
 	// A finished --split download is known by its register, the parts having
 	// perhaps been moved away, so that is the file worth naming.
 	if (options.split && !existsSync(path)) info(`Already saved in parts, as recorded in ${registryPath(path)}`);
+	else if (by === 'id') info(`Already saved as ${path} (recognised by the link in its metadata)`);
 	else info(`Already saved: ${path}`);
-	return done(0, 'skipped', path, media);
+	return { ...done(0, 'skipped', path, media), skippedBy: by };
 }
 
 function outputDirFor(media, options) {
@@ -1207,11 +1210,43 @@ function nameOf(media, provider, options, variant) {
  * Where this item would be saved, if it already is. The name is the one a
  * download would ask for — the default is built from channel, date and title,
  * a template expands the same way — so a re-run finds exactly what the last
- * run wrote, and a file somebody renamed is simply fetched again.
+ * run wrote.
+ *
+ * Failing that, a batch looks for a file tagged with this item's link: one
+ * renamed or moved since, or saved under a title the site has edited since.
+ * Resolves `{ path, by }`, by being "name" or "id", or null.
  */
-function savedPath(media, provider, options, variant) {
-	const { path } = placeOutput(outputDirFor(media, options), nameOf(media, provider, options, variant));
-	return alreadySaved(path, { split: Boolean(options.split) }) ? path : null;
+function savedPath(media, provider, options, variant, batch = null) {
+	const { path, dir } = placeOutput(outputDirFor(media, options), nameOf(media, provider, options, variant));
+	if (alreadySaved(path, { split: Boolean(options.split) })) return { path, by: 'name' };
+
+	if (!batch?.idIndex) return null;
+	const key = mediaKey(provider, media);
+	if (!key) return null;
+	// Searched from the output directory the user chose, before --channel-dir
+	// adds the channel's folder, and as deep as this item's own folder is — at
+	// least one level, so a file moved into a channel folder, or out of one, is
+	// found either way.
+	let root = resolveOutputDir({ dir: options.dir, envDir: process.env.ANY_DL_DIR });
+	let rel = relative(root, dir);
+	if (rel.startsWith('..') || isAbsolute(rel)) {
+		root = dir;
+		rel = '';
+	}
+	const depth = Math.max(1, rel.split(sep).filter(Boolean).length);
+	const found = batch.idIndex.find(root, depth, key, media.durationSec ?? null);
+	return found ? { path: found, by: 'id' } : null;
+}
+
+/**
+ * Whether a batch may recognise files by the link in their tags. Not when the
+ * files are cut differently from what this run would make: a --from/--to range
+ * or a chapter carries the same link as the whole VOD, a template with
+ * {quality} keeps one file per quality on purpose, and a --split download is
+ * finished only when its register says so.
+ */
+function matchesById(options, { from, to }) {
+	return !options.split && from == null && to == null && !options.chapters?.length && !templateUses(options.outputTemplate, 'quality');
 }
 
 /**
@@ -1302,6 +1337,9 @@ async function runBatch(options) {
 	// download that does not fit fails, and no picker is ever drawn.
 	const itemOptions = { ...options, yes: true };
 	const json = options.progress === 'json';
+	// One scan of the output directory per run, made only once an item is not
+	// found by name, and shared by every item after it.
+	const idIndex = matchesById(options, { from, to }) ? createIdIndex({ providers: PROVIDERS }) : null;
 
 	// Clip titles repeat, so in bulk a clip's name carries its id, or the second
 	// "LOL" of an evening would be taken for the first and skipped. A template
@@ -1351,7 +1389,7 @@ async function runBatch(options) {
 				const result = await downloadMedia(media, provider, itemOptions, {
 					from,
 					to,
-					batch: { index: index + 1, shouldStop: () => stopping },
+					batch: { index: index + 1, shouldStop: () => stopping, idIndex },
 				});
 
 				if (result.status === 'stopped' || result.status === 'cancelled') {
@@ -1360,7 +1398,7 @@ async function runBatch(options) {
 				} else if (result.status === 'no-space') {
 					outcome = { label: item.label, status: 'failed', reason: 'not enough disk space for the next part', file: result.file, id: result.id };
 				} else {
-					outcome = { label: item.label, status: result.status, file: result.file, id: result.id };
+					outcome = { label: item.label, status: result.status, file: result.file, id: result.id, skippedBy: result.skippedBy ?? null };
 				}
 			} catch (err) {
 				const reason = err?.name === 'UserFacingError' ? err.message : String(err?.message ?? err);
@@ -1385,6 +1423,7 @@ async function runBatch(options) {
 						status: outcome.status,
 						file: outcome.file ?? null,
 						reason: outcome.reason ?? null,
+						skippedBy: outcome.skippedBy ?? null,
 					})}\n`
 				);
 			}
