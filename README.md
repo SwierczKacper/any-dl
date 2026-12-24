@@ -27,23 +27,23 @@ any-dl https://www.twitch.tv/videos/2832871456
 ```
 
 ```
-› LAST DANCE GTA RP - STREFA.RP [DAY 1]| !sklep !skins !holy !swap !steel
-› 2026-08-07 19:28 · 08:07:45 · Just Chatting · 87,544 views
-› File:    xmerghani - 2026-08-07 - LAST DANCE GTA RP - STREFA.RP [DAY 1].mp4
+› GTA VI MARATHON: MRGH & NEEX [DAY 8]
+› 2026-11-25 14:06 · 01:59:21 · Grand Theft Auto VI (GTA) · 81,125 views
+› File:    ~/Videos/xmerghani - 2026-11-25 - GTA VI MARATHON MRGH & NEEX [DAY 8].mp4
 
-? Select quality (82.7 GB free) — ↑/↓ move, Enter select, q quit
-❯ 1080p60  1920x1080  8.66 Mbps    ~29.5 GB   (recommended)
-  720p60   1280x720   3.33 Mbps    ~11.4 GB
-  480p30   852x480    1.34 Mbps     ~4.6 GB
-  360p30   640x360    0.63 Mbps     ~2.1 GB
-  160p30   284x160    0.23 Mbps   ~802.4 MB
+? Select quality (12.3 GB free) — ↑/↓ move, Enter select, q quit
+❯ 1080p60  1920x1080  8.89 Mbps     ~7.4 GB   — not enough space
+  720p60   1280x720   3.33 Mbps     ~2.8 GB
+  480p30   852x480    1.34 Mbps     ~1.1 GB
+  360p30   640x360    0.63 Mbps   ~537.8 MB
+  160p30   284x160    0.23 Mbps   ~196.3 MB
 ```
 
 Pick one with a single keypress and it starts, showing what it is actually doing:
 
 ```
-  █████████░░░░░░░░░░░░░░░   35.6%   ETA 00:00:43
-  00:21:22 / 01:00:00   1.2 GB / ~3.4 GB   89.0 MB/s
+  █████████░░░░░░░░░░░░░░░   36.2%   ETA 00:00:34
+  00:43:11 / 01:59:21   87.3 MB / ~241.2 MB   3.0 MB/s
 ```
 
 Or give it a site and a channel name, and choose from that channel's recent
@@ -56,11 +56,10 @@ any-dl kick xmerghani
 ```
 › Fetching VODs for xmerghani…
 ? Select a VOD — ↑/↓ move, Enter select, c clips, q quit
-❯ REKRUTACJA NOWYCH KELENEREK - STREFA.RP [DAY 2] | !sklep !skins !holy !swap !steel  (05:01:01)
-    2026-08-08 19:30 · 05:01:01 · Just Chatting · 68,603 views
-  LAST DANCE GTA RP - STREFA.RP [DAY 1]| !sklep !skins !holy !swap !steel  (08:07:45)
-  MECCHA CAMELEON NA DELEGACJI | !sklep !skins !holy !swap !steel  (01:59:29)
-  WIELKI UPDATE DO GOLFA - BITWA STREAMERÓW | !sklep !skins !holy !swap !steel  (01:45:05)
+❯ 🔥WIELKI FINAŁ🔥GTA VI MARATHON: MRGH & NEEX [DAY 10]  (43:49:42)
+    2026-11-26 02:59 · 43:49:42 · Grand Theft Auto VI (GTA) · 127,411 views
+  GTA VI MARATHON: MRGH & NEEX [DAY 8]  (10:52:10)
+  GTA VI MARATHON: MRGH & NEEX [DAY 8]  (01:59:21)
 ```
 
 Press `c` in that list to swap between the channel's VODs and its clips.
@@ -76,20 +75,20 @@ Name the site first when you are giving a channel rather than a link, since a
 name on its own does not say where it lives:
 
 ```bash
-any-dl twitch ewroon --list -n 3
+any-dl twitch moistcr1tikal --list -n 3
 ```
 
 ```
-› Fetching VODs for ewroon…
- 1. [EN/ES CC]🔥MECCHA CHAMELEON MEGA LOBBY🔥!G4 !holy !flashskins VODY na !yt
-    2026-07-31 19:21 · 04:12:43 · Just Chatting · 246,011 views
-    https://www.twitch.tv/videos/2833699373
- 2. [EN/ES CC]🔥EKIPOWY DZIEN GOLFOWY🔥!G4 !holy !flashskins VODY na !yt
-    2026-07-30 19:21 · 06:05:40 · Just Chatting · 294,026 views
-    https://www.twitch.tv/videos/2832871456
- 3. [EN/ES CC]🔥EKIPOWY DZIEN Z QSMP🔥!G4 !holy !flashskins VODY na !yt
-    2026-07-29 19:22 · 06:10:27 · Just Chatting · 327,085 views
-    https://www.twitch.tv/videos/2832056864
+› Fetching VODs for moistcr1tikal…
+ 1. Castlevania 2
+    2026-12-22 04:20 · 03:20:03 · Castlevania II: Simon's Quest · 34,797 views
+    https://www.twitch.tv/videos/2965538606
+ 2. Bodycams then gaming
+    2026-12-19 21:49 · 04:50:46 · Just Chatting · 58,154 views
+    https://www.twitch.tv/videos/2963389851
+ 3. PoE 2 Getting to Endgame #sponsored
+    2026-12-18 03:18 · 04:12:08 · Path of Exile 2 · 45,300 views
+    https://www.twitch.tv/videos/2961781033
 ```
 
 > **Not affiliated with Kick or Twitch.** Please read
@@ -112,7 +111,7 @@ What is already planned — more sites among other things — is listed in the
 [roadmap](ROADMAP.md). Asking for something is the quickest way to move it up.
 
 If it stops working entirely, that is worth reporting too — neither site offers
-a public API for this, and Kick has broken once already.
+a public API for this, and Kick has broken twice already.
 
 ---
 
@@ -126,6 +125,7 @@ a public API for this, and Kick has broken once already.
 - [Troubleshooting](#troubleshooting)
 - [FAQ](#faq)
 - [Legal & disclaimer](#️-legal--disclaimer)
+- [Contributing](#contributing)
 - [License](#license)
 
 ---
@@ -174,6 +174,9 @@ This one:
   period), or a file of links with `--batch`. What is already saved is
   skipped, so running the same command again fetches only what is new, and
   one broken link does not stop the rest
+- **Records a channel while it is live** with `--live`, Twitch adverts left
+  out, saving an MP4 when the stream ends or you press Ctrl+C; `--wait` starts
+  it as soon as the channel goes live
 - **Takes a stream bigger than your disk in parts** with `--split`, and when
   the free space changes halfway, `--replan` re-cuts only the parts still to
   come
@@ -185,7 +188,7 @@ This one:
 | Tool | Why it's needed | Install |
 | --- | --- | --- |
 | **Node.js ≥ 18** | runtime | [nodejs.org](https://nodejs.org) |
-| **ffmpeg** | downloads the HLS stream and writes the MP4 | comes with `npm install` — see below |
+| **ffmpeg** | writes the MP4 from the downloaded stream, without re-encoding | comes with `npm install` — see below |
 | **Chrome / Chromium** | **Kick only.** Its API sits behind Cloudflare, which rejects non-browser clients | `apt install chromium-browser`, or any Chrome / Brave / Edge you already have (on Windows, Edge comes with the system) |
 
 Twitch needs no browser — its API answers an ordinary request — so if Twitch is
@@ -310,10 +313,11 @@ are completed too. There is no PowerShell completion yet.
 ## Usage
 
 ```
-any-dl <url|channel|id> [options]
+any-dl [site] <url|channel|id> [options]
 ```
 
-Run it with no arguments at all and it will ask for a link or channel name.
+Run it with no arguments at all and it will ask for a link or channel name; with
+no terminal to ask on, it prints the help and exits with `1`.
 
 ### What you can pass as a target
 
@@ -386,9 +390,9 @@ export ANY_DL_PROVIDER=twitch
 | `--connections <n>` | how many pieces to fetch at once, 1–16 (default: 8) |
 | `--split <size>` | save as several files: `2h`, `10GB`, `auto` to fit the free disk, or `chapters` for one file per game played (Twitch) |
 | `--replan` | with `--split` by time: re-cut only the parts not yet saved to the `--split` given now (`auto`: the space free now); finished parts and their files are untouched — see the [FAQ](#faq) |
-| `-y, --yes` | no prompts: takes the best quality, and fails rather than asking if it will not fit |
-| `--json` | print metadata + the direct stream URL to stdout instead of downloading; with `--list`, prints the whole listing as JSON |
-| `--progress <mode>` | `auto` (default), `json` for NDJSON on stdout, or `none` |
+| `-y, --yes` | no prompts: takes the best quality, fails rather than asking if it will not fit, and fails rather than asking which site a bare channel name means |
+| `--json` | print metadata + the direct stream URL to stdout instead of downloading; with `--list`, prints the whole listing as JSON; with `--live`, describes the broadcast — see [Driving it from another program](#driving-it-from-another-program) |
+| `--progress <m>` | `auto` (default), `json` for NDJSON on stdout, or `none` |
 | `--no-progress` | alias for `--progress none` |
 | `--completion <shell>` | print a Tab completion script for `bash`, `zsh` or `fish` ([how to install it](#tab-completion)) |
 | `-h, --help` / `-v, --version` | help / version |
@@ -678,17 +682,9 @@ keyboard when the stream starts. Ctrl+C while waiting simply stops.
 
 `--json` and `--qualities` work with `--live` too, describing the broadcast
 under way. `--from`, `--to`, `--length`, `--chapter`, `--split`, `--clips`,
-`--list`, `--all` and `--batch` need a finished video and cannot be combined with `--live`; once the
-broadcast is over, its VOD can be downloaded with all of them.
-
-### Exit codes
-
-| Code | Meaning |
-| --- | --- |
-| `0` | success; with `--live`, also a recording stopped with Ctrl+C, since the file is saved |
-| `1` | error (bad arguments, VOD unavailable, channel not live, ffmpeg failure, …); with `--batch` or `--all`, at least one item failed |
-| `130` | cancelled by the user (Ctrl+C, `q` in a picker, or "no" at a prompt); with `--live`, Ctrl+C while waiting or before anything was recorded |
-| `75` | stopped because the disk is full (`--split`), or nearly full (`--live`, which saves what it has first); free space and run it again |
+`--list`, `--all` and `--batch` need a finished video and cannot be combined
+with `--live`; once the broadcast is over, its VOD can be downloaded with all
+of them.
 
 ### Choosing a quality
 
@@ -840,15 +836,19 @@ Three things make this usable as a backend rather than only at a prompt.
 
 Every item, wherever it came from, is described by the same fields:
 
-| Field | Meaning |
-| --- | --- |
-| `schemaVersion` | bumped only when a field is removed or changes meaning |
-| `provider` | which site it came from: `kick` or `twitch` |
-| `kind` | `vod` or `clip`; `live` for a broadcast under way (`--live --json`) |
-| `id` | the site's own identifier for the item |
-| `channel` | the account it belongs to |
-| `title`, `startTime`, `durationSec`, `views`, `category` | as shown in the listing |
-| `webUrl` | the page a person would open |
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `schemaVersion` | number | currently `1`; bumped only when a field is removed or changes meaning, never when one is added |
+| `provider` | string | which site it came from: `kick` or `twitch` |
+| `kind` | string | `vod` or `clip`; `live` for a broadcast under way (`--live --json`) |
+| `id` | string | the site's own identifier for the item |
+| `channel` | string | the account it belongs to |
+| `title` | string | the title as the site gives it, chat commands and all |
+| `startTime` | string or null | when it started (a clip: when it was made), in UTC, e.g. `"2026-12-22T03:20:20Z"` |
+| `durationSec` | number or null | its length in seconds; `null` for a live broadcast, or when the site does not say |
+| `views` | number | view count, `0` when the site does not say; for `live`, the number watching now |
+| `category` | string or null | the game or category |
+| `webUrl` | string | the page a person would open |
 
 **A channel listing as JSON**, for polling a channel for new streams:
 
@@ -866,11 +866,18 @@ cheap enough to poll.
 any-dl <url> --json
 ```
 
-That adds `sourceUrl`, `selectedQuality`, `availableQualities` and
-`chapters`: what was played and when, as `{ "title", "startSec", "durationSec" }`
-measured against the whole VOD. It is always an array, empty for a Kick VOD, a
-clip, or a Twitch VOD that stayed on one game — Twitch only marks a broadcast up
-when the game changes.
+That adds four fields to the ones above:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `sourceUrl` | string | the stream to hand to a player or to ffmpeg: the variant's media playlist, or a clip's MP4 |
+| `selectedQuality` | string | the variant `--quality` picks (`best` without it), e.g. `"1080p60"`; `"original"` for a clip served as one file |
+| `availableQualities` | array of strings | every variant on offer, best first; empty for a clip served as one file |
+| `chapters` | array of objects | what was played and when, as `{ "title", "startSec", "durationSec" }` |
+
+`chapters` is measured against the whole VOD. It is always an array, empty for
+a Kick VOD, a clip, a live broadcast, or a Twitch VOD that stayed on one game —
+Twitch only marks a broadcast up when the game changes.
 
 ```json
 "chapters": [
@@ -888,12 +895,13 @@ that serves a single file gives an empty `availableQualities` and
 **Progress as NDJSON on stdout**, one object per line, roughly twice a second:
 
 ```bash
-any-dl <url> -q 720p60 --yes --progress json
+any-dl <url> --from 0 --to 30 -q 720p60 --yes --progress json
 ```
 
 ```json
-{"event":"progress","seconds":28.288,"totalSeconds":30,"bytes":524336,"estimatedBytes":862500,"ratio":0.94293,"speed":11.5}
-{"event":"combining","seconds":12.0,"totalSeconds":30,"bytes":210411,"estimatedBytes":862500,"ratio":0.4,"speed":48.2}
+{"event":"progress","seconds":10,"totalSeconds":30,"bytes":7645324,"estimatedBytes":11921794,"ratio":0.33333,"speed":8.984725965858042}
+{"event":"progress","seconds":20,"totalSeconds":30,"bytes":10923678,"estimatedBytes":11921794,"ratio":0.66667,"speed":12.38390092879257}
+{"event":"combining","seconds":0,"totalSeconds":30,"bytes":48,"estimatedBytes":11921794,"ratio":0,"speed":0}
 ```
 
 A stream is fetched and then combined into the MP4, and the two phases report
@@ -903,16 +911,35 @@ so a reader that only knows `progress` should ignore other events rather than
 treat them as one run — otherwise the ratio appears to restart. Clips are a
 single file and emit `progress` only.
 
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `event` | string | `progress` or `combining`; the other events are below |
+| `seconds` | number | how much of the requested range has been written, in seconds of video |
+| `totalSeconds` | number or null | the length of the requested range; `null` while recording live |
+| `bytes` | number | bytes written so far in this phase |
+| `estimatedBytes` | number or null | the expected size, from the playlist's advertised bitrate (when combining a live recording, the size recorded); `null` while recording live or when unknown |
+| `ratio` | number or null | `0` to `1`, rounded to five places; `null` when there is no total to measure against |
+| `speed` | number | seconds of video per second of waiting (a multiple of realtime), not rounded |
+
 With `--batch` or `--all`, every `progress` and `combining` line also carries
 `item` — its position in the batch, counting from 1 — and `id`, the VOD or clip
 id, so lines from different items can be told apart. Each item then ends with
-one `item` line saying how it went; `status` is `saved`, `skipped` (already on
-disk), `failed` (with the `reason`) or `stopped` (Ctrl+C):
+one `item` line saying how it went:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `item` | number | its position in the batch, counting from 1 |
+| `total` | number | how many items the batch has |
+| `id` | string or null | the VOD or clip id; `null` when the item failed before it was identified |
+| `status` | string | `saved`, `skipped` (already on disk), `failed` or `stopped` (Ctrl+C) |
+| `file` | string or null | the absolute path of the file written or found; with `--split`, the name the parts are numbered from |
+| `reason` | string or null | why it failed; `null` otherwise |
 
 ```json
-{"event":"progress","seconds":0,"totalSeconds":10,"bytes":15851,"estimatedBytes":363774,"ratio":0,"speed":0,"item":3,"id":"2963322763"}
-{"event":"item","item":2,"total":3,"id":null,"status":"failed","file":null,"reason":"Twitch has no video 9999999999."}
-{"event":"item","item":3,"total":3,"id":"2963322763","status":"saved","file":"/home/me/Videos/xqc - 2026-12-19 - 🫀CLICK🫀LIVE🫀DRAMA🫀NEWS🫀VIDEOS🫀BUILDING GOTY🫀LIVE🫀A TRUE WORK🫀OF ART🫀IN THE.mp4","reason":null}
+{"event":"item","item":1,"total":2,"id":null,"status":"failed","file":null,"reason":"Twitch has no video 9999999999."}
+{"event":"progress","seconds":0,"totalSeconds":10,"bytes":9391,"estimatedBytes":310135,"ratio":0,"speed":0,"item":2,"id":"2963389851"}
+{"event":"combining","seconds":0,"totalSeconds":10,"bytes":75,"estimatedBytes":310135,"ratio":0,"speed":0,"item":2,"id":"2963389851"}
+{"event":"item","item":2,"total":2,"id":"2963389851","status":"saved","file":"/videos/moistcr1tikal - 2026-12-19 - Bodycams then gaming.mp4","reason":null}
 ```
 
 A single download writes exactly what it always has: no `item` fields and no
@@ -920,22 +947,49 @@ A single download writes exactly what it always has: no `item` fields and no
 
 With `--live`, `progress` lines keep the same fields, with what cannot be known
 left `null` — there is no total, so `totalSeconds`, `estimatedBytes` and
-`ratio` are null — and add `live: true`, `advertSeconds` and `missedSeconds`.
-An `advert` line follows each advert left out, a `missed` line each stretch of
-the broadcast that could not be fetched, and with `--wait` a `waiting` line
-comes before each check. `--live --json` describes the broadcast with
-`kind: "live"`, its id, `durationSec: null` and `views` as the number watching:
+`ratio` are null — and add three more:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `live` | boolean | always `true`; present only on a recording's `progress` lines |
+| `advertSeconds` | number | adverts left out so far, in seconds |
+| `missedSeconds` | number | broadcast that passed while it could not be fetched, in seconds |
+
+and three events of their own:
+
+| Event | Fields | When |
+| --- | --- | --- |
+| `advert` | `seconds` | after each advert left out, with its length |
+| `missed` | `seconds`, `reason` | after each stretch that could not be fetched; `reason` is `window` (it left the playlist before it could be fetched, as after a lost connection) or `failed` (a piece kept failing) |
+| `waiting` | `provider`, `channel`, `nextCheckSec` | with `--wait`, once before each check while the channel is not live |
+
+When the recording stops, it is combined into the MP4 with `combining` lines as
+usual.
 
 ```json
-{"event":"waiting","provider":"twitch","channel":"xqc","nextCheckSec":60}
-{"event":"progress","seconds":28,"totalSeconds":null,"bytes":1010124,"estimatedBytes":null,"ratio":null,"speed":2.426,"live":true,"advertSeconds":0,"missedSeconds":0}
+{"event":"waiting","provider":"twitch","channel":"moistcr1tikal","nextCheckSec":60}
 {"event":"advert","seconds":30.235}
+{"event":"progress","seconds":10,"totalSeconds":null,"bytes":366788,"estimatedBytes":null,"ratio":null,"speed":0.26,"live":true,"advertSeconds":30.235,"missedSeconds":0}
 ```
+
+`--live --json` describes the broadcast with the fields of `--json`:
+`kind: "live"`, the broadcast's id, `startTime` when it went live,
+`durationSec: null`, `views` as the number watching, `webUrl` the channel page
+and `chapters` empty.
 
 Parse this rather than the human-readable display, which is free to change. In
 `--progress json` mode nothing else is written to stdout, so the stream is safe
-to read line by line. Exit codes are listed [above](#exit-codes), and errors go
+to read line by line. Exit codes are listed [below](#exit-codes), and errors go
 to stderr.
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | success; with `--live`, also a recording stopped with Ctrl+C, since the file is saved |
+| `1` | error (bad arguments, VOD unavailable, channel not live, ffmpeg failure, no target and no terminal to ask for one, …); with `--batch` or `--all`, at least one item failed |
+| `75` | stopped because the disk is full (`--split`), or nearly full (`--live`, which saves what it has first); free space and run it again |
+| `130` | cancelled by the user (Ctrl+C, `q` in a picker, or "no" at a prompt); with `--batch` or `--all`, Ctrl+C part way; with `--live`, Ctrl+C while waiting or before anything was recorded |
 
 ---
 
@@ -1027,12 +1081,14 @@ there.
 **This needs roughly twice the final size while it runs**, since the pieces and
 the MP4 built from them are on disk together until the last moment. The picker
 and the space check both account for that, so a quality that would not survive
-the assembly is flagged before it starts rather than two thirds of the way in. Progress is the count of what has been written against the duration you
-asked for, so the percentage and ETA are real rather than guessed.
+the assembly is flagged before it starts rather than two thirds of the way in.
+
+Progress is the count of what has been written against the duration you asked
+for, so the percentage and ETA are real rather than guessed.
 
 ```
-  █████████░░░░░░░░░░░░░░░   35.6%   ETA 00:00:43
-  00:21:22 / 01:00:00   1.2 GB / ~3.4 GB   89.0 MB/s
+  █████████░░░░░░░░░░░░░░░   36.2%   ETA 00:00:34
+  00:43:11 / 01:59:21   87.3 MB / ~241.2 MB   3.0 MB/s
 ```
 
 When the last piece has arrived, the local file is copied into its MP4 container
@@ -1077,17 +1133,20 @@ src/browser.js          Chrome detection + reading the Cloudflare-protected API
 src/hls.js              master playlist parsing and quality selection
 src/segments.js         media playlist parsing and range selection
 src/downloader.js       fetching segments, in order, with resume and retry
-src/ffmpeg.js          ffmpeg detection, remux, progress parsing
-src/chapters.js        fitting chapters to a range, and the file ffmpeg reads them from
-src/prompt.js          arrow-key list picker and prompts (no dependencies)
-src/cli.js             orchestration, for one item or a batch of them
-src/batch.js           --batch and --all: the list, the order, clip filters, what is already saved
-src/args.js            argument parsing and the option table
-src/range.js           --from, --to and --length turned into one range
-src/completion.js      bash, zsh and fish completion, generated from that table
-src/ui.js              colours and formatting
-src/naming.js          file names: the default, --output and --output-template
-src/util.js            sanitising, timecodes, date handling
+src/live.js             --live: polling a live playlist, leaving adverts out
+src/parts.js            --split planning, --replan and the parts register
+src/lock.js             one run per output file, so two cannot corrupt each other
+src/ffmpeg.js           ffmpeg detection, remux, progress parsing
+src/chapters.js         fitting chapters to a range, and the file ffmpeg reads them from
+src/prompt.js           arrow-key list picker and prompts (no dependencies)
+src/cli.js              orchestration, for one item or a batch of them
+src/batch.js            --batch and --all: the list, the order, clip filters, what is already saved
+src/args.js             argument parsing and the option table
+src/range.js            --from, --to and --length turned into one range
+src/completion.js       bash, zsh and fish completion, generated from that table
+src/ui.js               colours and formatting
+src/naming.js           file names: the default, --output and --output-template
+src/util.js             sanitising, timecodes, date handling
 ```
 
 ---
@@ -1147,7 +1206,10 @@ the change carry the old ids and no longer resolve; open the VOD on Kick again
 for its current link.
 
 **Does this work on live streams?**
-No — this is for finished VODs and clips.
+Yes, with `--live`: it records from the moment you run it until the stream ends
+or you press Ctrl+C, and `--wait` starts it when the channel goes live. See
+[Recording a live stream](#recording-a-live-stream). Once the broadcast is
+over, its VOD downloads like any other.
 
 **Does it download chat?**
 No. It is on the [roadmap](ROADMAP.md) as an idea worth investigating, not as
@@ -1381,8 +1443,8 @@ respective owners and are used here only to describe what this software
 interoperates with.
 
 **This software is provided for personal, lawful use only.** It is a convenience
-wrapper around ffmpeg: it reads publicly accessible metadata and passes a publicly
-accessible stream URL to ffmpeg. It contains **no DRM circumvention**, does not
+tool around ffmpeg: it reads publicly accessible metadata, fetches a publicly
+accessible stream, and has ffmpeg copy it into an MP4. It contains **no DRM circumvention**, does not
 bypass authentication, paywalls, subscriptions, or any access control, and cannot
 access private, unlisted, or subscriber-only content.
 
