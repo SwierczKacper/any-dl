@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.7.0
 
 - **`--length <time>`: a cut by its length.** `--from 1:48:52 --length 90s`
   is `--from 1:48:52 --to 1:50:22` without the arithmetic. It takes a timecode
