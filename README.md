@@ -662,7 +662,9 @@ and after Ctrl+C:
   viewer gets a preroll, so a Twitch recording usually begins with a message
   that one is being left out. Kick has not been seen to insert any.
 - **The length is unknown while it runs**, so instead of a bar and an ETA the
-  display shows how much has been recorded, its size and the rate.
+  display shows how much has been recorded, its size and the rate. Combining
+  the recording afterwards does get a bar and an ETA: by then the length is
+  known.
 - **The file stays playable if anything goes wrong.** Pieces are only ever
   appended whole to `<name>.mp4.part`, an MPEG-TS that any player opens and that
   `ffmpeg -i "<name>.mp4.part" -c copy "<name>.mp4"` turns into an MP4. If the
@@ -909,7 +911,9 @@ separately: `progress` while the pieces are arriving, then `combining` for the
 pass that writes the file. Both carry the same fields and each counts from zero,
 so a reader that only knows `progress` should ignore other events rather than
 treat them as one run — otherwise the ratio appears to restart. Clips are a
-single file and emit `progress` only.
+single file and emit `progress` only. The `combining` ratio is measured against
+the length of what was fetched, so it is a number for a whole VOD as well as for
+a `--from`/`--to` range (4.7.2 and earlier left it `null` without a range).
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -964,7 +968,8 @@ and three events of their own:
 | `waiting` | `provider`, `channel`, `nextCheckSec` | with `--wait`, once before each check while the channel is not live |
 
 When the recording stops, it is combined into the MP4 with `combining` lines as
-usual.
+usual. Those do carry `totalSeconds` and `ratio`, since the recorded length is
+known by then.
 
 ```json
 {"event":"waiting","provider":"twitch","channel":"moistcr1tikal","nextCheckSec":60}

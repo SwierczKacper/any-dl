@@ -149,6 +149,40 @@ test('a stream is fetched, remuxed from the local pieces and cleaned up after', 
 	});
 });
 
+test('combining a whole VOD reports a ratio, measured against what was fetched', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const lines = [];
+		const originalOut = process.stdout.write;
+		// Only the progress lines: the test runner reports over stdout as well.
+		process.stdout.write = (chunk, ...rest) => {
+			if (typeof chunk === 'string' && chunk.startsWith('{"event"')) {
+				lines.push(chunk);
+				return true;
+			}
+			return originalOut.call(process.stdout, chunk, ...rest);
+		};
+		let result;
+		try {
+			result = await downloadMedia(vod(site.base), provider, site.options('--progress', 'json'), { from: null, to: null });
+		} finally {
+			process.stdout.write = originalOut;
+		}
+
+		assert.equal(result.code, 0);
+		const combining = lines
+			.join('')
+			.split('\n')
+			.filter(Boolean)
+			.map((line) => JSON.parse(line))
+			.filter((event) => event.event === 'combining');
+		assert.ok(combining.length > 0, 'a combining line was written');
+		// No --from or --to means no range for ffmpeg: the ratio used to stay null
+		// here, leaving the bar empty and no ETA, although the length was known.
+		assert.equal(combining.at(-1).totalSeconds, SEGMENTS * 10);
+		assert.equal(combining.at(-1).ratio, 1);
+	});
+});
+
 test('a range fetches only the segments it touches and trims the first one locally', { skip: SKIP }, async () => {
 	await withSite(async (site) => {
 		const result = await downloadMedia(vod(site.base), provider, site.options(), { from: 15, to: 35 });

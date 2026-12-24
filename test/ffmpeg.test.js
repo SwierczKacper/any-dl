@@ -84,6 +84,13 @@ test('buildArgs only adds faststart when asked', () => {
 const FFMPEG = findFfmpeg();
 const SKIP_INTEGRATION = FFMPEG ? false : 'requires ffmpeg on PATH';
 
+/** A temporary folder removed when the test ends, however it ends: early returns included. */
+function scratchDir(t) {
+	const dir = mkdtempSync(join(tmpdir(), 'any-dl-ffmpeg-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	return dir;
+}
+
 function makeSampleVideo(dir) {
 	const path = join(dir, 'sample.mp4');
 	const result = spawnSync(
@@ -94,8 +101,8 @@ function makeSampleVideo(dir) {
 	return result.status === 0 ? path : null;
 }
 
-test('download reports how much it actually wrote', { skip: SKIP_INTEGRATION, timeout: 60_000 }, async () => {
-	const dir = mkdtempSync(join(tmpdir(), 'any-dl-ffmpeg-'));
+test('download reports how much it actually wrote', { skip: SKIP_INTEGRATION, timeout: 60_000 }, async (t) => {
+	const dir = scratchDir(t);
 	const source = makeSampleVideo(dir);
 	if (!source) return; // this ffmpeg build cannot produce the fixture
 
@@ -119,8 +126,8 @@ function readChapters(path) {
 	return chapters;
 }
 
-test('download writes the chapters it is given into the file', { skip: SKIP_INTEGRATION, timeout: 60_000 }, async () => {
-	const dir = mkdtempSync(join(tmpdir(), 'any-dl-ffmpeg-'));
+test('download writes the chapters it is given into the file', { skip: SKIP_INTEGRATION, timeout: 60_000 }, async (t) => {
+	const dir = scratchDir(t);
 	const source = makeSampleVideo(dir);
 	if (!source) return;
 
@@ -139,8 +146,8 @@ test('download writes the chapters it is given into the file', { skip: SKIP_INTE
 	assert.deepEqual(readChapters(output), ['0-1 Warm-up; #1', '1-3 Main = game']);
 });
 
-test('download leaves the chapters out when there are none', { skip: SKIP_INTEGRATION, timeout: 60_000 }, async () => {
-	const dir = mkdtempSync(join(tmpdir(), 'any-dl-ffmpeg-'));
+test('download leaves the chapters out when there are none', { skip: SKIP_INTEGRATION, timeout: 60_000 }, async (t) => {
+	const dir = scratchDir(t);
 	const source = makeSampleVideo(dir);
 	if (!source) return;
 
@@ -169,8 +176,8 @@ test('buildArgs adds no chapters input without a chapters file', () => {
 	assert.ok(!args.includes('-map_chapters'));
 });
 
-test('download reports ~0 seconds when the range yields no frames', { skip: SKIP_INTEGRATION, timeout: 60_000 }, async () => {
-	const dir = mkdtempSync(join(tmpdir(), 'any-dl-ffmpeg-'));
+test('download reports ~0 seconds when the range yields no frames', { skip: SKIP_INTEGRATION, timeout: 60_000 }, async (t) => {
+	const dir = scratchDir(t);
 	const source = makeSampleVideo(dir);
 	if (!source) return;
 
@@ -229,8 +236,8 @@ function readDuration(path) {
 	return match ? Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) : null;
 }
 
-test('Ctrl+C during a download leaves a playable file', { skip: SKIP_INTEGRATION, timeout: 60_000 }, async () => {
-	const dir = mkdtempSync(join(tmpdir(), 'any-dl-ffmpeg-'));
+test('Ctrl+C during a download leaves a playable file', { skip: SKIP_INTEGRATION, timeout: 60_000 }, async (t) => {
+	const dir = scratchDir(t);
 	const source = join(dir, 'source.ts');
 	const made = spawnSync(
 		FFMPEG,
@@ -277,7 +284,6 @@ test('Ctrl+C during a download leaves a playable file', { skip: SKIP_INTEGRATION
 	} finally {
 		server.closeAllConnections?.();
 		await new Promise((resolve) => server.close(resolve));
-		rmSync(dir, { recursive: true, force: true });
 	}
 });
 

@@ -157,7 +157,17 @@ function toChoices(items) {
 /** Returned by the picker when the user asked for the other list instead. */
 const SWITCH_KIND = Symbol('switch kind');
 
-/** Resolve the CLI target into a single VOD/clip, prompting when needed. */
+/**
+ * Returned by resolveMedia once --list has printed the listing. It is kept
+ * apart from null, which means the picker was cancelled: the first is a
+ * success, the second exits 130.
+ */
+const LISTED = Symbol('listed');
+
+/**
+ * Resolve the CLI target into a single VOD/clip, prompting when needed.
+ * Returns LISTED after --list, and null when the picker was cancelled.
+ */
 async function resolveMedia(target, provider, options) {
 	if (target.type === 'video') return provider.getVideo(target.id, { channel: target.channel });
 	if (target.type === 'clip') return provider.getClip(target.id);
@@ -193,7 +203,7 @@ async function resolveMedia(target, provider, options) {
 				// Same shape as a single --json result, minus the stream URL, which
 				// would mean fetching every playlist just to list them.
 				process.stdout.write(`${JSON.stringify(listingToJson(items, provider), null, 2)}\n`);
-				return null;
+				return LISTED;
 			}
 
 			for (const [index, item] of items.entries()) {
@@ -201,7 +211,7 @@ async function resolveMedia(target, provider, options) {
 					`${String(index + 1).padStart(2)}. ${item.title}\n    ${describeMedia(item)}\n    ${provider.webUrl(item)}\n`
 				);
 			}
-			return null;
+			return LISTED;
 		}
 
 		if (options.batch) {
@@ -486,6 +496,10 @@ async function downloadStream({
 		output: outputPath,
 		from: leadingSeconds > 0 ? leadingSeconds : null,
 		to: sliceSeconds > 0 && (from != null || to != null) ? leadingSeconds + sliceSeconds : null,
+		// The length of what was fetched, so a whole VOD — no --from or --to, and
+		// so no range for ffmpeg to measure against — still gets a ratio and an
+		// ETA. It only feeds the progress; it is not passed to ffmpeg.
+		durationSec: fetched.seconds || null,
 		faststart,
 		metadata,
 		chapters,
@@ -860,7 +874,10 @@ export async function run(argv) {
 
 	const chosen = await resolveMedia(target, provider, options);
 
-	if (chosen === null) return 0; // --list, or the picker was cancelled
+	if (chosen === LISTED) return 0;
+	// `q` in the VOD or clip picker is a cancellation, as it is in the site and
+	// quality pickers, so it exits 130 like them.
+	if (chosen === null) return 130;
 
 	return (await downloadMedia(chosen, provider, options, { from, to })).code;
 }
@@ -1736,6 +1753,8 @@ async function recordAndSave({ media, provider, options, variant, outputPath, ap
 	const remuxed = await download({
 		url: partPath,
 		output: outputPath,
+		// What was recorded, so combining shows a ratio and an ETA.
+		durationSec: result.seconds,
 		faststart: options.faststart,
 		metadata: fileMetadata({ ...media, webUrl: provider.webUrl(media) }),
 		onProgress: combining.onProgress,

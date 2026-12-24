@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -15,6 +15,13 @@ import {
 	uniquePath,
 	uuidV7Timestamp,
 } from '../src/util.js';
+
+/** A temporary folder removed when the test ends, however it ends: early returns included. */
+function scratchDir(t) {
+	const dir = mkdtempSync(join(tmpdir(), 'any-dl-test-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	return dir;
+}
 
 test('sanitizeFilename keeps spaces and readable characters', () => {
 	assert.equal(sanitizeFilename('LAST DANCE GTA RP'), 'LAST DANCE GTA RP');
@@ -43,13 +50,13 @@ test('sanitizeFilename avoids names reserved on Windows', () => {
 	assert.equal(sanitizeFilename('lpt1'), 'video');
 });
 
-test('uniquePath returns the plain path when nothing is in the way', () => {
-	const dir = mkdtempSync(join(tmpdir(), 'any-dl-test-'));
+test('uniquePath returns the plain path when nothing is in the way', (t) => {
+	const dir = scratchDir(t);
 	assert.equal(uniquePath(dir, 'video.mp4'), join(dir, 'video.mp4'));
 });
 
-test('uniquePath never overwrites an existing file', () => {
-	const dir = mkdtempSync(join(tmpdir(), 'any-dl-test-'));
+test('uniquePath never overwrites an existing file', (t) => {
+	const dir = scratchDir(t);
 	writeFileSync(join(dir, 'video.mp4'), '');
 	assert.equal(uniquePath(dir, 'video.mp4'), join(dir, 'video (2).mp4'));
 
@@ -215,9 +222,9 @@ test('freeSpaceBytes returns null rather than guessing for a bad path', () => {
 	assert.equal(freeSpaceBytes('/no/such/path/anywhere-12345'), null);
 });
 
-test('uniquePath honours an absolute filename instead of nesting it under the directory', () => {
-	const dir = mkdtempSync(join(tmpdir(), 'any-dl-test-'));
-	const elsewhere = mkdtempSync(join(tmpdir(), 'any-dl-test-'));
+test('uniquePath honours an absolute filename instead of nesting it under the directory', (t) => {
+	const dir = scratchDir(t);
+	const elsewhere = scratchDir(t);
 	const target = join(elsewhere, 'x.mp4');
 	assert.equal(uniquePath(dir, target), target);
 
