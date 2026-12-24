@@ -19,6 +19,7 @@ import { listingToJson, mediaToJson } from './contract.js';
 import { discardPartial, downloadSegments } from './downloader.js';
 import { download, fileMetadata, remuxFellShort } from './ffmpeg.js';
 import { describeVariant, estimateBytes, getVariants, selectVariant } from './hls.js';
+import { rememberChannel } from './history.js';
 import { acquireLock } from './lock.js';
 import { discardLivePartial, partialBelongs, recordLive, sleep } from './live.js';
 import { timeRange } from './range.js';
@@ -197,6 +198,7 @@ async function resolveMedia(target, provider, options) {
 			clips = !clips;
 			continue;
 		}
+		rememberChannel(provider.key, target.channel);
 
 		if (options.list) {
 			if (options.json) {
@@ -899,6 +901,9 @@ export async function run(argv) {
  * Exported so the interrupt test can drive it with a stand-in provider.
  */
 export async function downloadMedia(chosen, provider, options, { from, to, batch = null }) {
+	// Found, so the channel exists: Tab can offer it next time.
+	rememberChannel(provider.key, chosen.channel);
+
 	// Skipping as early as the name allows: a listing entry knows its channel,
 	// date and title, and finding it already saved costs no request at all.
 	// A name with {quality} in it has to wait for the playlist.
@@ -1248,6 +1253,7 @@ async function batchItems(options) {
 	const items = selectChannelItems(listed, { since: options.since, limit: options.limit });
 
 	if (listed.length === 0) throw new UserFacingError(`No VODs found for channel "${target.channel}".`);
+	rememberChannel(provider.key, target.channel);
 	if (provider.listingCap && listed.length >= provider.listingCap) {
 		warn(`${provider.label} lists only the newest ${provider.listingCap} VODs of a channel; any older ones cannot be reached.`);
 	}
@@ -1270,6 +1276,7 @@ async function clipBatchItems(provider, channel, options) {
 		info(`${provider.label} lists no clips for ${channel} (${PERIOD_WORDS[period]}).`);
 		return [];
 	}
+	rememberChannel(provider.key, channel);
 	if (items.length !== listed.length) {
 		info(`${items.length} of the ${listed.length} clips listed match --min-views/--since/--limit.`);
 	}
@@ -1612,6 +1619,7 @@ async function runLive(target, provider, options) {
 		warn('Stopped waiting.');
 		return 130;
 	}
+	rememberChannel(provider.key, media.channel);
 
 	const variants = await getVariants(media.masterUrl);
 

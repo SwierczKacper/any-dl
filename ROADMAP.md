@@ -26,16 +26,11 @@ Want one that is not listed? Ask — the order is not fixed.
 
 ## Features
 
-- **Completing still more channel names with Tab.** Completion offers the
-  channels of the folders under `$ANY_DL_DIR` and of files saved under the
-  default name in the output directory. It does not follow a `--dir` typed on
-  the same command line, read names out of an `--output-template` other than
-  `{channel}/...`, or know channels never downloaded — asking a site would cost
-  a request per Tab press. A small local list of channels used before would
-  cover the rest without the network.
-- **Quality names from the VOD itself in completion.** Tab offers the ladder
-  both sites usually encode at; the variants a particular VOD really has are
-  only known after fetching its playlist.
+- **Channel names from any `--output-template` in completion.** Tab reads
+  channels out of folders, default file names and the history of channels
+  looked up, but not out of files saved under a template other than
+  `{channel}/...`. The history covers most of that ground; reading arbitrary
+  templates back into names would mean matching each one in three shells.
 - **Reaching a channel's clips past the first 100 on Twitch.** `--clips
   --all` takes at most the 100 most-viewed clips of a period there, because
   the next page is answered with an integrity check, and Twitch refuses to
@@ -72,6 +67,13 @@ wonder should not have to measure it again.
   where round trips rather than bandwidth are the limit. What actually justified
   fetching segments here was resuming, retrying a single piece, and `--from` no
   longer reading through everything before it.
+- **Tab offers the usual quality ladder, not the variants of the VOD on the
+  line, and that is deliberate.** The real variants are known only after
+  fetching the VOD's playlist — for Kick through Chrome — so every Tab press
+  would wait on the network, fail offline, and could not be cached without the
+  completion scripts keeping state of their own. `--quality` already falls
+  back to the nearest variant a VOD has, and `--qualities` prints the exact
+  list, so a wrong guess from the ladder costs nothing.
 
 ## Ideas
 

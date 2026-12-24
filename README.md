@@ -162,7 +162,7 @@ This one:
 - **Labels the file itself** with the title, channel, stream date and source
   link, so it still says what it is after being moved or renamed
 - **Tab completion for bash, zsh and fish** — options, quality names, sites,
-  and the channels you have downloaded before
+  and the channels you have used before
 - **Keeps Twitch's chapters** — what was played and when — as real chapters in
   the MP4, so a player can jump from one game to the next. A `--from` / `--to`
   slice or a `--split` part gets the chapters that fall inside it, moved to
@@ -221,7 +221,8 @@ $env:FFMPEG_PATH = "C:\ffmpeg\bin\ffmpeg.exe"
 Two more exist: `ANY_DL_DIR` sets where downloads go — see
 [Where files land](#where-files-land-and-what-theyre-called) — and
 `ANY_DL_PROVIDER` answers the "which site?" question for bare channel names,
-so you are not asked each time.
+so you are not asked each time. `ANY_DL_NO_HISTORY=1` turns off the list of
+channels used before that [Tab completion](#tab-completion) offers.
 
 No Chrome anywhere on the machine? Fetch a private copy (this does **not** add a
 dependency to the project — it just puts a browser on disk):
@@ -271,12 +272,36 @@ clone as well.
 It completes every option, the values of the ones with a fixed set (`--quality`
 names like `1080p60`, `--progress` modes, `--provider` sites), the site word in
 `any-dl kick <channel>`, and files and folders for `--output` and `--dir`. After
-a site word it offers the channels you have downloaded before: the folders
-under `$ANY_DL_DIR` (made by `--channel-dir`, or an `--output-template` starting
-with `{channel}/`), and the channel at the front of every file saved under the
-default name, `<channel> - <date> - <title>.mp4`, in the output directory
-(`$ANY_DL_DIR`, otherwise the current one). Only the directory listing is read,
-and nothing is fetched from the sites while you press Tab.
+a site word it offers the channels you have used before:
+
+- every channel any-dl has looked up on that site — listed, downloaded from,
+  recorded live or taken from in a batch — from a small history file, so a
+  channel you only ever ran `--list` on is offered too;
+- the channel at the front of every file saved under the default name,
+  `<channel> - <date> - <title>.mp4`, in the output directory;
+- the folders in the output directory, made by `--channel-dir` or an
+  `--output-template` starting with `{channel}/`. They are not taken from the
+  current directory, whose folders are rarely channels.
+
+The output directory is a `-d`/`--dir` typed earlier on the same line, else
+`$ANY_DL_DIR`, else the current one. Only that directory's listing and the
+history file are read, and nothing is fetched from the sites while you press
+Tab — which is also why `--quality` offers the usual ladder (`1080p60`,
+`720p60`, …) rather than the variants of the VOD on the line: those are known
+only once its playlist has been fetched.
+
+**The history file** holds one `<site> <channel>` line per channel, the 500
+most recently used, and nothing else — no titles, links or times. It lives at:
+
+| System | Path |
+| --- | --- |
+| Linux | `$XDG_STATE_HOME/any-dl/channels`, by default `~/.local/state/any-dl/channels` |
+| macOS | `~/Library/Application Support/any-dl/channels` |
+| Windows | `%LOCALAPPDATA%\any-dl\channels` |
+
+Delete the file to clear it. Set `ANY_DL_NO_HISTORY=1` to stop any-dl from
+writing it and completion from reading it. Failing to write it never fails a
+download.
 
 **bash** — needs the `bash-completion` package, which loads it on first use:
 
@@ -1149,6 +1174,7 @@ src/batch.js            --batch and --all: the list, the order, clip filters, wh
 src/args.js             argument parsing and the option table
 src/range.js            --from, --to and --length turned into one range
 src/completion.js       bash, zsh and fish completion, generated from that table
+src/history.js          the channels looked up before, offered by completion
 src/ui.js               colours and formatting
 src/naming.js           file names: the default, --output and --output-template
 src/util.js             sanitising, timecodes, date handling
