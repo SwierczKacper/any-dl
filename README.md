@@ -144,7 +144,10 @@ This one:
 - **No required npm dependencies** — where a browser is needed at all, it drives
   a Chrome you already have on disk
 - **Real progress reporting**, because it knows the VOD duration up front
-- **Grabs just a slice** of an 8-hour stream with `--from` / `--to`
+- **Grabs just a slice** of an 8-hour stream with `--from` / `--to`, or
+  `--from` and a `--length` such as `90s`
+- **Picks a game by name** with `--chapter exodus`: the range comes from the
+  Twitch chapter whose title matches, so there are no timestamps to look up
 - **Keeps up with Kick's video API**, which moved to new VOD ids and a new
   playback endpoint in December 2026, the change that broke other Kick tools
 - **Reads Twitch without a browser at all**, and without the persisted-query
@@ -255,10 +258,12 @@ clone as well.
 It completes every option, the values of the ones with a fixed set (`--quality`
 names like `1080p60`, `--progress` modes, `--provider` sites), the site word in
 `any-dl kick <channel>`, and files and folders for `--output` and `--dir`. After
-a site word it offers the channels you have already downloaded into their own
-folder (with `--channel-dir`, or an `--output-template` starting with
-`{channel}/`), read from the folders under `$ANY_DL_DIR`. Nothing is fetched
-from the sites while you press Tab.
+a site word it offers the channels you have downloaded before: the folders
+under `$ANY_DL_DIR` (made by `--channel-dir`, or an `--output-template` starting
+with `{channel}/`), and the channel at the front of every file saved under the
+default name, `<channel> - <date> - <title>.mp4`, in the output directory
+(`$ANY_DL_DIR`, otherwise the current one). Only the directory listing is read,
+and nothing is fetched from the sites while you press Tab.
 
 **bash** — needs the `bash-completion` package, which loads it on first use:
 
@@ -354,6 +359,8 @@ export ANY_DL_PROVIDER=twitch
 | `--provider <site>` | which site to use, when a link does not already say |
 | `--from <time>` | start at this position, e.g. `01:12:30` |
 | `--to <time>` | stop at this position |
+| `--length <time>` | stop this long after `--from` (or after the start), instead of `--to`: `90s`, `15m`, `1.5h`, or a timecode such as `00:01:30` |
+| `--chapter <name>` | only the chapter (Twitch: the game) whose title contains `name`, ignoring case; with `--split chapters` it can be repeated, keeping a file per matching game — see the [FAQ](#faq) |
 | `--clips` | work on the channel's clips instead of its VODs |
 | `-l, --list` | print the channel's VODs/clips and exit |
 | `-n, --limit <n>` | how many entries to list (default: 20); with `--all`, take only the newest n (with `--clips`, the first n in `--sort` order) |
@@ -376,7 +383,8 @@ export ANY_DL_PROVIDER=twitch
 | `--completion <shell>` | print a Tab completion script for `bash`, `zsh` or `fish` ([how to install it](#tab-completion)) |
 | `-h, --help` / `-v, --version` | help / version |
 
-Timecodes accept `90`, `1:30`, or `01:23:45`.
+Timecodes accept `90`, `1:30`, or `01:23:45`. `--length` takes those too, or a
+duration with a unit the way `--split` does: `45s`, `90m`, `1.5h`.
 
 ### Examples
 
@@ -393,6 +401,12 @@ any-dl <url> --qualities
 
 # A 15-minute highlight out of an 8-hour stream
 any-dl <url> --from 01:00:00 --to 01:15:00 -o highlight.mp4
+
+# The same, giving its length instead of where it ends
+any-dl <url> --from 01:00:00 --length 15m -o highlight.mp4
+
+# Just the part of the stream where Exodus was played (Twitch chapters)
+any-dl <url> --chapter exodus
 
 # One folder per channel, files named by date with the quality on the end
 any-dl <url> -d ~/Videos --output-template "{channel}/{date} - {title} [{quality}]"
@@ -478,8 +492,8 @@ any-dl twitch somechannel --all -n 5                 # only the newest five
 ```
 
 Each item goes through exactly the path a single download does, with the same
-`--quality`, `--from` / `--to`, `--split`, `--dir`, `--output-template` and the
-rest. What differs:
+`--quality`, `--from` / `--to` / `--length`, `--split`, `--dir`,
+`--output-template` and the rest. What differs:
 
 - **It never asks.** Without `--quality` every item is taken in the best
   quality it has; a quality an item lacks falls back the way it always does, to
@@ -653,8 +667,8 @@ play — without `--quality` it takes the best — because nobody may be at the
 keyboard when the stream starts. Ctrl+C while waiting simply stops.
 
 `--json` and `--qualities` work with `--live` too, describing the broadcast
-under way. `--from`, `--to`, `--split`, `--clips`, `--list`, `--all` and
-`--batch` need a finished video and cannot be combined with `--live`; once the
+under way. `--from`, `--to`, `--length`, `--chapter`, `--split`, `--clips`,
+`--list`, `--all` and `--batch` need a finished video and cannot be combined with `--live`; once the
 broadcast is over, its VOD can be downloaded with all of them.
 
 ### Exit codes
@@ -681,7 +695,8 @@ better to know that first:
   160p30   284x160    0.23 Mbps    ~98.7 MB
 ```
 
-Sizes cover the range actually being fetched, so they shrink with `--from`/`--to`.
+Sizes cover the range actually being fetched, so they shrink with `--from`/`--to`,
+`--length` and `--chapter`.
 They are derived from the playlist's advertised bitrate, which is a *peak*
 figure, so expect the real file to come in a few per cent under. Picking an entry
 starts the download — there is no second confirmation.
@@ -1058,6 +1073,7 @@ src/prompt.js          arrow-key list picker and prompts (no dependencies)
 src/cli.js             orchestration, for one item or a batch of them
 src/batch.js           --batch and --all: the list, the order, clip filters, what is already saved
 src/args.js            argument parsing and the option table
+src/range.js           --from, --to and --length turned into one range
 src/completion.js      bash, zsh and fish completion, generated from that table
 src/ui.js              colours and formatting
 src/naming.js          file names: the default, --output and --output-template
@@ -1234,6 +1250,71 @@ into its neighbour rather than saved as a file of its own. Kick has no chapters,
 and Twitch marks them only when the game changes, so a single-game VOD has none:
 those stop before anything is fetched and suggest a time-based split such as
 `--split 2h`. Parts split by time are named exactly as before.
+
+To keep only some of the games, name them with `--chapter`, once per game. The
+other parts are not downloaded, and the ones kept are numbered from 1:
+
+```bash
+any-dl https://www.twitch.tv/videos/2962393040 --split chapters --chapter exodus --chapter "just chat" -q 160p30
+```
+
+```
+› Splitting into 2 parts, one per chapter.
+
+› Part 1/2   01:48:52 → 03:17:34   Exodus
+› Combining 533 parts…
+✓ Part 1/2: shroud - 2026-12-18 - trying to master the art of forknife first person mode - part 01 - Exodus.mp4 (150.4 MB)
+
+› Part 2/2   03:17:34 → 03:19:34   Just Chatting
+› Combining 13 parts…
+✓ Part 2/2: shroud - 2026-12-18 - trying to master the art of forknife first person mode - part 02 - Just Chatting.mp4 (3.4 MB)
+```
+
+A game played twice in one stream matches twice, and each time becomes a part.
+Which games were kept is part of what the `.parts.json` register is keyed on, so
+running it again with other names makes a new plan rather than resuming one that
+leaves them out.
+
+**Can I get just one game, without the rest?**
+Yes, with `--chapter` and part of the game's name, ignoring case. The range is
+the chapter's own, so there are no timestamps to copy:
+
+```bash
+any-dl https://www.twitch.tv/videos/2962393040 --chapter "just chat" -q 160p30
+```
+
+```
+› Chapters:
+›          00:00:00  Fortnite
+›          01:48:52  Exodus
+›          03:17:34  Just Chatting
+›          03:19:34  World of Warcraft
+›          10:44:31  Lost Ark
+› Range:   03:17:34 → 03:19:34   Just Chatting
+```
+
+A name that fits several chapters is refused rather than guessed at, with their
+times, and so is one that fits none:
+
+```
+✗ "o" matches 4 chapters:
+  00:00:00  Fortnite
+  01:48:52  Exodus
+  03:19:34  World of Warcraft
+  10:44:31  Lost Ark
+  Give more of the title to pick one, or add --split chapters to save each match as a file of its own.
+```
+
+A title equal to the name wins over titles that only contain it, so `--chapter
+minecraft` picks "Minecraft" over "Minecraft Dungeons". `--chapter` is the whole
+range, so `--from`, `--to` and `--length` cannot be added to it — the times it
+prints under "Chapters:" can be given to them directly instead. It combines with
+`--split 1h` and the like, cutting just that game by time, and with `--split
+chapters` as above. A video without chapters (any Kick VOD, or a Twitch VOD of a
+single game) stops before anything is downloaded.
+
+For a cut that is not a whole game, `--length` saves working out an end time:
+`--from 1:48:52 --length 90s` is `--from 1:48:52 --to 1:50:22`.
 
 **How much free space do I need?**
 About twice the size of the finished file. The pieces are assembled into a

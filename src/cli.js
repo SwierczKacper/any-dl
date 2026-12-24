@@ -14,20 +14,22 @@ import {
 	summarizeBatch,
 } from './batch.js';
 import { completionScript } from './completion.js';
-import { chaptersInRange } from './chapters.js';
+import { chapterRange, chaptersInRange } from './chapters.js';
 import { listingToJson, mediaToJson } from './contract.js';
 import { discardPartial, downloadSegments } from './downloader.js';
 import { download, fileMetadata, remuxFellShort } from './ffmpeg.js';
 import { describeVariant, estimateBytes, getVariants, selectVariant } from './hls.js';
 import { acquireLock } from './lock.js';
 import { discardLivePartial, partialBelongs, recordLive, sleep } from './live.js';
+import { timeRange } from './range.js';
 import { getSegments, selectSegmentRange } from './segments.js';
 import {
 	hasRoomFor,
 	loadRegistry,
+	chapterSplitMode,
 	isChapterSplit,
 	parseSplit,
-	planChapterParts,
+	planChapterSplit,
 	planHeadline,
 	keptPlanNotice,
 	registryPartFilename,
@@ -55,7 +57,6 @@ import {
 } from './ui.js';
 import {
 	freeSpaceBytes,
-	parseTimecode,
 	resolveOutputDir,
 	uniquePath,
 	UserFacingError,
@@ -281,14 +282,7 @@ function chooseSite(providers) {
 
 /** Validated up front, before any network work, so typos fail instantly. */
 function parseTimeRange(options) {
-	const from = options.from == null ? null : parseTimecode(options.from);
-	const to = options.to == null ? null : parseTimecode(options.to);
-
-	if (options.from != null && from == null) throw new UserFacingError(`--from is not a valid timecode: ${options.from}`);
-	if (options.to != null && to == null) throw new UserFacingError(`--to is not a valid timecode: ${options.to}`);
-	if (from != null && to != null && to <= from) throw new UserFacingError('--to must be later than --from.');
-
-	return { from, to };
+	return timeRange({ from: options.from, to: options.to, length: options.length });
 }
 
 /**
@@ -674,7 +668,7 @@ async function downloadInParts({ sourceUrl, outputDir, outputName, from, to, med
 		quality: variant?.name,
 		from: rangeFrom,
 		to: rangeTo,
-		mode: byChapter ? 'chapters' : null,
+		mode: byChapter ? chapterSplitMode(options.chapters) : null,
 	});
 
 	let registry = await loadRegistry(registryFile, signature);
@@ -686,7 +680,7 @@ async function downloadInParts({ sourceUrl, outputDir, outputName, from, to, med
 			quality: variant?.name ?? null,
 			...(!byChapter && { split: options.split, splitSeconds }),
 			parts: (byChapter
-				? planChapterParts({ chapters: media.chapters, from: rangeFrom, to: rangeTo })
+				? planChapterSplit({ chapters: media.chapters, from: rangeFrom, to: rangeTo, names: options.chapters })
 				: planParts({ from: rangeFrom, to: rangeTo, splitSeconds })
 			).map((part) => ({ ...part, done: false })),
 		};
@@ -910,13 +904,21 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	// read, but from here on they are the same thing and take the same path.
 	const variants = media.masterUrl ? await getVariants(media.masterUrl) : (media.variants ?? []);
 
+	// One --chapter is a range, known only now that the chapters are. With
+	// --split chapters the names pick parts instead, in downloadInParts. --json
+	// describes the whole video and does not need it.
+	let chapterTitle = null;
+	if (options.chapters?.length && !isChapterSplit(options.split) && !options.json) {
+		({ from, to, title: chapterTitle } = chapterRange(media.chapters, options.chapters[0]));
+	}
+
 	if (options.qualities) {
 		if (variants.length === 0) {
 			// A clip on a site that serves exactly one file. Others hand over a
 			// list, and those take the branch below like any VOD.
 			process.stdout.write('This clip is served in one size only.\n');
 		} else {
-			const seconds = (parseTimecode(options.to) ?? media.durationSec ?? 0) - (parseTimecode(options.from) ?? 0);
+			const seconds = (to ?? media.durationSec ?? 0) - (from ?? 0);
 			for (const choice of qualityChoices(variants, seconds)) process.stdout.write(`${choice.name}\n`);
 		}
 		return done(0, 'done', null, media);
@@ -948,7 +950,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	// say so before the quality picker and the confirmation, not after them. In a
 	// batch that makes it a failed item, and the batch moves on.
 	if (isChapterSplit(options.split)) {
-		planChapterParts({ chapters: media.chapters, from: from ?? 0, to: to ?? media.durationSec ?? null });
+		planChapterSplit({ chapters: media.chapters, from: from ?? 0, to: to ?? media.durationSec ?? null, names: options.chapters });
 	}
 
 	const outputDir = outputDirFor(media, options);
@@ -975,7 +977,8 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	info(`${describeMedia(media)}`);
 	for (const line of chapterLines(media.chapters)) info(line);
 	if (from != null || to != null) {
-		info(`Range:   ${formatDuration(from ?? 0)} → ${to != null ? formatDuration(to) : 'end'}`);
+		const game = chapterTitle ? `   ${chapterTitle}` : '';
+		info(`Range:   ${formatDuration(from ?? 0)} → ${to != null ? formatDuration(to) : 'end'}${game}`);
 	}
 	if (outputPath) info(`File:    ${outputPath}`);
 	process.stderr.write('\n');

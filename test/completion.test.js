@@ -144,6 +144,60 @@ test('the bash script completes flags, values, sites and channels', { skip: !has
 	});
 });
 
+/**
+ * A folder of what downloads leave behind: a --channel-dir folder, files under
+ * the default name (one a --split part, one with a date in its title too), and
+ * files that are not downloads at all. Plus a second directory standing in for
+ * the current one, used when ANY_DL_DIR is not set.
+ */
+function channelFixture(dir) {
+	const library = join(dir, 'library');
+	const cwd = join(dir, 'cwd');
+	mkdirSync(join(library, 'folderchan'), { recursive: true });
+	mkdirSync(join(cwd, 'src'), { recursive: true });
+	for (const name of [
+		'filechan - 2026-12-01 - Some title.mp4',
+		'filechan - 2026-12-02 - Another one - part 03.mp4',
+		'under_score - 2026-11-30 - Recap of 2026-01-01.mp4',
+		'random.mp4',
+		'notes - 2026-12-01 - not a video.txt',
+	]) {
+		writeFileSync(join(library, name), '');
+	}
+	writeFileSync(join(cwd, 'herechan - 2026-12-03 - t.mp4'), '');
+	return { library, cwd };
+}
+
+// Folders come from $ANY_DL_DIR only; files from the output directory.
+const FROM_LIBRARY = ['filechan', 'folderchan', 'under_score'];
+const FROM_CWD = ['herechan'];
+
+/** Run one shell's channel listing, with ANY_DL_DIR set or (null) unset. */
+function listChannels(shell, file, { anyDlDir, cwd }) {
+	const env = { PATH: process.env.PATH, HOME: cwd };
+	if (anyDlDir) env.ANY_DL_DIR = anyDlDir;
+	const command = {
+		bash: ['bash', ['--norc', '--noprofile', '-c', 'source "$1"; _any_dl_channels', 'bash', file]],
+		zsh: ['zsh', ['-f', '-c', 'compdef() { :; }; source "$1"; _any_dl_channel_names', 'zsh', file]],
+		fish: ['fish', ['--no-config', '-c', 'source $argv[1]; __any_dl_channels', file]],
+	}[shell];
+	const result = spawnSync(command[0], command[1], { encoding: 'utf8', env, cwd });
+	assert.equal(result.status, 0, `${shell}: ${result.stderr}`);
+	return result.stdout.split('\n').filter(Boolean).sort();
+}
+
+for (const shell of COMPLETION_SHELLS) {
+	test(`the ${shell} script offers channels from folders and from default file names`, { skip: !hasShell(shell) && `${shell} is not installed` }, () => {
+		withScript(shell, (file, dir) => {
+			const { library, cwd } = channelFixture(dir);
+			assert.deepEqual(listChannels(shell, file, { anyDlDir: library, cwd }), FROM_LIBRARY);
+			// Unset, the output directory is the current one, and its folders are not channels.
+			assert.deepEqual(listChannels(shell, file, { anyDlDir: null, cwd }), FROM_CWD);
+			assert.deepEqual(listChannels(shell, file, { anyDlDir: join(dir, 'missing'), cwd }), []);
+		});
+	});
+}
+
 test('any-dl --completion prints the script on stdout and exits 0', () => {
 	const result = spawnSync(process.execPath, [BIN, '--completion', 'zsh'], { encoding: 'utf8' });
 	assert.equal(result.status, 0, result.stderr);
