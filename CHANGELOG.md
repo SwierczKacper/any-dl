@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.7.1
+
+- **A range too short to hold a keyframe is reported instead of saved.** For a
+  stream, a `--from`/`--to` cut shorter than the gap to the next keyframe left
+  a header-only MP4 and a success line, because the check compared the fetched
+  length rather than what ffmpeg actually wrote. It now fails and removes the
+  empty file, as it already did for direct downloads.
+
 ## 4.7.0
 
 - **`--length <time>`: a cut by its length.** `--from 1:48:52 --length 90s`
