@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.9.0
 
 - **Facebook, as a third site: public videos and reels by link.** Every form a
   link is copied in works: a page's `/videos/<id>` (with or without the title
