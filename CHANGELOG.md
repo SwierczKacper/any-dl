@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.6.1
 
 - **`--live` no longer ends on a connection dropped mid-playlist.** A playlist
   whose body was cut off after its headers arrived surfaced as a bare
