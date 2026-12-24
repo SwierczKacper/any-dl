@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.8.0
 
 - **Tab completes channels you have only looked up, not just downloaded.**
   Every channel any-dl lists, downloads from, records live or takes from in a
