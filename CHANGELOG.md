@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- **`--live` no longer ends on a connection dropped mid-playlist.** A playlist
+  whose body was cut off after its headers arrived surfaced as a bare
+  `TypeError: terminated` with a stack trace, which stopped the recording
+  without saving an MP4. It is now an ordinary network failure, retried on the
+  next poll, and elsewhere a plain message.
+- **`--live` on a fragmented-MP4 stream survives a failed init segment.** One
+  failed request for the `#EXT-X-MAP` segment (typically right after a new
+  playlist session) ended the recording with a stack trace; it now costs that
+  one segment, reported as missing, and the next segment asks again. Ctrl+C
+  landing during that request stops and saves like Ctrl+C anywhere else.
+- **`--split chapters` leaves nothing out.** A stretch before the first chapter
+  marker, between two markers, or after a last chapter whose length falls short
+  of the end was never fetched by any part. Each part now runs until the next
+  chapter begins, the first from the start of the range and the last to its end.
+- **The MP4 date tag matches the date in the file name.** It was the UTC date,
+  while the name uses local time, so a stream that started late in the evening
+  was tagged a day apart from its own name.
+
 ## 4.6.0
 
 - **Record a stream while it is live: `--live`.** `any-dl <site> <channel>

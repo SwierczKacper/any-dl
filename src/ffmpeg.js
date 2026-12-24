@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildFfmetadata } from './chapters.js';
+import { formatDate } from './ui.js';
 import { UserFacingError } from './util.js';
 
 let cachedFfmpegPath;
@@ -91,7 +92,9 @@ function parseProgressChunk(text) {
  * cut at a chapter also says which game it holds.
  */
 export function fileMetadata({ title, channel, startTime, webUrl, part = null, parts = null, chapter = null }) {
-	const date = typeof startTime === 'string' ? startTime.slice(0, 10) : null;
+	// The same calendar day the file name carries: both are read in local time,
+	// so a stream that started at 23:30 UTC is not dated a day apart from its name.
+	const date = startTime ? formatDate(startTime).slice(0, 10) : null;
 	const which = chapter ? `part ${part}/${parts}: ${chapter}` : `part ${part}/${parts}`;
 	return {
 		title: part && parts ? `${title ?? ''} (${which})`.trim() : title,

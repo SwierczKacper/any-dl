@@ -270,6 +270,34 @@ test('planChapterParts refuses a video without chapters and points at a time-bas
 	}
 });
 
+test('planChapterParts leaves no stretch of the range out, wherever the markers fall', () => {
+	// A first marker after the start, a gap between two, and a last chapter whose
+	// stated length stops short of the end: every second still lands in a part.
+	const sparse = [
+		{ title: 'Fortnite', startSec: 120, durationSec: 600 },
+		{ title: 'Exodus', startSec: 900, durationSec: 600 },
+	];
+	assert.deepEqual(
+		planChapterParts({ chapters: sparse, from: 0, to: 2000 }).map((p) => [p.from, p.to, p.title]),
+		[
+			[0, 900, 'Fortnite'],
+			[900, 2000, 'Exodus'],
+		]
+	);
+	// Overlapping markers do not save the same minutes twice.
+	const overlapping = [
+		{ title: 'A', startSec: 0, durationSec: 700 },
+		{ title: 'B', startSec: 600, durationSec: 600 },
+	];
+	assert.deepEqual(
+		planChapterParts({ chapters: overlapping, from: 0, to: 1200 }).map((p) => [p.from, p.to]),
+		[
+			[0, 600],
+			[600, 1200],
+		]
+	);
+});
+
 test('planChapterParts refuses a range no chapter reaches', () => {
 	const gappy = [{ title: 'Fortnite', startSec: 0, durationSec: 600 }];
 	assert.throws(() => planChapterParts({ chapters: gappy, from: 1000, to: 2000 }), UserFacingError);

@@ -4,7 +4,7 @@ import test from 'node:test';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 
 import { buildArgs, download, fileMetadata, findFfmpeg, isUsingBundledFfmpeg, remuxFellShort } from '../src/ffmpeg.js';
@@ -265,9 +265,27 @@ test('buildArgs writes the metadata it is given and skips empty values', () => {
 	assert.ok(args.indexOf('-metadata') < args.indexOf('out.mp4'));
 });
 
+test('fileMetadata dates a file by the same local day its name carries', () => {
+	// The time zone is fixed per process, so a child with its own TZ is the only
+	// way to see this on a CI runner that lives in UTC.
+	const script = `
+		const { fileMetadata } = await import(${JSON.stringify(new URL('../src/ffmpeg.js', import.meta.url).href)});
+		const { buildFilename } = await import(${JSON.stringify(new URL('../src/naming.js', import.meta.url).href)});
+		const media = { title: 'late', channel: 'x', startTime: '2026-08-07T23:30:00Z' };
+		process.stdout.write(JSON.stringify([fileMetadata(media).date, buildFilename(media)]));
+	`;
+	const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+		env: { ...process.env, TZ: 'Europe/Warsaw' },
+		encoding: 'utf8',
+	});
+	const [date, name] = JSON.parse(out);
+	assert.equal(name, 'x - 2026-08-08 - late.mp4');
+	assert.equal(date, '2026-08-08');
+});
+
 test('fileMetadata names the title, channel, stream day and source page', () => {
 	assert.deepEqual(
-		fileMetadata({ title: 'GTA VI', channel: 'xmerghani', startTime: '2026-11-21T15:07:00Z', webUrl: 'https://kick.com/x/videos/1' }),
+		fileMetadata({ title: 'GTA VI', channel: 'xmerghani', startTime: '2026-11-21T12:00:00Z', webUrl: 'https://kick.com/x/videos/1' }),
 		{ title: 'GTA VI', artist: 'xmerghani', date: '2026-11-21', comment: 'https://kick.com/x/videos/1' }
 	);
 	assert.equal(fileMetadata({ title: 'GTA VI', part: 3, parts: 21 }).title, 'GTA VI (part 3/21)');
