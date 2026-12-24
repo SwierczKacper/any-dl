@@ -119,8 +119,7 @@ Options
       --since <date>    with --all or --clips, only VODs or clips from this
                         date on (YYYY-MM-DD)
       --sort <order>    with --clips: views (default, most viewed first) or
-                        date (newest first). Twitch lists by views only, so
-                        date there re-orders its most viewed
+                        date (newest first)
       --period <p>      with --clips: day, week, month or all (default; with
                         --since, the shortest period that reaches back to it)
       --min-views <n>   with --clips: only clips with at least n views

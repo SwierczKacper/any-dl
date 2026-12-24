@@ -15,7 +15,7 @@ import {
 import { downloadMedia } from '../src/cli.js';
 import { expandTemplate } from '../src/naming.js';
 import { clipListing as kickListing, normalizeClip, pageClips } from '../src/providers/kick.js';
-import { clipListing as twitchListing, clipPageSize } from '../src/providers/twitch.js';
+import { clipListing as twitchListing } from '../src/providers/twitch.js';
 
 const clip = (id, views, startTime, title = id) => ({ kind: 'clip', id, views, startTime, title, channel: 'c' });
 
@@ -50,14 +50,18 @@ test('planClipListing asks Kick for what was asked, in both orders', () => {
 	assert.equal(planClipListing(kickListing, { since: new Date('2026-12-22T00:00:00Z'), now }).period, 'week');
 });
 
-test('planClipListing asks Twitch for views and says plainly that date order is done here', () => {
-	const plan = planClipListing(twitchListing, { sort: 'date', period: 'month' });
-	assert.equal(plan.sort, 'views');
-	assert.equal(plan.period, 'month');
-	assert.equal(plan.notes.length, 1);
-	assert.match(plan.notes[0], /Twitch cannot list clips by date, so these are the most viewed of the period \(at most 100\), put in date order here/);
-
+test('planClipListing asks Twitch for either order, since its windows make date order real', () => {
+	assert.deepEqual(planClipListing(twitchListing, { sort: 'date', period: 'month' }), { sort: 'date', period: 'month', notes: [] });
 	assert.deepEqual(planClipListing(twitchListing, { sort: 'views' }).notes, []);
+});
+
+test('planClipListing says plainly when a site cannot do the order and it is done here', () => {
+	const viewsOnly = { label: 'Somesite', sorts: ['views'], periods: ['all'], cap: 100 };
+	const plan = planClipListing(viewsOnly, { sort: 'date', period: 'month' });
+	assert.equal(plan.sort, 'views');
+	assert.equal(plan.period, 'all');
+	assert.equal(plan.notes.length, 1);
+	assert.match(plan.notes[0], /Somesite cannot list clips by date, so these are the most viewed of the period \(at most 100\), put in date order here/);
 });
 
 // --- choosing and ordering -----------------------------------------------------
@@ -203,17 +207,6 @@ test('normalizeClip reads both of Kick\'s clip shapes', () => {
 	assert.equal(old.views, 355615);
 	assert.equal(old.directUrl, 'https://clips.kick.com/clips/dh/clip_2/playlist.m3u8');
 	assert.equal(old.masterUrl, null);
-});
-
-// --- Twitch: one page, so ask for all of it when filtering -------------------------
-
-test('clipPageSize asks for the whole first page whenever anything filters or re-orders', () => {
-	assert.equal(clipPageSize({ limit: 20 }), 20);
-	assert.equal(clipPageSize({ limit: 500 }), 100);
-	assert.equal(clipPageSize({ limit: null }), 100);
-	assert.equal(clipPageSize({ limit: 5, minViews: 1 }), 100);
-	assert.equal(clipPageSize({ limit: 5, since: new Date() }), 100);
-	assert.equal(clipPageSize({ limit: 5, sort: 'date' }), 100);
 });
 
 // --- names and skipping --------------------------------------------------------

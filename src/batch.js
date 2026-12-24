@@ -91,7 +91,7 @@ export const CLIP_PERIODS = ['day', 'week', 'month', 'all'];
 const DAY_MS = 24 * 60 * 60 * 1000;
 // The windows the sites' period buckets cover, counted back from now. A month
 // is taken as 30 days, which is what both sites' listings show in practice.
-const PERIOD_MS = { day: DAY_MS, week: 7 * DAY_MS, month: 30 * DAY_MS };
+export const PERIOD_MS = { day: DAY_MS, week: 7 * DAY_MS, month: 30 * DAY_MS };
 
 /**
  * The narrowest period that still reaches back to `since`, so asking for clips

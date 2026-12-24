@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- **Every clip of a Twitch channel, and in date order.** Twitch answers only
+  the first page of a listing, which held `--clips --all` to the 100 most
+  viewed clips of a period. Its clip listing also takes a time window, so the
+  tool now asks for narrower and narrower windows until each one fits a page,
+  which reaches all of them — the 100 most-viewed of all time became 2,659
+  clips with at least 20,000 views on xqc. `--sort date` is a real date order
+  instead of the most viewed re-ordered (the newer windows are asked for
+  first), and the note saying otherwise is gone. `--min-views` and `--limit`
+  stop it asking for windows that cannot add anything; `--since` sets where the
+  windows start, rather than only choosing a period. Two limits remain on very
+  busy channels, both about clips almost nobody watched: when more than 100
+  clips were made within ten minutes only the most viewed 100 of those can be
+  had, which the run says along with the most views a missing one can have,
+  and single-view clips come back as a slightly different selection each time.
+- **Twitch `--all` reaches a channel's oldest 100 VODs as well as its newest
+  100**, so a channel with up to 200 is taken whole. For a larger one the
+  warning now says how many VODs are out of reach and between which dates,
+  instead of that "any older ones" cannot be reached.
+
 ## 4.9.1
 
 - A video downloaded as one file (Facebook, and clips) whose connection died part way is no longer reported as saved: ffmpeg exits successfully with what it had, so its length is now checked against what was asked for, and a `--split` part that comes out short is fetched again on the next run instead of being recorded as done.

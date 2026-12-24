@@ -187,7 +187,7 @@ async function resolveMedia(target, provider, options) {
 			({ items } = await listChannelClips(provider, target.channel, options, limit));
 		} else {
 			info(`Fetching ${label} for ${c.bold(target.channel)}…`);
-			items = await provider.getChannelVods(target.channel, { limit });
+			items = await provider.getChannelVods(target.channel, { limit, onLimit: (message) => warn(message) });
 		}
 
 		if (items.length === 0) {
@@ -1306,14 +1306,13 @@ async function batchItems(options) {
 	if (options.clips) return clipBatchItems(provider, target.channel, options);
 
 	info(`Fetching VODs for ${c.bold(target.channel)}…`);
-	const listed = await provider.getChannelVods(target.channel, { limit: Infinity });
+	const limits = [];
+	const listed = await provider.getChannelVods(target.channel, { limit: Infinity, onLimit: (message) => limits.push(message) });
 	const items = selectChannelItems(listed, { since: options.since, limit: options.limit });
 
 	if (listed.length === 0) throw new UserFacingError(`No VODs found for channel "${target.channel}".`);
 	rememberChannel(provider.key, target.channel);
-	if (provider.listingCap && listed.length >= provider.listingCap) {
-		warn(`${provider.label} lists only the newest ${provider.listingCap} VODs of a channel; any older ones cannot be reached.`);
-	}
+	for (const message of limits) warn(message);
 	if (items.length !== listed.length) {
 		info(`${items.length} of the ${listed.length} VODs listed match --since/--limit.`);
 	}
