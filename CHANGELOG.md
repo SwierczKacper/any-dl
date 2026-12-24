@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- A video downloaded as one file (Facebook, and clips) whose connection died part way is no longer reported as saved: ffmpeg exits successfully with what it had, so its length is now checked against what was asked for, and a `--split` part that comes out short is fetched again on the next run instead of being recorded as done.
+- `--batch`/`--all` no longer take a `--split chapters` part for the whole video when the game's name has brackets in it, such as "Resident Evil 4 (2005)"; such a part could be recognised by its link and the video skipped.
+
 ## 4.9.0
 
 - **Facebook, as a third site: public videos and reels by link.** Every form a

@@ -141,6 +141,10 @@ test('keyFromUrl reads the same key from every form of a link that mediaKey buil
 test('isPartTitle tells a --split part from a whole download', () => {
 	assert.equal(isPartTitle('Stream (part 2/5)'), true);
 	assert.equal(isPartTitle('Stream (part 2/5: Just Chatting)'), true);
+	// Game names carry brackets of their own; the part is still a part, or a
+	// chapter filling most of the VOD would be taken for the whole of it.
+	assert.equal(isPartTitle('Stream (part 2/3: Resident Evil 4 (2005))'), true);
+	assert.equal(isPartTitle('Stream (part 1/2: Half-Life 2 (Episode One) Remastered)'), true);
 	assert.equal(isPartTitle('Stream (part two)'), false);
 	assert.equal(isPartTitle('Stream'), false);
 	assert.equal(isPartTitle(null), false);
