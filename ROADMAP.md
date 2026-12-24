@@ -169,10 +169,19 @@ before it becomes anything more than a line in this section.
   waits until someone presses Ctrl+C, but an unattended `--live` recording
   whose playlist request hangs would wait indefinitely. Joining the two by hand,
   with the listener removed after each request, would close it.
+- **The combining pass shows no percentage for a whole VOD or a live
+  recording.** Its bar and the `ratio` of `combining` lines in `--progress
+  json` are measured against the range given to ffmpeg, and with no `--from` /
+  `--to` (or after `--live`) none is given, so the bar stays empty, there is no
+  ETA, and `ratio` is `null` although `totalSeconds` is known. A ranged
+  download is unaffected.
+- **`q` in the VOD or clip picker exits with `0`**, not the `130` that
+  cancelling the quality or site picker gives, so a script cannot tell a
+  cancelled pick from a finished one.
 
 If you hit something, please
 [report it](https://github.com/SwierczKacper/any-dl/issues/new/choose) — no site
-here offers a public API, and Kick has broken once already.
+here offers a public API, and Kick has broken twice already.
 
 ---
 
