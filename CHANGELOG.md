@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.7.2
 
 - **Windows: Ctrl+C during a download now leaves a playable file.** ffmpeg was
   stopped with `kill('SIGINT')`, which on Windows ends a process outright: the
