@@ -116,8 +116,13 @@ function noMatch(name, chapters) {
  * whole VOD. Exactly one chapter has to match. Several are refused with their
  * times rather than one being guessed, and so is a game played twice — joined
  * into one file it would hold everything played in between.
+ *
+ * The range is the one `--split chapters` would give that chapter's part, so the
+ * two never disagree: it runs until the next chapter begins, the first chapter
+ * from the start of the video and the last to `durationSec`. A stretch no marker
+ * covers belongs to the chapter before it, as the player shows it.
  */
-export function chapterRange(chapters, name) {
+export function chapterRange(chapters, name, durationSec = null) {
 	if (!chapters?.length) throw noChapters();
 	const matches = matchChapters(chapters, name);
 	if (matches.length === 0) throw noMatch(name, chapters);
@@ -128,7 +133,12 @@ export function chapterRange(chapters, name) {
 		);
 	}
 	const [chapter] = matches;
-	return { from: chapter.startSec, to: chapter.startSec + chapter.durationSec, title: chapter.title };
+	const ordered = [...chapters].sort((a, b) => a.startSec - b.startSec);
+	const first = ordered[0] === chapter;
+	const next = ordered.find((other) => other.startSec > chapter.startSec);
+	const ownEnd = chapter.startSec + chapter.durationSec;
+	const to = next ? next.startSec : Math.max(durationSec ?? ownEnd, ownEnd);
+	return { from: first ? 0 : chapter.startSec, to, title: chapter.title };
 }
 
 /**

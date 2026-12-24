@@ -132,6 +132,26 @@ test('chapterRange gives the matching chapter as a range of the whole VOD', () =
 	assert.deepEqual(chapterRange(CHAPTERS, 'Minecraft'), { from: 10732, to: 12532, title: 'Minecraft' });
 });
 
+test('chapterRange covers what --split chapters would give that part', () => {
+	// Markers with gaps: the first starts late, the second stops short of the
+	// third, and the last stops short of the end of the video.
+	const gappy = [
+		{ title: 'Fortnite', startSec: 30, durationSec: 570 },
+		{ title: 'Exodus', startSec: 700, durationSec: 200 },
+		{ title: 'Lost Ark', startSec: 1000, durationSec: 100 },
+	];
+	assert.deepEqual(chapterRange(gappy, 'fortnite', 1500), { from: 0, to: 700, title: 'Fortnite' });
+	assert.deepEqual(chapterRange(gappy, 'exodus', 1500), { from: 700, to: 1000, title: 'Exodus' });
+	assert.deepEqual(chapterRange(gappy, 'lost', 1500), { from: 1000, to: 1500, title: 'Lost Ark' });
+	// Without a known length the last chapter ends where its marker says.
+	assert.deepEqual(chapterRange(gappy, 'lost'), { from: 1000, to: 1100, title: 'Lost Ark' });
+	const parts = planChapterParts({ chapters: gappy, from: 0, to: 1500 });
+	for (const name of ['fortnite', 'exodus', 'lost']) {
+		const { from, to } = chapterRange(gappy, name, 1500);
+		assert.ok(parts.some((part) => part.from === from && part.to === to), name);
+	}
+});
+
 test('chapterRange lists the matches with their times instead of guessing', () => {
 	assert.throws(
 		() => chapterRange(CHAPTERS, 'chatting'),

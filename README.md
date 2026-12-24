@@ -1277,7 +1277,8 @@ leaves them out.
 
 **Can I get just one game, without the rest?**
 Yes, with `--chapter` and part of the game's name, ignoring case. The range is
-the chapter's own, so there are no timestamps to copy:
+the one `--split chapters` would give that game — until the next chapter
+begins — so there are no timestamps to copy:
 
 ```bash
 any-dl https://www.twitch.tv/videos/2962393040 --chapter "just chat" -q 160p30

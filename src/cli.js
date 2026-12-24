@@ -909,7 +909,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	// describes the whole video and does not need it.
 	let chapterTitle = null;
 	if (options.chapters?.length && !isChapterSplit(options.split) && !options.json) {
-		({ from, to, title: chapterTitle } = chapterRange(media.chapters, options.chapters[0]));
+		({ from, to, title: chapterTitle } = chapterRange(media.chapters, options.chapters[0], media.durationSec));
 	}
 
 	if (options.qualities) {

@@ -10,7 +10,9 @@
 - **`--chapter <name>`: one game by name.** On a Twitch VOD with chapters,
   `--chapter exodus` downloads the chapter whose title contains the name,
   ignoring case; a title equal to the name wins over titles that only contain
-  it. A name that matches several chapters, or none, is refused with the
+  it. The range is the one `--split chapters` gives that game's part: until the
+  next chapter begins, the first from the start and the last to the end. A
+  name that matches several chapters, or none, is refused with the
   chapters and their times instead of a guess; a video without chapters stops
   before anything is fetched. `--from`, `--to` and `--length` are refused beside
   it, since it is the whole range. It combines with `--split` by time, and with
