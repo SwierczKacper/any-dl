@@ -153,6 +153,8 @@ Options
 Environment
   ANY_DL_DIR       default output directory, so you can run this from anywhere
   ANY_DL_PROVIDER  the site to use for bare channel names, instead of asking
+  ANY_DL_NO_HISTORY
+                   set to 1 to stop remembering channels for Tab completion
   CHROME_PATH      path to a Chrome/Chromium binary (auto-detected otherwise)
                    needed for Kick only; Twitch does not use a browser
   FFMPEG_PATH      path to an ffmpeg binary (auto-detected otherwise)

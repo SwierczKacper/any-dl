@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **Tab completes channels you have only looked up, not just downloaded.**
+  Every channel any-dl lists, downloads from, records live or takes from in a
+  batch is added to a small history file, and completion offers the ones for
+  the site on the line. The file holds `<site> <channel>` lines and nothing
+  else, keeps the 500 most recent, is written atomically and never fails a
+  download if it cannot be. It lives in `$XDG_STATE_HOME/any-dl/channels`
+  (`~/.local/state/any-dl/channels`) on Linux, `~/Library/Application
+  Support/any-dl/channels` on macOS and `%LOCALAPPDATA%\any-dl\channels` on
+  Windows; delete it to clear it, or set `ANY_DL_NO_HISTORY=1` to turn it off.
+- **Completion follows a `-d`/`--dir` typed on the same line**, in bash, zsh
+  and fish: the channels of the files and folders there are offered, as those
+  of `$ANY_DL_DIR` are without it.
+
 ## 4.7.3
 
 - **Combining a whole VOD or a live recording shows a percentage and an ETA.**

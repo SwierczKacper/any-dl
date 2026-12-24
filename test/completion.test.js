@@ -139,7 +139,7 @@ test('the bash script completes flags, values, sites and channels', { skip: shel
 		].join('\n');
 		const result = spawnSync('bash', ['--norc', '--noprofile', '-c', harness, 'bash', file], {
 			encoding: 'utf8',
-			env: { PATH: process.env.PATH, ANY_DL_DIR: join(dir, 'library') },
+			env: { PATH: process.env.PATH, ANY_DL_DIR: join(dir, 'library'), XDG_STATE_HOME: join(dir, 'state') },
 		});
 		assert.equal(result.status, 0, result.stderr);
 		assert.deepEqual(result.stdout.trimEnd().split('\n'), [
@@ -185,7 +185,7 @@ const FROM_CWD = ['herechan'];
 
 /** Run one shell's channel listing, with ANY_DL_DIR set or (null) unset. */
 function listChannels(shell, file, { anyDlDir, cwd }) {
-	const env = { PATH: process.env.PATH, HOME: cwd };
+	const env = { PATH: process.env.PATH, HOME: cwd, XDG_STATE_HOME: join(cwd, 'state') };
 	if (anyDlDir) env.ANY_DL_DIR = anyDlDir;
 	const command = {
 		bash: ['bash', ['--norc', '--noprofile', '-c', 'source "$1"; _any_dl_channels', 'bash', file]],
@@ -205,6 +205,102 @@ for (const shell of COMPLETION_SHELLS) {
 			// Unset, the output directory is the current one, and its folders are not channels.
 			assert.deepEqual(listChannels(shell, file, { anyDlDir: null, cwd }), FROM_CWD);
 			assert.deepEqual(listChannels(shell, file, { anyDlDir: join(dir, 'missing'), cwd }), []);
+		});
+	});
+}
+
+/**
+ * Drives zsh's real completion system: an interactive zsh in a pseudo-terminal
+ * types the line and a Tab, and a compadd wrapper logs what it is handed.
+ * Ctrl+U and an echo afterwards say when the Tab has been dealt with.
+ */
+const ZSH_HARNESS = String.raw`
+zmodload zsh/zpty
+zpty -b z zsh -f -i
+zpty -w z "PS1='' PS2='' RPS1=''; fpath=($1:q \$fpath); autoload -Uz compinit; compinit -u -D"
+zpty -w z "compadd() { builtin compadd \"\$@\"; print -rl -- '<<' \"\$@\" '>>' >> $3:q }"
+zpty -w z "echo RE''ADY"
+zpty -r z line '*READY*'
+zpty -n -w z "$2"$'\t'
+zpty -w z $'\C-u'"echo DO''NE"
+zpty -r z line '*DONE*'
+zpty -d z
+cat -- $3
+`;
+
+/** The words a compadd call took after its "-", i.e. the matches it added. */
+function zshMatches(log) {
+	const words = [];
+	for (const block of log.split('<<\n').slice(1)) {
+		const args = block.split('\n>>')[0].split('\n');
+		const dash = args.lastIndexOf('-');
+		if (dash !== -1) words.push(...args.slice(dash + 1));
+	}
+	return words;
+}
+
+/**
+ * What Tab offers at the end of `any-dl <words> `, asked of the shell's real
+ * completion entry point: _any_dl for bash, the completion system for zsh,
+ * `complete -C` for fish.
+ */
+function completeLine(shell, file, dir, words, extraEnv = {}) {
+	const env = { PATH: process.env.PATH, HOME: dir, XDG_STATE_HOME: join(dir, 'state'), TERM: 'xterm', ...extraEnv };
+	const cwd = join(dir, 'cwd');
+	const line = `any-dl ${words.join(' ')} `;
+	let result;
+	if (shell === 'bash') {
+		// readline makes "=" a word of its own.
+		const bashWords = ['any-dl', ...words.flatMap((word) => word.replace(/^(--[\w-]+)=/, '$1\n=\n').split('\n')), ''];
+		const harness = [
+			'source "$1"; shift',
+			'COMP_WORDS=("$@"); COMP_CWORD=$((${#COMP_WORDS[@]} - 1)); COMPREPLY=(); _any_dl',
+			'printf "%s\\n" "${COMPREPLY[@]}"',
+		].join('\n');
+		result = spawnSync('bash', ['--norc', '--noprofile', '-c', harness, 'bash', file, ...bashWords], { encoding: 'utf8', env, cwd });
+	} else if (shell === 'zsh') {
+		const fpath = join(dir, 'fpath');
+		mkdirSync(fpath, { recursive: true });
+		writeFileSync(join(fpath, '_any-dl'), completionScript('zsh'));
+		const harness = join(dir, 'harness.zsh');
+		writeFileSync(harness, ZSH_HARNESS);
+		const log = join(dir, `zsh-${Math.random().toString(36).slice(2)}.log`);
+		result = spawnSync('zsh', ['-f', harness, fpath, line, log], { encoding: 'utf8', env, cwd, timeout: 30_000 });
+		result.stdout = zshMatches(result.stdout ?? '').join('\n');
+	} else {
+		result = spawnSync('fish', ['--no-config', '-c', 'source $argv[1]; complete -C $argv[2]', file, line], { encoding: 'utf8', env, cwd });
+		result.stdout = result.stdout.replace(/\t.*$/gm, '');
+	}
+	assert.equal(result.status, 0, `${shell}: ${result.stderr}`);
+	return result.stdout.split('\n').filter(Boolean).sort();
+}
+
+/** channelFixture, plus a history file naming one channel per site and junk. */
+function historyFixture(dir) {
+	const paths = channelFixture(dir);
+	mkdirSync(join(dir, 'state', 'any-dl'), { recursive: true });
+	writeFileSync(join(dir, 'state', 'any-dl', 'channels'), 'kick histchan\ntwitch twchan\nkick two words\n\n');
+	return paths;
+}
+
+for (const shell of COMPLETION_SHELLS) {
+	test(`the ${shell} script follows --dir on the line and reads the history file`, { skip: shellSkip(shell) }, () => {
+		withScript(shell, (file, dir) => {
+			const { library } = historyFixture(dir);
+			// Nothing on the line: the current directory's files, and the history for the site.
+			assert.deepEqual(completeLine(shell, file, dir, ['kick']), ['herechan', 'histchan']);
+			assert.deepEqual(completeLine(shell, file, dir, ['twitch']), ['herechan', 'twchan']);
+			// A --dir typed earlier replaces the current directory, folders included.
+			assert.deepEqual(completeLine(shell, file, dir, ['kick', '-d', library]), [...FROM_LIBRARY, 'histchan'].sort());
+			assert.deepEqual(completeLine(shell, file, dir, ['-d', library, 'kick']), [...FROM_LIBRARY, 'histchan'].sort());
+			assert.deepEqual(completeLine(shell, file, dir, ['twitch', '--dir=~/library']), [...FROM_LIBRARY, 'twchan'].sort());
+			// ... and $ANY_DL_DIR too.
+			assert.deepEqual(
+				completeLine(shell, file, dir, ['kick', '--dir', library], { ANY_DL_DIR: join(dir, 'cwd') }),
+				[...FROM_LIBRARY, 'histchan'].sort()
+			);
+			// Turned off, the history is not read either.
+			assert.deepEqual(completeLine(shell, file, dir, ['kick'], { ANY_DL_NO_HISTORY: '1' }), ['herechan']);
 		});
 	});
 }
