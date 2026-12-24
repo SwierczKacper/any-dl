@@ -1,4 +1,17 @@
+import net from 'node:net';
+
 import { UserFacingError } from './util.js';
+
+// For a host with both IPv4 and IPv6 addresses, Node tries one family, gives it
+// 250 ms, then abandons it for the other. On a connection where a handshake
+// takes longer than that — a VPN, a distant network — and IPv6 goes nowhere,
+// every request fails with ETIMEDOUT although curl gets through. Facebook's
+// hosts all have both. Two seconds per attempt still falls back quickly where
+// IPv6 is answered with a refusal, which is the case the short default is for.
+// Missing before Node 18.18, where the old behaviour (one family) applies.
+if (typeof net.setDefaultAutoSelectFamilyAttemptTimeout === 'function') {
+	net.setDefaultAutoSelectFamilyAttemptTimeout(Math.max(net.getDefaultAutoSelectFamilyAttemptTimeout?.() ?? 0, 2_000));
+}
 
 /**
  * Plain HTTP, for everything that does not need a browser.
@@ -74,7 +87,41 @@ async function request(url, { method = 'GET', body, headers = {}, timeout = DEFA
 }
 
 export async function getText(url, options = {}) {
+	return readText(await request(url, options), url, options);
+}
+
+/**
+ * A page and the address it finally came from, after any redirects. A share
+ * link only says what it points at by where it lands.
+ */
+export async function getPage(url, options = {}) {
 	const response = await request(url, options);
+	return { text: await readText(response, url, options), url: response.url || url };
+}
+
+/**
+ * The first `length` bytes of a file, asked for as a range so that a
+ * multi-gigabyte video costs one small request. A server that ignores the range
+ * is cut off once enough has arrived rather than read to the end.
+ */
+export async function getBytes(url, length, options = {}) {
+	const response = await request(url, { ...options, headers: { Range: `bytes=0-${length - 1}`, ...options.headers } });
+	const chunks = [];
+	let received = 0;
+	try {
+		for await (const chunk of response.body ?? []) {
+			chunks.push(Buffer.from(chunk));
+			received += chunk.length;
+			if (received >= length) break;
+		}
+	} catch (err) {
+		if (options.signal?.aborted) throw err;
+		throw new UserFacingError(`The connection to ${hostOf(url)} dropped part way through its answer: ${err.message}`);
+	}
+	return Buffer.concat(chunks).subarray(0, length);
+}
+
+async function readText(response, url, options) {
 	// The headers arriving is not the end of it: a connection that drops while
 	// the body is still coming rejects here, as a bare TypeError ("terminated")
 	// that would otherwise read as a bug and, while recording live, end hours of

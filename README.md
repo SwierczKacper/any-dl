@@ -14,12 +14,14 @@ npm install -g any-dl
 Paste a link, get the file. No re-encoding, no quality cap, **no required dependencies**.
 
 **Supported sites:** [kick.com](https://kick.com) and [twitch.tv](https://twitch.tv)
-— VODs, clips and live streams on both. More are planned;
+— VODs, clips and live streams on both — and [facebook.com](https://facebook.com),
+for public videos and reels by link (see [Facebook](#facebook)). More are planned;
 [ask for one](https://github.com/SwierczKacper/any-dl/issues/new/choose).
 
-A command-line VOD and clip downloader for Kick and Twitch: it saves past
-broadcasts at up to 1080p60, cuts a slice out of a long stream, records a
-channel while it is live, and works from a link or just a channel name.
+A command-line VOD and clip downloader for Kick and Twitch, which also saves
+public Facebook videos and reels: it saves past broadcasts at up to 1080p60,
+cuts a slice out of a long stream, records a channel while it is live, and works
+from a link or just a channel name.
 
 ```bash
 any-dl https://kick.com/somechannel/videos/019fdd44-f600-7184-bf35-ff795a9b372c
@@ -91,7 +93,7 @@ any-dl twitch moistcr1tikal --list -n 3
     https://www.twitch.tv/videos/2961781033
 ```
 
-> **Not affiliated with Kick or Twitch.** Please read
+> **Not affiliated with Kick, Twitch or Facebook.** Please read
 > [Legal & disclaimer](#️-legal--disclaimer) before use.
 
 ---
@@ -110,7 +112,7 @@ ugly, or asked what a number on the progress bar meant, and it changed.
 What is already planned — more sites among other things — is listed in the
 [roadmap](ROADMAP.md). Asking for something is the quickest way to move it up.
 
-If it stops working entirely, that is worth reporting too — neither site offers
+If it stops working entirely, that is worth reporting too — no site here offers
 a public API for this, and Kick has broken twice already.
 
 ---
@@ -152,6 +154,8 @@ This one:
   playback endpoint in December 2026, the change that broke other Kick tools
 - **Reads Twitch without a browser at all**, and without the persisted-query
   hashes that break other tools whenever Twitch changes its schema
+- **Saves Facebook videos and reels** from any form of their link, short and
+  share links included, without an account or a browser
 - **Names files the way you organise them** with `--output-template`, from
   the channel, date, title, id and quality, in folders of your choosing
 - **Never overwrites** an existing file
@@ -192,8 +196,8 @@ This one:
 | **ffmpeg** | writes the MP4 from the downloaded stream, without re-encoding | comes with `npm install` — see below |
 | **Chrome / Chromium** | **Kick only.** Its API sits behind Cloudflare, which rejects non-browser clients | `apt install chromium-browser`, or any Chrome / Brave / Edge you already have (on Windows, Edge comes with the system) |
 
-Twitch needs no browser — its API answers an ordinary request — so if Twitch is
-all you use, ffmpeg is the only thing required.
+Twitch and Facebook need no browser — they answer an ordinary request — so if
+those are all you use, ffmpeg is the only thing required.
 
 **ffmpeg is included.** `ffmpeg-static` is an optional dependency, so a normal
 install brings a working binary with it and there is nothing else to set up. A
@@ -355,6 +359,8 @@ no terminal to ask on, it prints the help and exits with `1`.
 | `https://www.twitch.tv/videos/<id>` | downloads that VOD |
 | `https://www.twitch.tv/<channel>/clip/<slug>` | downloads that clip |
 | `https://clips.twitch.tv/<slug>` | downloads that clip |
+| `https://www.facebook.com/<page>/videos/<id>`, `.../reel/<id>`, `.../watch/?v=<id>` | downloads that Facebook video or reel — see [Facebook](#facebook) |
+| `https://fb.watch/<code>`, `https://www.facebook.com/share/v/<code>`, `.../share/r/<code>` | the same, from a short or share link |
 | `<channel>` | shows an arrow-key picker over that channel's recent VODs |
 | `<channel> --live` | records what the channel is broadcasting right now |
 | `<id>` | a VOD by id (on Kick, old-style ids only — see [FAQ](#faq)) |
@@ -375,6 +381,9 @@ this order:
 2. `--provider twitch`
 3. the `ANY_DL_PROVIDER` environment variable
 4. a picker, asking which site you meant
+
+Facebook is never the answer to a bare name: it has no channel listings (see
+[Facebook](#facebook)), so the picker offers only the sites that do.
 
 Naming the site first is also how you reach a channel whose name happens to
 match a site. Where there is nobody to ask — no terminal, or `--yes`, which
@@ -737,6 +746,58 @@ under way. `--from`, `--to`, `--length`, `--chapter`, `--split`, `--clips`,
 with `--live`; once the broadcast is over, its VOD can be downloaded with all
 of them.
 
+### Facebook
+
+A public video or reel downloads from its link, whichever form it was copied
+in — a page's `/videos/` link, `/reel/`, `watch/?v=`, the `m.` site, `fb.watch`
+or a share link:
+
+```bash
+any-dl https://www.facebook.com/reel/1104865445899822 --dir ~/Videos
+```
+
+```
+› 🌹✨ A ROSE THAT BLOOMS INTO 2027! 🎆❤️
+› 2026-12-22 19:53 · 00:00:10 · 127,409,460 views
+› File:    ~/Videos/WonderBurst - 2026-12-22 - 🌹✨ A ROSE THAT BLOOMS INTO 2027 🎆❤.mp4
+
+? Select quality (13.2 GB free) — ↑/↓ move, Enter select, q quit
+❯ 720p  2.56 Mbps     ~3.0 MB   (recommended)
+  360p  0.53 Mbps   ~644.7 KB
+
+› Quality: 720p (2.56 Mbps)
+✓ Saved ~/Videos/WonderBurst - 2026-12-22 - 🌹✨ A ROSE THAT BLOOMS INTO 2027 🎆❤.mp4 (3.1 MB)
+```
+
+What there is and what there is not:
+
+- **Up to 720p.** A Facebook video comes as two finished MP4 files, picture and
+  sound together — typically 720p and 360p, sometimes lower for an old upload.
+  Facebook also encodes larger sizes, up to the original, but only as VP9 or
+  AV1 picture without sound, which cannot become an H.264 MP4 without
+  re-encoding. A vertical reel is named by its shorter side, so a 720x1280 reel
+  is `720p`. In the rare case Facebook hands over a file that is not H.264, its
+  name says so (`480p-vp9`).
+- **Videos and reels of any length**, uploaded last week or years ago, two-hour
+  documentaries included. `--from`, `--to`, `--length` and `--split` work: ffmpeg
+  seeks in the file rather than fetching it in pieces, so an interrupted download
+  starts that file (or that part) again instead of resuming.
+- **No listings.** Facebook does not show a page's videos to a visitor who is
+  not logged in, so `--list`, `--all` and `--clips` say so instead of listing.
+  A page link, or `any-dl facebook <name>`, is refused the same way.
+- **Most recorded live broadcasts are not available.** Facebook keeps them, and
+  anything private, removed, or limited to some countries or ages, behind a
+  login. Its page then says nothing about the video at all, so these cannot be
+  told apart and get one message. A broadcast still under way is refused as
+  such; recording Facebook live (`--live`) is not supported.
+- **A share link that leads to a post** (some `/share/v/` links do) cannot be
+  followed without logging in. Open it in a browser and copy the video's own
+  address.
+- **`--json`** gives the post's first line as the title (a Facebook video rarely
+  has a title of its own), the page or person as `channel`, the publication time,
+  length and views (`0` where the page shows no count),
+  and `provider: "facebook"`, `kind: "vod"`.
+
 ### Choosing a quality
 
 With no `--quality`, the download opens a list instead of silently taking the
@@ -839,7 +900,7 @@ from the video:
 | `{title}` | the title, with the trailing chat commands removed as above |
 | `{id}` | the VOD or clip id |
 | `{quality}` | the quality downloaded, e.g. `1080p60` (`original` for a clip served as one file) |
-| `{provider}` | `kick` or `twitch` |
+| `{provider}` | `kick`, `twitch` or `facebook` |
 | `{kind}` | `vod` or `clip` |
 
 ```bash
@@ -890,7 +951,7 @@ Every item, wherever it came from, is described by the same fields:
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `schemaVersion` | number | currently `1`; bumped only when a field is removed or changes meaning, never when one is added |
-| `provider` | string | which site it came from: `kick` or `twitch` |
+| `provider` | string | which site it came from: `kick`, `twitch` or `facebook` |
 | `kind` | string | `vod` or `clip`; `live` for a broadcast under way (`--live --json`) |
 | `id` | string | the site's own identifier for the item |
 | `channel` | string | the account it belongs to |
@@ -1092,6 +1153,18 @@ whole VOD so they can be handed straight to `--from`:
 
 If Twitch cannot produce them, the download goes ahead without.
 
+*Facebook* has no API a visitor can use, so the video's own page is read: the
+page a browser gets carries a few dozen JSON blocks, and among them the video
+with two finished MP4 files, picture and sound together. The page also
+describes related videos in exactly the same shapes, so everything is matched
+on the video's id. The title, owner, time and view count come from wherever the
+page says them, which differs between a post and a reel. The page is asked for
+with a bare `Mozilla/5.0` user-agent and a browser's navigation headers: a full
+Chrome user-agent without them is sometimes answered with 400. The first 64 KB
+of each file are then read for its picture size and codec, which is how the
+qualities get their names. A short or share link is opened first and the id
+read off where it lands.
+
 **2. Ask each site for the stream.** In December 2026 Kick gave every VOD a new
 id and stopped putting the stream URL in its listings: the old endpoints now
 return an empty `source` or a 404. The site's own player instead posts to
@@ -1107,7 +1180,8 @@ fills in the date when the listing cannot be read. Twitch ids are plain numbers.
 **3. Pick a quality.** The metadata leads to an HLS master playlist — on Kick's
 CDN directly, on Twitch via a signed playback token. Either way it is parsed
 into variants (typically 1080p60 / 720p60 / 480p30 / 360p30 / 160p30), sorted by
-bitrate, and `--quality` selects one. Clips are plain MP4s and skip this step.
+bitrate, and `--quality` selects one. Clips are plain MP4s and skip this step,
+as do Facebook videos, whose two files are the qualities.
 
 **4. Download.** A stream is not one file: it is a playlist of ten-second pieces.
 Those pieces are fetched here — several at once, written strictly in order — and
@@ -1188,6 +1262,7 @@ bin/any-dl.js           entry point and top-level error handling
 src/providers/          one module per supported site, plus the registry
 src/providers/kick.js   Kick endpoints, link parsing, playback requests
 src/providers/twitch.js Twitch GraphQL, link parsing, playback tokens
+src/providers/facebook.js Facebook video pages, link parsing, file probing
 src/contract.js         the machine-readable output shapes, built explicitly
 src/http.js             plain HTTP, for everything that needs no browser
 src/browser.js          Chrome detection + reading the Cloudflare-protected API
@@ -1240,6 +1315,18 @@ non-partnered channels that is a fortnight.
 The VOD is subscriber-only. This tool uses no account and bypasses no access
 control, so there is nothing to be done about it here.
 
+**`Facebook does not show this video to a visitor who is not logged in.`**
+The video is private, removed, limited to some countries or ages, or a
+recorded live broadcast, which Facebook mostly keeps behind a login. This tool
+uses no account. If the same link plays in a private browser window, please
+[report it](https://github.com/SwierczKacper/any-dl/issues/new/choose).
+
+**`Could not reach www.facebook.com` / `video-….fbcdn.net`**
+Facebook's hosts have IPv6 addresses as well as IPv4 ones; on a network where
+IPv6 goes nowhere and connections are slow to open (a VPN, say), Node used to
+give up on IPv4 after 250 ms. That wait is now two seconds. If it still happens,
+`NODE_OPTIONS=--dns-result-order=ipv4first any-dl …` makes IPv4 the first try.
+
 **`<channel> is not live on … right now.`**
 `--live` records a broadcast under way. Add `--wait` to start as soon as the
 channel goes live, or use `-l` to list the VODs of past broadcasts.
@@ -1281,6 +1368,17 @@ something promised.
 **Why is 1080p the highest Twitch quality I see?**
 Because that is what Twitch offers to a viewer who is not signed in. Anything
 above it is gated behind an account, and this tool deliberately uses none.
+
+**Why is 720p the highest Facebook quality?**
+Facebook's larger sizes exist only as VP9 or AV1 picture, sent separately from
+the sound. Copying them into an MP4 is possible, but not as H.264, which is what
+every player opens; turning them into H.264 means re-encoding, which this tool
+never does. The 720p file is the best one Facebook encodes in H.264.
+
+**Can I download all of a Facebook page's videos?**
+No. Facebook shows a page's video list only to someone logged in, and this tool
+uses no account. Videos and reels download one link at a time, or from a list
+of links with `--batch`.
 
 **Why does a Twitch download have silent stretches?**
 Twitch mutes sections of a VOD when it detects copyrighted music. The audio is
@@ -1500,8 +1598,9 @@ for the sites that require it — Kick today — and never for Twitch.
 
 **This project is not affiliated with, associated with, authorised by, endorsed by,
 or in any way officially connected to Kick, Kick Streaming Pty Ltd, Twitch, Twitch
-Interactive, Inc., Amazon, or any of their subsidiaries or affiliates.** The names
-"Kick" and "Twitch", their logos, and all related marks are the property of their
+Interactive, Inc., Amazon, Facebook, Meta Platforms, Inc., or any of their
+subsidiaries or affiliates.** The names "Kick", "Twitch" and "Facebook", their
+logos, and all related marks are the property of their
 respective owners and are used here only to describe what this software
 interoperates with.
 
@@ -1533,11 +1632,11 @@ suspension, or other consequence arising from its use or misuse.
 **This is not legal advice.** If you are unsure whether a particular use is lawful
 where you live, consult a qualified lawyer.
 
-**Unofficial and unstable.** Neither site provides a public API for this, so the tool
+**Unofficial and unstable.** No site here provides a public API for this, so the tool
 relies on endpoints that can change or disappear without notice — as already happened
 twice with Kick's changes to its video ids and endpoints. Expect occasional breakage.
 
-If you represent either site and would like this project changed or taken down,
+If you represent any of these sites and would like this project changed or taken down,
 please open an issue.
 
 ---

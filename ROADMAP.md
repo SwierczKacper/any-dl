@@ -14,10 +14,35 @@ Nothing here is claimed to work yet. For what does work today, see the
 The provider layer landed in 3.0.0, so each of these is a self-contained module
 rather than surgery on the core. Twitch arrived in 4.0.0 and was the proof that
 the interface holds: it needed no change to anything outside its own module.
+Facebook needed one small addition, optional for every other site: `--split`
+cutting a whole video served as one file.
 
 - **YouTube** — next in line. Regular videos first, live replays if they turn
   out not to be a separate problem.
-- **Facebook** — video and reels.
+- **Facebook, past what a visitor sees.** Public videos and reels download
+  by link. Measured with no account, from a single address: uploaded videos
+  and reels open whatever their age or length (a sample of recent ones: all of
+  them; older ones, including two-hour documentaries: five of seven), while
+  recorded live broadcasts mostly do not — their page holds nothing about the
+  video, exactly like a private or deleted one. What remains:
+  - **Above 720p.** Facebook's larger sizes are DASH files, VP9 or AV1
+    picture separate from AAC sound. An MP4 can hold VP9 or AV1 by stream copy,
+    so offering them as an opt-in (named as such, like `1080p-vp9`) would need
+    a second ffmpeg input for the sound and nothing else. Whether any video
+    still gets H.264 DASH sizes above the progressive files is not known.
+  - **Page listings.** Not shown without logging in; an unauthenticated
+    GraphQL query for a page's video tab was not looked for.
+  - **Recorded live broadcasts.** Whether the embed player or another
+    endpoint serves them to a visitor is not known; neither the page nor
+    `plugins/video.php` did for the ones tried.
+  - **Live streams and `--live`.** Not looked into.
+  - **Resuming.** ffmpeg reads the file directly, so an interrupted download
+    starts again. Fetching it in ranges through the downloader would let it
+    resume like HLS pieces do.
+  - **Channel history.** A downloaded video's page name is added to the
+    channels Tab completion offers, like any site's, although Facebook has
+    no listings to offer it for. Harmless, but pointless; the history could
+    skip sites with `channels: false`.
 - **TikTok** and **Instagram** — deliberately last. Signed requests and forced
   logins make them a different class of problem from the HLS sites, and they
   are the least forgiving about being automated.
