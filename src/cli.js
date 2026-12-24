@@ -520,7 +520,9 @@ async function downloadStream({
 	}
 
 	await discardPartial(partPath);
-	return { ...result, seconds: result.seconds || fetched.seconds };
+	// What ffmpeg wrote, never what was fetched: falling back to the fetched length
+	// here used to hide an empty remux from the check in fetchRange.
+	return result;
 }
 
 /**

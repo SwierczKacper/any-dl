@@ -578,3 +578,165 @@ test('downloadSegments explains a missing init segment and writes nothing', asyn
 		await assert.rejects(() => stat(target), { code: 'ENOENT' });
 	});
 });
+
+// --- Regressions the resume logic must keep covered ---------------------------
+
+const plainServer = (request, response) => response.end(bodyFor(Number(request.url.match(/(\d+)\.ts/)[1])));
+
+test('downloadSegments resumes although the segment URLs carry a new signature', async () => {
+	await withServer(plainServer, async ({ base, directory, requests }) => {
+		const target = join(directory, 'out.ts');
+		// Both sites sign their URLs per session, so a re-run sees the same
+		// segments under different query strings. Keying the partial on the URL
+		// would mean it never matched itself and every resume started over.
+		const signed = (sig) => makeSegments(base, 5).map((segment) => ({ ...segment, url: `${segment.url}?sig=${sig}` }));
+		const controller = new AbortController();
+		const first = await downloadSegments({
+			segments: signed('aaa'),
+			target,
+			concurrency: 1,
+			signal: controller.signal,
+			onProgress: (stats) => {
+				if (stats.seconds >= 20) controller.abort();
+			},
+		});
+		assert.equal(first.interrupted, true);
+		assert.ok(first.completed >= 2);
+
+		requests.length = 0;
+		const result = await downloadSegments({ segments: signed('bbb'), target, concurrency: 2 });
+		assert.equal(result.resumedFrom, first.completed);
+		assert.ok(!requests.some((url) => url.startsWith('/0.ts')), 'the first segment was not fetched again');
+		assert.deepEqual(await readFile(target), Buffer.concat([0, 1, 2, 3, 4].map(bodyFor)));
+	});
+});
+
+test('a full disk part way through leaves the record behind the file, and the next run carries on', async () => {
+	const fs = await import('node:fs');
+	const { syncBuiltinESMExports } = await import('node:module');
+	const { Writable } = await import('node:stream');
+	const original = fs.default.createWriteStream;
+	// Writes land for real until the "disk" fills after three segments.
+	fs.default.createWriteStream = (path) => {
+		let writes = 0;
+		return new Writable({
+			write(chunk, _encoding, callback) {
+				writes += 1;
+				if (writes > 3) return callback(Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }));
+				fs.appendFileSync(path, chunk);
+				return callback();
+			},
+		});
+	};
+	syncBuiltinESMExports();
+
+	await withServer(plainServer, async ({ base, directory, requests }) => {
+		const target = join(directory, 'out.ts');
+		const segments = makeSegments(base, 6);
+		try {
+			await assert.rejects(downloadSegments({ segments, target, concurrency: 1 }), (error) => {
+				assert.equal(error.name, 'UserFacingError');
+				assert.match(error.message, /disk is full/);
+				assert.match(error.hint, /twice the final size/);
+				return true;
+			});
+		} finally {
+			fs.default.createWriteStream = original;
+			syncBuiltinESMExports();
+		}
+
+		const state = JSON.parse(await readFile(`${target}.state`, 'utf8'));
+		const size = (await stat(target)).size;
+		assert.ok(state.offsets.at(-1) <= size, 'the record never names data the file lacks');
+		assert.deepEqual(state.offsets, [64, 128, 192]);
+
+		requests.length = 0;
+		const result = await downloadSegments({ segments, target, concurrency: 2 });
+		assert.equal(result.resumedFrom, 3);
+		assert.deepEqual(requests.sort(), ['/3.ts', '/4.ts', '/5.ts']);
+		assert.deepEqual(await readFile(target), Buffer.concat([0, 1, 2, 3, 4, 5].map(bodyFor)));
+	});
+});
+
+test('downloadSegments has nothing to fetch when the record covers every segment', async () => {
+	await withServer(plainServer, async ({ base, directory, requests }) => {
+		const target = join(directory, 'out.ts');
+		await writeFile(target, Buffer.concat([0, 1, 2].map(bodyFor)));
+		await writeFile(`${target}.state`, JSON.stringify({ version: 2, signature: '3:30:/0.ts', offsets: [64, 128, 192] }));
+
+		const result = await downloadSegments({ segments: makeSegments(base, 3), target });
+		assert.deepEqual(result, { bytes: 192, seconds: 30, completed: 3, interrupted: false, resumedFrom: 3 });
+		assert.equal(requests.length, 0);
+	});
+});
+
+test('downloadSegments ignores a record from another state version, or one with no offsets', async () => {
+	for (const record of [
+		{ version: 1, signature: '3:30:/0.ts', offsets: [64] },
+		{ version: 2, signature: '3:30:/0.ts', offsets: [] },
+	]) {
+		await withServer(plainServer, async ({ base, directory, requests }) => {
+			const target = join(directory, 'out.ts');
+			await writeFile(target, bodyFor(0));
+			await writeFile(`${target}.state`, JSON.stringify(record));
+			const result = await downloadSegments({ segments: makeSegments(base, 3), target });
+			assert.equal(result.resumedFrom, 0);
+			assert.equal(requests.length, 3);
+		});
+	}
+});
+
+test('downloadSegments refuses an empty init segment', async () => {
+	await withServer(
+		(request, response) => response.end(request.url.startsWith('/init') ? '' : bodyFor(0)),
+		async ({ base, directory }) => {
+			await assert.rejects(
+				downloadSegments({ segments: makeFragments(base, 2), target: join(directory, 'out.mp4.part'), init: { url: `${base}/init.mp4` } }),
+				/initialisation segment came back empty/
+			);
+		}
+	);
+});
+
+test('Ctrl+C while the init segment is in flight leaves any partial exactly as it was', async () => {
+	await withServer(
+		() => {
+			// Never answered.
+		},
+		async ({ base, directory }) => {
+			const target = join(directory, 'out.mp4.part');
+			await writeFile(target, 'earlier');
+			const controller = new AbortController();
+			setTimeout(() => controller.abort(), 50);
+			const result = await downloadSegments({
+				segments: makeFragments(base, 2),
+				target,
+				init: { url: `${base}/init.mp4` },
+				signal: controller.signal,
+			});
+			assert.equal(result.interrupted, true);
+			assert.equal(result.completed, 0);
+			assert.equal(await readFile(target, 'utf8'), 'earlier');
+		}
+	);
+});
+
+test('downloadSegments refuses an empty segment list', async () => {
+	await assert.rejects(downloadSegments({ segments: [], target: join(tmpdir(), 'never') }), /no segments/);
+});
+
+test('discardPartial removes the pieces and their record, and minds neither being absent', async () => {
+	const { discardPartial } = await import('../src/downloader.js');
+	const directory = await mkdtemp(join(tmpdir(), 'any-dl-test-'));
+	try {
+		const target = join(directory, 'out.ts');
+		await writeFile(target, 'x');
+		await writeFile(`${target}.state`, '{}');
+		await discardPartial(target);
+		await assert.rejects(stat(target), { code: 'ENOENT' });
+		await assert.rejects(stat(`${target}.state`), { code: 'ENOENT' });
+		await discardPartial(target);
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});

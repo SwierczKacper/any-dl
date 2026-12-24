@@ -185,6 +185,22 @@ test('--live and --wait are off unless asked for, and --wait needs --live', () =
 	assert.throws(() => parseArgs(['x', '--wait']), /needs --live/);
 });
 
+test('--connections takes a whole number from 1 to 16 and nothing else', () => {
+	assert.equal(parseArgs(['x', '--connections', '1']).connections, 1);
+	assert.equal(parseArgs(['x', '--connections=16']).connections, 16);
+	// Past eight it stops helping; a large number mostly earns a rate limit.
+	for (const bad of ['0', '17', '2.5', '-3', 'many']) {
+		assert.throws(() => parseArgs(['x', '--connections', bad]), /--connections must be a whole number between 1 and 16/, bad);
+	}
+});
+
+test('--min-views takes a whole number, 0 or more', () => {
+	assert.equal(parseArgs(['x', '--clips', '--min-views', '0']).minViews, 0);
+	for (const bad of ['-1', '1.5', 'lots']) {
+		assert.throws(() => parseArgs(['x', '--clips', '--min-views', bad]), /--min-views must be a whole number/, bad);
+	}
+});
+
 test('--live refuses what only makes sense for a finished video', () => {
 	for (const extra of [['--from', '1:00'], ['--to', '2:00'], ['--split', '2h'], ['--clips'], ['--list'], ['--all']]) {
 		assert.throws(() => parseArgs(['x', '--live', ...extra]), new RegExp(`${extra[0]} cannot be combined with --live`));

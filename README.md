@@ -1423,9 +1423,11 @@ npm test
 ```
 
 They cover link parsing, playlist parsing, quality selection, ffmpeg argument
-construction, filename and timecode handling, and the interactive prompts. The
-prompt tests run under a real pty via `script(1)` and skip themselves on
-platforms without it. Everything there is offline — nothing contacts either site.
+construction, filename and timecode handling, and the interactive prompts, plus
+whole downloads — fetching, resuming, `--split`, the lock — run end to end
+against a local server with a stand-in ffmpeg. The prompt tests run under a
+real pty via `script(1)` and skip themselves on platforms without it.
+Everything there is offline — nothing contacts either site.
 
 Because of that, a separate check exercises the real thing:
 

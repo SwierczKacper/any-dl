@@ -82,6 +82,31 @@ test('an unreadable lock file does not block a run forever', async () => {
 	}
 });
 
+test('a process that exits without releasing still gives its lock back', async () => {
+	const { spawnSync } = await import('node:child_process');
+	const lockModule = new URL('../src/lock.js', import.meta.url).href;
+	const directory = await scratch();
+	try {
+		// process.exit() mid-download, and a crash: neither reaches the finally
+		// that releases the lock, and either would otherwise block every later run.
+		for (const ending of ['process.exit(3)', "throw new Error('boom')"]) {
+			const target = join(directory, 'stream.mp4');
+			const code = [
+				`const { acquireLock } = await import(${JSON.stringify(lockModule)});`,
+				`await acquireLock(${JSON.stringify(target)});`,
+				`if (!(await import('node:fs')).existsSync(${JSON.stringify(`${target}.lock`)})) process.exit(9);`,
+				ending,
+			].join('\n');
+			const child = spawnSync(process.execPath, ['--input-type=module', '-e', code], { stdio: 'pipe' });
+			assert.notEqual(child.status, 9, 'the child should have held the lock');
+			assert.notEqual(child.status, 0);
+			assert.equal(existsSync(`${target}.lock`), false, `left behind after ${ending}`);
+		}
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
 test('two different outputs lock independently', async () => {
 	const directory = await scratch();
 	try {
