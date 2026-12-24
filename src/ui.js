@@ -27,7 +27,9 @@ export const error = (msg) => process.stderr.write(`${c.red('✗')} ${msg}\n`);
 export function formatBytes(bytes) {
 	if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
 	const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-	const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+	// Clamped at 0: under one byte the logarithm is negative, and units[-1] is
+	// undefined — a rate of 0.7 B/s once rendered as "737.5 undefined/s".
+	const i = Math.min(Math.max(0, Math.floor(Math.log(bytes) / Math.log(1024))), units.length - 1);
 	const value = bytes / 1024 ** i;
 	return `${value.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }

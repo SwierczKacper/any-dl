@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- **Combining a whole VOD or a live recording shows a percentage and an ETA.**
+  Without `--from`/`--to`, or after `--live`, ffmpeg was given no length to
+  measure against, so the bar stayed empty and `combining` lines in
+  `--progress json` had `"ratio": null` although `totalSeconds` was known. The
+  ratio is now measured against what was fetched or recorded; a field that was
+  `null` is now a number, nothing else changes.
+- **`q` in the VOD or clip picker exits with `130`**, like the site and quality
+  pickers and as the README says, instead of `0`, so a script can tell a
+  cancelled pick from a finished one. `--list` still exits `0`.
+- A transfer rate under one byte a second, which the combining bar can briefly
+  show, read `737.5 undefined/s`; it now stays in bytes.
+- **The test suite cleans up after itself.** Some tests left a folder in the
+  system temp directory on every run (`any-dl-ffmpeg-*`, `any-dl-test-*`).
+
 ## 4.7.2
 
 - **Windows: Ctrl+C during a download now leaves a playable file.** ffmpeg was

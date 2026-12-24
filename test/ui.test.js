@@ -9,6 +9,12 @@ test('formatRate renders bytes per second', () => {
 	assert.equal(formatRate(NaN), '');
 });
 
+test('formatRate stays in bytes below one byte per second', () => {
+	// The logarithm goes negative there; it used to pick units[-1].
+	assert.equal(formatRate(0.72), '1 B/s');
+	assert.equal(formatRate(0.2), '0 B/s');
+});
+
 test('formatProgress shows position, size and rate on two lines', () => {
 	const lines = formatProgress({
 		ratio: 0.163,
