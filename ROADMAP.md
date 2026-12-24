@@ -56,17 +56,19 @@ Want one that is not listed? Ask — the order is not fixed.
   looked up, but not out of files saved under a template other than
   `{channel}/...`. The history covers most of that ground; reading arbitrary
   templates back into names would mean matching each one in three shells.
-- **Reaching a channel's clips past the first 100 on Twitch.** `--clips
-  --all` takes at most the 100 most-viewed clips of a period there, because
-  the next page is answered with an integrity check, and Twitch refuses to
-  list clips newest first at all. A narrower `--period` reaches different
-  clips, but "every clip" of a busy channel is out of reach until the signed
-  request the web player makes is understood. Kick has no such limit.
-- **Reaching a channel's VODs past the newest 100 on Twitch.** `--all` takes
-  what the listing returns, and Twitch's listing stops at one page of 100:
-  asking for the next page meets the same integrity challenge as clips. Rare
-  for VODs, which Twitch keeps for weeks rather than years, but a channel that
-  streams several times a day can exceed it, and `--all` can only warn.
+- **The middle of a Twitch channel with more than 200 VODs.** `--all` takes
+  the newest 100 and the oldest 100 and says what lies between. Some channels
+  keep hundreds (736 and 1,630 were seen). `options: { gameIDs: [...] }` on the
+  same listing reaches more — each game's newest 100 — but a VOD is filed under
+  every game played in it and one game usually covers almost all of them, so it
+  narrows the gap without closing it. A listing that takes a date, as the clip
+  listing does, has not been found for VODs.
+- **Twitch clips with a single view, on very busy channels.** The window
+  listing returns a slightly different selection of them on each request
+  (seen on 2 of 4 channels; never a clip with more than a handful of views),
+  and a ten-minute stretch with more than 100 clips gives only its most
+  viewed. Asking for each crowded window twice would add some; whether that is
+  worth the requests is open.
 - **What a batch still cannot tell from what is on disk.** A saved file is
   recognised by name or by the link in its metadata, but only within the
   output directory and a folder or so below it: one moved further away is
@@ -85,6 +87,21 @@ Want one that is not listed? Ask — the order is not fixed.
 
 Kept because the answer was not what this list assumed, and the next person to
 wonder should not have to measure it again.
+
+- **Twitch's next page cannot be had without its web player, and does not
+  need to be.** Any `after:` cursor — the real one, a made-up one, on another
+  root (`user(id:)`), under another operation name, inlined rather than a
+  variable — is answered with "failed integrity check" before the cursor is
+  even read. `X-Device-Id` alone changes nothing. A token from
+  `POST gql.twitch.tv/integrity` (client id, device id, browser headers) comes
+  back without complaint and valid for 16 hours, and is still refused: the
+  answer carries Kasada headers, so the bot check the web player runs is what
+  makes a token count. What does work is asking for first pages that differ:
+  `sort: TIME_ASC` gives a channel's oldest 100 VODs, and the clip listing
+  takes `criteria: { startAt, endAt }`, read as whole ten-minute stretches, so
+  splitting windows reaches every clip. `sort: TRENDING` ignores the window,
+  `VIEWS_ASC` and `CREATED_AT_*` give "service error", `isFeatured: true`
+  gives the few featured clips, and introspection is off.
 
 - **Parallel downloading arrived in 4.2.0, and it is not the win this file
   claimed it was.** The old entry here promised "the difference between an hour

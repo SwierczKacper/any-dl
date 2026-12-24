@@ -1,0 +1,24 @@
+{
+	"errors": [
+		{
+			"message": "failed integrity check",
+			"path": [
+				"user",
+				"videos"
+			],
+			"extensions": {
+				"code": "IntegrityCheckFailed"
+			}
+		}
+	],
+	"data": {
+		"user": {
+			"videos": null
+		}
+	},
+	"extensions": {
+		"challenge": {
+			"type": "integrity"
+		}
+	}
+}

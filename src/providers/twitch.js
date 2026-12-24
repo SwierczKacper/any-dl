@@ -1,3 +1,4 @@
+import { PERIOD_MS, selectClips } from '../batch.js';
 import { postJson } from '../http.js';
 import { UserFacingError } from '../util.js';
 
@@ -390,15 +391,17 @@ export async function resolvePlayable(media) {
 }
 
 /**
- * The most a channel listing can return. Twitch caps a page at 100, and asking
- * for the next page is answered with an integrity challenge, so --all says so
- * when it reaches this rather than letting older VODs vanish without a word.
+ * Twitch caps a page at 100, and only the first page of any listing can be
+ * had: asking for the next one, with the cursor the first page hands out, is
+ * answered with "failed integrity check". An integrity token fetched from
+ * gql.twitch.tv/integrity without the web player's bot check does not pass it
+ * either. So every listing here is made of first pages, asked for in ways that
+ * each reach different items.
  */
-export const listingCap = 100;
+const PAGE_CAP = 100;
 
-/** Twitch caps a page at 100; asking for more is an error rather than a clamp. */
 function pageSize(limit) {
-	return Math.max(1, Math.min(Number(limit) || 20, 100));
+	return Math.max(1, Math.min(Number(limit) || 20, PAGE_CAP));
 }
 
 function edgesOf(connection, channel, what) {
@@ -408,77 +411,285 @@ function edgesOf(connection, channel, what) {
 	return (connection[what]?.edges ?? []).map((edge) => edge.node).filter(Boolean);
 }
 
-export async function getChannelVods(channel, { limit = 20 } = {}) {
+async function vodPage(channel, sort, first) {
 	const data = await gql(
-		`query ($login: String!, $first: Int!) {
+		`query ($login: String!, $first: Int!, $sort: VideoSort!) {
 			user(login: $login) {
-				videos(first: $first, type: ARCHIVE, sort: TIME) {
+				videos(first: $first, type: ARCHIVE, sort: $sort) {
+					totalCount
+					pageInfo { hasNextPage }
 					edges { node { ${MEDIA_FIELDS} } }
 				}
 			}
 		}`,
-		{ login: channel, first: pageSize(limit) }
+		{ login: channel, first, sort }
 	);
-
-	return edgesOf(data.user, channel, 'videos').map((video) => normalizeVod(video, channel));
+	return {
+		vods: edgesOf(data.user, channel, 'videos').map((video) => normalizeVod(video, channel)),
+		more: Boolean(data.user.videos?.pageInfo?.hasNextPage),
+		total: Number(data.user.videos?.totalCount) || null,
+	};
 }
 
 /**
- * What Twitch's clip listing can do, read by planClipListing in batch.js. Only
- * by views: asking for CREATED_AT_DESC or _ASC is answered with "service
- * error". Only the first page: asking for the next one, with the cursor the
- * first page hands out, fails with "failed integrity check" — that needs a
- * signed request from the web player, not a different query. So at most the
- * 100 most-viewed clips of each period can be had.
+ * Exported for testing: the newest page and the oldest page made into one
+ * listing, newest first. When the two meet, that is the whole channel; when
+ * they do not, the VODs between them are out of reach and `gap` says where.
  */
-export const clipListing = { label, sorts: ['views'], periods: ['day', 'week', 'month', 'all'], cap: 100 };
+export function joinVodPages(newest, oldest) {
+	const byId = new Map(newest.vods.map((vod) => [vod.id, vod]));
+	const met = oldest.vods.some((vod) => byId.has(vod.id));
+	for (const vod of oldest.vods) if (!byId.has(vod.id)) byId.set(vod.id, vod);
 
-const CLIP_PERIOD = { day: 'LAST_DAY', week: 'LAST_WEEK', month: 'LAST_MONTH', all: 'ALL_TIME' };
-const PERIOD_WORDS = { day: 'the past day', week: 'the past week', month: 'the past month', all: 'all time' };
+	const time = (vod) => Date.parse(vod.startTime ?? '') || 0;
+	const vods = [...byId.values()].sort((a, b) => time(b) - time(a));
+	if (met || !oldest.vods.length) return { vods, gap: null };
+
+	return {
+		vods,
+		gap: {
+			after: oldest.vods.at(-1).startTime,
+			before: newest.vods.at(-1).startTime,
+			// totalCount runs a few above what the listing ever returns.
+			missing: newest.total ? Math.max(0, newest.total - vods.length) : null,
+		},
+	};
+}
 
 /**
- * Exported for testing: how many clips to ask for. A plain listing asks for
- * what it shows. Anything that filters or re-orders afterwards asks for the
- * whole first page, since that is all there will ever be to choose from.
+ * A channel's VODs, newest first. Up to 100 is one request. Beyond that the
+ * oldest 100 are asked for too (sort: TIME_ASC answers as a first page does):
+ * a channel with up to 200 is then listed whole, and for a larger one the
+ * stretch in the middle is said out loud through `onLimit`.
  */
-export function clipPageSize({ limit = 20, minViews = 0, since = null, sort = 'views' } = {}) {
-	if (limit == null || minViews > 0 || since || sort !== 'views') return clipListing.cap;
-	return pageSize(limit);
+export async function getChannelVods(channel, { limit = 20, onLimit = null } = {}) {
+	const wanted = limit == null || limit === Infinity ? Infinity : Math.max(1, Number(limit) || 20);
+	const newest = await vodPage(channel, 'TIME', pageSize(wanted));
+	if (wanted <= PAGE_CAP || !newest.more) return newest.vods;
+
+	const { vods, gap } = joinVodPages(newest, await vodPage(channel, 'TIME_ASC', PAGE_CAP));
+	if (gap) {
+		const count = gap.missing ? `about ${gap.missing.toLocaleString('en-US')} VODs` : 'the VODs';
+		onLimit?.(
+			`Twitch lists only a channel's newest and oldest ${PAGE_CAP} VODs; ${count} between ${String(gap.after).slice(0, 10)} and ${String(gap.before).slice(0, 10)} cannot be reached.`
+		);
+	}
+	return vods.slice(0, wanted);
+}
+
+/**
+ * What Twitch's clip listing can do, read by planClipListing in batch.js.
+ *
+ * Twitch itself sorts clips by views only — CREATED_AT_DESC and _ASC are
+ * answered with "service error" — and only its first page can be had. But
+ * the listing takes a time window (criteria.startAt/endAt), and a window's
+ * first page is the 100 most viewed of that window. Narrowing windows until
+ * each one fits in a page reaches every clip, so both orders are honest here:
+ * date order is the windows walked newest first. See windowClips.
+ */
+export const clipListing = { label, sorts: ['views', 'date'], periods: ['day', 'week', 'month', 'all'], cap: null };
+
+/**
+ * Twitch files a clip under the ten-minute stretch it was made in, and a window
+ * is read as whole stretches: startAt and endAt are both rounded down to ten
+ * minutes, and the window holds the stretches from the first up to, not
+ * including, the last. A window narrower than that, or one inside a single
+ * stretch, comes back empty. So windows are counted in stretches here.
+ */
+const CLIP_BUCKET_MS = 10 * 60 * 1000;
+
+// Twitch introduced clips in May 2016; nothing is filed before then.
+const CLIPS_BEGAN = Date.UTC(2016, 4, 1);
+
+// A pause between window requests. A thousand in a row, at about one a second,
+// met no refusal; the pause keeps a long run polite rather than fast.
+const WINDOW_PAUSE_MS = 300;
+const RATE_LIMIT_WAITS_MS = [5_000, 20_000, 60_000];
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * The fewest views a clip still unseen would need to be taken. With
+ * --min-views that is the floor; sorted by views with --limit, it is also
+ * the views of the limit-th best clip found so far, since a clip below it
+ * cannot make the cut. Zero when nothing rules a clip out.
+ */
+function viewsNeeded(clips, { sort, minViews, since, limit }) {
+	let needed = minViews ?? 0;
+	if (sort === 'views' && limit != null) {
+		const best = selectClips(clips, { sort, minViews, since, limit });
+		if (best.length >= limit) needed = Math.max(needed, Number(best.at(-1).views) || 0);
+	}
+	return needed;
+}
+
+/**
+ * Every clip in [start, end), by asking for ever narrower windows. Exported
+ * with the request passed in, so the splitting, the stopping and the rate-limit
+ * handling can be tested without Twitch.
+ *
+ * `fetchWindow(from, to)` returns `{ clips, more }`: the window's first page,
+ * most viewed first, and whether Twitch says there is more. A window that has
+ * more is split in two and both halves asked for, newer half first — unless
+ * nothing it could still hold would be taken: its page ends below the views
+ * needed (see viewsNeeded), or, sorted by date with --limit, the newer windows
+ * already gave enough.
+ *
+ * What cannot be split is one ten-minute stretch. Very busy channels fill one
+ * with more clips than a page holds, and then only its most viewed can be had;
+ * `onLimit` says how many stretches that was, and how many views the clips
+ * left out had at most — a handful, in every case measured.
+ */
+export async function windowClips({
+	fetchWindow,
+	start,
+	end,
+	sort = 'views',
+	minViews = 0,
+	since = null,
+	limit = null,
+	onProgress = null,
+	onLimit = null,
+	wait = sleep,
+	pauseMs = WINDOW_PAUSE_MS,
+	rateLimitWaits = RATE_LIMIT_WAITS_MS,
+}) {
+	const found = new Map();
+	const crowded = [];
+	let requests = 0;
+	let stopped = null;
+	const filters = { sort, minViews, since, limit };
+
+	const ask = async (from, to) => {
+		for (let attempt = 0; ; attempt += 1) {
+			try {
+				if (requests > 0) await wait(pauseMs);
+				requests += 1;
+				return await fetchWindow(from, to);
+			} catch (error) {
+				if (error.status !== 429) throw error;
+				if (attempt < rateLimitWaits.length) {
+					await wait(rateLimitWaits[attempt]);
+					continue;
+				}
+				if (found.size === 0) {
+					throw new UserFacingError(
+						'Twitch is refusing to list clips right now (HTTP 429, too many requests).',
+						'Wait a few minutes and run the same command again.'
+					);
+				}
+				return null;
+			}
+		}
+	};
+
+	// Sorted by date with --limit: the newest n are known once the windows from
+	// `from` onwards are all done and hold n that pass the filters.
+	const enoughSince = (from) =>
+		sort === 'date' &&
+		limit != null &&
+		selectClips(
+			[...found.values()].filter((clip) => (Date.parse(clip.startTime ?? '') || 0) >= from),
+			filters
+		).length >= limit;
+
+	const visit = async (first, last) => {
+		if (stopped) return;
+		const from = first * CLIP_BUCKET_MS;
+		const to = last * CLIP_BUCKET_MS;
+		const page = await ask(from, to);
+		if (!page) {
+			stopped = 'refused';
+			return;
+		}
+		for (const clip of page.clips) if (!found.has(clip.id)) found.set(clip.id, clip);
+		onProgress?.({ pages: requests, clips: found.size });
+		if (!page.more) return;
+
+		// Most viewed first, so nothing left in this window has more views than
+		// the last clip of its page.
+		const needed = viewsNeeded([...found.values()], filters);
+		const lowest = page.clips.length ? Math.min(...page.clips.map((clip) => Number(clip.views) || 0)) : null;
+		if (needed > 0 && lowest != null && lowest < needed) return;
+
+		if (last - first <= 1) {
+			crowded.push(lowest ?? 0);
+			return;
+		}
+		const middle = first + Math.floor((last - first) / 2);
+		await visit(middle, last);
+		if (enoughSince(middle * CLIP_BUCKET_MS)) {
+			stopped = stopped ?? 'enough';
+			return;
+		}
+		await visit(first, middle);
+	};
+
+	await visit(Math.floor(start / CLIP_BUCKET_MS), Math.ceil(end / CLIP_BUCKET_MS));
+
+	if (stopped === 'refused') {
+		onLimit?.(
+			`Twitch stopped answering after ${requests} requests (HTTP 429, too many requests): ${found.size} clips were listed and the rest were not reached. Running the same command later skips what is saved.`
+		);
+	}
+	if (crowded.length) {
+		const most = Math.max(...crowded);
+		const stretches = crowded.length === 1 ? 'one ten-minute stretch' : `${crowded.length} ten-minute stretches`;
+		onLimit?.(
+			`Twitch lists at most ${PAGE_CAP} clips made within ten minutes of each other, and ${stretches} held more; clips there with ${most.toLocaleString('en-US')} views or fewer may be missing.`
+		);
+	}
+	return [...found.values()];
+}
+
+const CLIPS_QUERY = `query ($login: String!, $from: Time!, $to: Time!) {
+	user(login: $login) {
+		clips(first: ${PAGE_CAP}, criteria: { period: ALL_TIME, sort: VIEWS_DESC, startAt: $from, endAt: $to }) {
+			pageInfo { hasNextPage }
+			edges {
+				node {
+					slug title durationSeconds createdAt viewCount
+					broadcaster { login }
+					game { name }
+				}
+			}
+		}
+	}
+}`;
+
+/**
+ * Exported for testing: the stretch of time a listing covers. The period
+ * counts back from now (all time means since clips existed), --since narrows
+ * it further, and the end reaches past now so the stretch being filled is in.
+ */
+export function clipSpan({ period = 'all', since = null, now = Date.now() } = {}) {
+	let start = PERIOD_MS[period] ? now - PERIOD_MS[period] : CLIPS_BEGAN;
+	if (since) start = Math.max(start, since.getTime());
+	return { start, end: now + CLIP_BUCKET_MS };
 }
 
 export async function getChannelClips(
 	channel,
-	{ limit = 20, period = 'all', minViews = 0, since = null, sort = 'views', onLimit = null } = {}
+	{ limit = 20, period = 'all', minViews = 0, since = null, sort = 'views', onLimit = null, onProgress = null, now = Date.now() } = {}
 ) {
-	const first = clipPageSize({ limit: limit === Infinity ? null : limit, minViews, since, sort });
-	const data = await gql(
-		`query ($login: String!, $first: Int!, $period: ClipsPeriod!) {
-			user(login: $login) {
-				clips(first: $first, criteria: { period: $period, sort: VIEWS_DESC }) {
-					pageInfo { hasNextPage }
-					edges {
-						node {
-							slug title durationSeconds createdAt viewCount
-							broadcaster { login }
-							game { name }
-						}
-					}
-				}
-			}
-		}`,
-		{ login: channel, first, period: CLIP_PERIOD[period] ?? 'ALL_TIME' }
-	);
+	const fetchWindow = async (from, to) => {
+		const data = await gql(CLIPS_QUERY, { login: channel, from: new Date(from).toISOString(), to: new Date(to).toISOString() });
+		return {
+			clips: edgesOf(data.user, channel, 'clips').map((clip) => normalizeClip(clip, channel)),
+			more: Boolean(data.user.clips?.pageInfo?.hasNextPage),
+		};
+	};
 
-	const clips = edgesOf(data.user, channel, 'clips').map((clip) => normalizeClip(clip, channel));
-
-	// Said only when the cap is what ended the list. Whether that matters — a
-	// --limit already met does not miss anything — is for the caller to judge.
-	if (first >= clipListing.cap && data.user.clips?.pageInfo?.hasNextPage) {
-		onLimit?.(
-			`Twitch lists only the ${clipListing.cap} most-viewed clips of ${PERIOD_WORDS[period] ?? PERIOD_WORDS.all}; the rest cannot be reached without a signed request from Twitch's own player.`
-		);
-	}
-	return clips;
+	return windowClips({
+		fetchWindow,
+		...clipSpan({ period, since, now }),
+		sort,
+		minViews,
+		since,
+		limit: limit === Infinity ? null : limit,
+		onProgress,
+		onLimit,
+	});
 }
 
 /**

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import * as kick from '../src/providers/kick.js';
@@ -167,48 +168,77 @@ test('a GraphQL error from Twitch becomes a user-facing message', async () => {
 	);
 });
 
-test('Twitch clip listings only ever ask for VIEWS_DESC, and say when the cap cut them short', async () => {
-	const notes = [];
+const fixture = (name) => JSON.parse(readFileSync(new URL(`../scripts/fixtures/twitch/${name}`, import.meta.url), 'utf8'));
+
+test('Twitch clip listings ask for VIEWS_DESC in time windows, never a next page or CREATED_AT', async () => {
+	const now = Date.parse('2026-12-21T00:00:00Z');
+	const windows = [];
 	await withFetch(
 		(call) => {
 			const { query, variables } = gqlBody(call);
-			assert.match(query, /sort: VIEWS_DESC/);
-			assert.doesNotMatch(query, /CREATED_AT/);
-			assert.equal(variables.period, 'LAST_WEEK');
-			assert.equal(variables.first, 100, 'a date sort filters afterwards, so it asks for the whole page');
-			return {
-				data: {
-					user: {
-						clips: {
-							pageInfo: { hasNextPage: true },
-							edges: [{ node: { slug: 'Slug-abc', title: 'Clip', durationSeconds: 30, createdAt: '2026-12-01T00:00:00Z', viewCount: 9 } }],
-						},
-					},
-				},
-			};
+			assert.match(query, /sort: VIEWS_DESC, startAt: \$from, endAt: \$to/);
+			assert.doesNotMatch(query, /CREATED_AT|after:/);
+			windows.push([variables.from, variables.to]);
+			// The whole week has more than a page; each half fits.
+			if (windows.length === 1) return fixture('clips-window.json');
+			return { data: { user: { clips: { pageInfo: { hasNextPage: false }, edges: [] } } } };
 		},
 		async () => {
-			const clips = await twitch.getChannelClips('somechannel', { period: 'week', sort: 'date', onLimit: (n) => notes.push(n) });
-			assert.equal(clips.length, 1);
-			assert.equal(clips[0].id, 'Slug-abc');
-			assert.equal(clips[0].channel, 'somechannel', 'falls back to the channel asked for');
-			assert.equal(notes.length, 1);
-			assert.match(notes[0], /100 most-viewed clips of the past week/);
+			const clips = await twitch.getChannelClips('somechannel', { period: 'week', sort: 'date', limit: null, now });
+			assert.equal(clips.length, 3);
+			assert.equal(clips[0].channel, 'xqc');
+			assert.ok(clips[0].views >= clips[1].views, 'kept in the order Twitch gave');
 		}
+	);
+	assert.deepEqual(windows, [
+		['2026-12-14T00:00:00.000Z', '2026-12-21T00:10:00.000Z'],
+		['2026-12-17T12:00:00.000Z', '2026-12-21T00:10:00.000Z'],
+		['2026-12-14T00:00:00.000Z', '2026-12-17T12:00:00.000Z'],
+	]);
+});
+
+test('a Twitch channel listing of up to 100 VODs is one request, newest first', async () => {
+	await withFetch(
+		(call) => {
+			const { variables } = gqlBody(call);
+			assert.equal(variables.sort, 'TIME');
+			assert.equal(variables.first, 20);
+			return { data: { user: { videos: { totalCount: 1, pageInfo: { hasNextPage: false }, edges: [{ node: VIDEO }] } } } };
+		},
+		async () => assert.equal((await twitch.getChannelVods('somechannel'))[0].id, '2832871456')
 	);
 });
 
-test('a Twitch channel listing caps a page at 100 and explains an unknown login', async () => {
+test('past 100 VODs the oldest page is asked for too, and the stretch between them is said', async () => {
+	const notes = [];
+	const sorts = [];
 	await withFetch(
 		(call) => {
-			assert.equal(gqlBody(call).variables.first, 100);
-			return { data: { user: { videos: { edges: [{ node: VIDEO }] } } } };
+			const { variables } = gqlBody(call);
+			sorts.push(variables.sort);
+			assert.equal(variables.first, 100);
+			return fixture(variables.sort === 'TIME' ? 'vods-newest.json' : 'vods-oldest.json');
 		},
 		async () => {
-			const vods = await twitch.getChannelVods('somechannel', { limit: 500 });
-			assert.equal(vods[0].id, '2832871456');
+			const vods = await twitch.getChannelVods('lirik', { limit: Infinity, onLimit: (n) => notes.push(n) });
+			assert.equal(vods.length, 6);
+			const times = vods.map((vod) => vod.startTime);
+			assert.deepEqual(times, [...times].sort().reverse(), 'newest first across both pages');
 		}
 	);
+	assert.deepEqual(sorts, ['TIME', 'TIME_ASC']);
+	assert.equal(notes.length, 1);
+	assert.match(notes[0], /newest and oldest 100 VODs; about 730 VODs between 2024-08-\d\d and 2026-12-\d\d cannot be reached/);
+});
+
+test('the next page of a Twitch listing is refused with an integrity check, and says so', async () => {
+	await withFetch(
+		() => fixture('next-page-refused.json'),
+		() => assert.rejects(twitch.getChannelVods('lirik'), /rejected the request: failed integrity check/)
+	);
+});
+
+test('a Twitch channel listing explains an unknown login', async () => {
 	await withFetch(
 		() => ({ data: { user: null } }),
 		() => assert.rejects(twitch.getChannelVods('nobody'), /Twitch has no channel "nobody"/)

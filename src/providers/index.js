@@ -10,8 +10,9 @@ import * as facebook from './facebook.js';
  * it below. Nothing outside this directory should need to change.
  *
  * Optional: `resolvePlayable`, when a listing entry needs a request of its own
- * to become playable, and `listingCap`, the most VODs a channel listing can
- * ever return, so --all can say when older ones are out of reach. And
+ * to become playable. An `onLimit(message)` option to `getChannelVods` and
+ * `getChannelClips`, called when the site leaves part of a listing out of
+ * reach, so --all can say so rather than lose items without a word. And
  * `getLive(channel)`, for --live: the channel's current broadcast as an item
  * with `kind: 'live'` and a `masterUrl`, or null when it is not live. And
  * `channels: false` for a site with no channel listings, which is then not

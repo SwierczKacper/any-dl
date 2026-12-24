@@ -1,0 +1,63 @@
+{
+	"data": {
+		"user": {
+			"videos": {
+				"totalCount": 736,
+				"pageInfo": {
+					"hasNextPage": true
+				},
+				"edges": [
+					{
+						"node": {
+							"id": "2966887229",
+							"title": "NEXT STREAM WEDNESDAY",
+							"lengthSeconds": 21010,
+							"publishedAt": "2026-12-23T17:09:58Z",
+							"viewCount": 192593,
+							"owner": {
+								"login": "lirik"
+							},
+							"game": {
+								"name": "Just Chatting"
+							}
+						}
+					},
+					{
+						"node": {
+							"id": "2965963307",
+							"title": "Pogging",
+							"lengthSeconds": 23490,
+							"publishedAt": "2026-12-22T17:11:55Z",
+							"viewCount": 210193,
+							"owner": {
+								"login": "lirik"
+							},
+							"game": {
+								"name": "Just Chatting"
+							}
+						}
+					},
+					{
+						"node": {
+							"id": "2965044712",
+							"title": "Gaming and things",
+							"lengthSeconds": 23040,
+							"publishedAt": "2026-12-21T17:08:24Z",
+							"viewCount": 197699,
+							"owner": {
+								"login": "lirik"
+							},
+							"game": {
+								"name": "Just Chatting"
+							}
+						}
+					}
+				]
+			}
+		}
+	},
+	"extensions": {
+		"durationMilliseconds": 76,
+		"requestID": "01MAN54S0BMXNKMGGBG81TX6NQ"
+	}
+}

@@ -1,0 +1,62 @@
+{
+	"data": {
+		"user": {
+			"clips": {
+				"pageInfo": {
+					"hasNextPage": true
+				},
+				"edges": [
+					{
+						"node": {
+							"slug": "VictoriousAbnegateLampBIRB-brhVSp0HjRLRdkQW",
+							"title": "Xqc wants affirmation",
+							"durationSeconds": 30,
+							"createdAt": "2026-12-20T03:17:56Z",
+							"viewCount": 4972,
+							"broadcaster": {
+								"login": "xqc"
+							},
+							"game": {
+								"name": "Just Chatting"
+							}
+						}
+					},
+					{
+						"node": {
+							"slug": "SlickGlutenFreeHornetBIRB-Wi7frSy1mZ9_J9Pg",
+							"title": "\"learn how to code\" they said",
+							"durationSeconds": 19,
+							"createdAt": "2026-12-20T03:16:20Z",
+							"viewCount": 1469,
+							"broadcaster": {
+								"login": "xqc"
+							},
+							"game": {
+								"name": "Just Chatting"
+							}
+						}
+					},
+					{
+						"node": {
+							"slug": "StupidCrazyKangarooSoBayed-voc-cTOA27iLeJ5o",
+							"title": "Losing At Your Own Game",
+							"durationSeconds": 18,
+							"createdAt": "2026-12-20T06:12:35Z",
+							"viewCount": 634,
+							"broadcaster": {
+								"login": "xqc"
+							},
+							"game": {
+								"name": "Just Chatting"
+							}
+						}
+					}
+				]
+			}
+		}
+	},
+	"extensions": {
+		"durationMilliseconds": 107,
+		"requestID": "01MAN54TZ5BQP61T2XFZMZ4ABN"
+	}
+}
