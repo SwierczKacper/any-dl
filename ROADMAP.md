@@ -169,6 +169,12 @@ before it becomes anything more than a line in this section.
   waits until someone presses Ctrl+C, but an unattended `--live` recording
   whose playlist request hangs would wait indefinitely. Joining the two by hand,
   with the listener removed after each request, would close it.
+- **The projected size is nonsense for the first second of combining.**
+  ffmpeg reports the output's size only as the muxer flushes, so early on it
+  says 48 bytes while the position has already moved, and extrapolating from
+  that gives a total like "~763 B" until the next report. The bar falls back to
+  the playlist's estimate only below 2% of the way; it could also wait until
+  the reported size has grown past the header.
 
 If you hit something, please
 [report it](https://github.com/SwierczKacper/any-dl/issues/new/choose) — no site

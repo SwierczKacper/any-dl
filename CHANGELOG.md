@@ -11,6 +11,8 @@
 - **`q` in the VOD or clip picker exits with `130`**, like the site and quality
   pickers and as the README says, instead of `0`, so a script can tell a
   cancelled pick from a finished one. `--list` still exits `0`.
+- A transfer rate under one byte a second, which the combining bar can briefly
+  show, read `737.5 undefined/s`; it now stays in bytes.
 - **The test suite cleans up after itself.** Some tests left a folder in the
   system temp directory on every run (`any-dl-ffmpeg-*`, `any-dl-test-*`).
 
