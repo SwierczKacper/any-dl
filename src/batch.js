@@ -1,5 +1,7 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
+import { readMp4Tags } from './mp4tags.js';
 import { registryPath } from './parts.js';
 import { parseTimestamp, UserFacingError } from './util.js';
 
@@ -209,6 +211,117 @@ export function alreadySaved(path, { split = false, exists = existsSync, readReg
 	return Boolean(register?.complete);
 }
 
+/**
+ * What identifies an item across names: site, kind and id. A VOD whose title
+ * was edited, or whose file was renamed, keeps all three.
+ */
+export function mediaKey(provider, media) {
+	if (!provider?.key || !media?.id || (media.kind !== 'vod' && media.kind !== 'clip')) return null;
+	return `${provider.key}:${media.kind}:${media.id}`;
+}
+
+/**
+ * The same key, read back from the source link a file was tagged with. The link
+ * goes through the site's own parser rather than being compared as text, so a
+ * file tagged with another form of the same link (Twitch has three for a clip)
+ * is still recognised. A link to a channel — a --live recording — has no id.
+ */
+export function keyFromUrl(url, providers) {
+	let parsed;
+	try {
+		parsed = new URL(String(url ?? '').trim());
+	} catch {
+		return null;
+	}
+	const provider = providers.find((candidate) => candidate.matchUrl(parsed));
+	if (!provider) return null;
+	try {
+		const target = provider.parseTarget(parsed.href);
+		const kind = target.type === 'video' ? 'vod' : target.type === 'clip' ? 'clip' : null;
+		return kind && target.id ? `${provider.key}:${kind}:${target.id}` : null;
+	} catch {
+		return null;
+	}
+}
+
+/** A --split part is titled "<title> (part 2/5)" or "(part 2/5: Chapter)": one piece, not the item. */
+export function isPartTitle(title) {
+	return /\(part \d+\/\d+(?::[^)]*)?\)\s*$/.test(String(title ?? ''));
+}
+
+/**
+ * Whether a file found by its id holds the whole item. A file cut with
+ * --from/--to carries the same link as the whole VOD, and so does one an
+ * interrupted remux left short; its length tells them apart. Up to 10 seconds
+ * or 2% short is allowed, which listings round by.
+ */
+export function holdsWholeItem(fileSec, itemSec) {
+	if (!(itemSec > 0)) return true;
+	if (!(fileSec >= 0)) return false;
+	return fileSec >= itemSec - Math.max(10, itemSec * 0.02);
+}
+
+/**
+ * The MP4s under `root`, down to `depth` folders below it, by the id in their
+ * tags: `{ found: Map key → [{ path, durationSec }], stats }`. Hidden folders
+ * and symlinks are not followed; files without a source link (made before the
+ * tags were written, or by something else) are left out, and so are --split
+ * parts.
+ */
+export function scanForIds(root, { depth = 1, readTags = readMp4Tags, listDir = listDirSafe, providers } = {}) {
+	const found = new Map();
+	const stats = { files: 0, tagged: 0, bytesRead: 0 };
+	const walk = (dir, level) => {
+		for (const entry of listDir(dir)) {
+			const path = join(dir, entry.name);
+			if (entry.isDirectory()) {
+				if (level < depth && !entry.name.startsWith('.')) walk(path, level + 1);
+				continue;
+			}
+			if (!entry.isFile() || !/\.mp4$/i.test(entry.name)) continue;
+			stats.files++;
+			const tags = readTags(path);
+			stats.bytesRead += tags?.bytesRead ?? 0;
+			if (!tags?.comment || isPartTitle(tags.title)) continue;
+			const key = keyFromUrl(tags.comment, providers);
+			if (!key) continue;
+			stats.tagged++;
+			if (!found.has(key)) found.set(key, []);
+			found.get(key).push({ path, durationSec: tags.durationSec ?? null });
+		}
+	};
+	walk(root, 0);
+	return { found, stats };
+}
+
+function listDirSafe(dir) {
+	try {
+		return readdirSync(dir, { withFileTypes: true });
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * One scan per folder per run: the first item not found by name lists the
+ * folder and reads each MP4's tags once, and every later item is a lookup.
+ * Files the run saves itself are found by name, so the cache never needs to
+ * learn about them.
+ */
+export function createIdIndex(scanOptions = {}) {
+	const scans = new Map();
+	return {
+		find(root, depth, key, durationSec) {
+			if (!key) return null;
+			const cacheKey = `${depth}\0${root}`;
+			if (!scans.has(cacheKey)) scans.set(cacheKey, scanForIds(root, { ...scanOptions, depth }));
+			const entries = scans.get(cacheKey).found.get(key) ?? [];
+			return entries.find((entry) => holdsWholeItem(entry.durationSec, durationSec))?.path ?? null;
+		},
+		stats: () => [...scans.values()].map((scan) => scan.stats),
+	};
+}
+
 function readJson(path) {
 	try {
 		return JSON.parse(readFileSync(path, 'utf8'));
@@ -220,8 +333,9 @@ function readJson(path) {
 /**
  * The closing summary and the exit code.
  *
- * `results` holds one `{ label, status, reason?, file? }` per item, status being
- * saved, skipped, failed, or stopped for the item Ctrl+C interrupted. Anything
+ * `results` holds one `{ label, status, reason?, file?, skippedBy? }` per item,
+ * status being saved, skipped, failed, or stopped for the item Ctrl+C
+ * interrupted; a skipped one says whether it was found by "name" or by "id". Anything
  * failed makes the exit code 1; being stopped makes it 130, as it does for a
  * single download, and counts what was never reached.
  */
@@ -232,13 +346,18 @@ export function summarizeBatch(results, { total = results.length, interrupted = 
 	const stopped = results.filter((result) => result.status === 'stopped');
 	const notReached = Math.max(0, total - results.length);
 
+	const byId = skipped.filter((result) => result.skippedBy === 'id').length;
+
 	const lines = [];
-	const counts = [`${saved.length} saved`, `${skipped.length} already present`, `${failed.length} failed`];
+	// Broken down only once something was recognised by its tags, so the line
+	// reads as it always has until then.
+	const present = byId > 0 ? ` (${skipped.length - byId} by name, ${byId} by id)` : '';
+	const counts = [`${saved.length} saved`, `${skipped.length} already present${present}`, `${failed.length} failed`];
 	if (stopped.length > 0) counts.push(`${stopped.length} stopped`);
 	if (notReached > 0) counts.push(`${notReached} not started`);
 	lines.push(`${interrupted ? 'Stopped' : 'Done'}: ${counts.join(', ')} (of ${total}).`);
 	for (const result of failed) lines.push(`  failed: ${result.label} — ${result.reason}`);
 
 	const exitCode = interrupted ? 130 : failed.length > 0 ? 1 : 0;
-	return { lines, exitCode, saved: saved.length, skipped: skipped.length, failed: failed.length, notReached };
+	return { lines, exitCode, saved: saved.length, skipped: skipped.length, skippedById: byId, failed: failed.length, notReached };
 }
