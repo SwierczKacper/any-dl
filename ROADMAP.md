@@ -26,19 +26,13 @@ Want one that is not listed? Ask — the order is not fixed.
 
 ## Features
 
-- **Cutting a clip out of a VOD** more directly than `--from` / `--to` — for
-  example giving a length instead of an end timestamp.
-- **Choosing a range by chapter name.** `--split chapters` already saves a file
-  per game; what remains is picking one game — "just the Exodus bit" — by name
-  instead of by timestamps, which would also let `--split chapters` keep only
-  some of the games.
-- **Completing more channel names with Tab.** Completion now offers the
-  channels already downloaded into their own folder under `$ANY_DL_DIR`
-  (`--channel-dir`, or a template starting with `{channel}/`); channels saved
-  any other way, or never downloaded, are not offered, because asking a site would cost a
-  request per Tab press. Reading the channel out of existing filenames, or
-  keeping a small local list of channels used before, would cover most of the
-  rest without the network.
+- **Completing still more channel names with Tab.** Completion offers the
+  channels of the folders under `$ANY_DL_DIR` and of files saved under the
+  default name in the output directory. It does not follow a `--dir` typed on
+  the same command line, read names out of an `--output-template` other than
+  `{channel}/...`, or know channels never downloaded — asking a site would cost
+  a request per Tab press. A small local list of channels used before would
+  cover the rest without the network.
 - **Quality names from the VOD itself in completion.** Tab offers the ladder
   both sites usually encode at; the variants a particular VOD really has are
   only known after fetching its playlist.
@@ -85,6 +79,14 @@ Not planned — things worth looking into, kept here so they are not lost. Each
 needs someone to work out whether it is possible and whether it is worth doing
 before it becomes anything more than a line in this section.
 
+- **`--chapter` across a whole channel.** `--all --split chapters --chapter
+  <game>` could archive only one game from every VOD, but today `--chapter` is
+  refused in bulk: a VOD without that game would count as a failed item. Whether
+  it should be skipped instead, and said so in the summary, needs deciding first.
+- **A chapter's name in the file name.** A single file cut with `--chapter` is
+  named like the whole VOD, so a second cut of the same VOD gets " (2)". Adding
+  the game, as `--split chapters` parts do, would change the default name for
+  this case, which resuming and skipping rely on.
 - **Chapters for Kick.** Kick has no chapter markers, so `--split chapters`
   works on Twitch only. A channel's category changes while it is live, and
   whether any trace of that survives into the VOD has not been looked into.

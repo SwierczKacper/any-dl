@@ -168,6 +168,24 @@ export function parseTimecode(input) {
 }
 
 /**
+ * Parse a length written with a unit — "2h", "90m", "45min", "1.5 hours",
+ * "30s" — into seconds, unrounded. Returns null for anything else, including a
+ * bare number, whose unit would be a guess. `--split` and `--length` both read
+ * their durations through this, so the two accept the same words.
+ */
+export function parseUnitDuration(input) {
+	if (input == null) return null;
+	const match = String(input)
+		.trim()
+		.toLowerCase()
+		.match(/^(\d+(?:\.\d+)?)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|seconds)$/);
+	if (!match) return null;
+	const unit = match[2];
+	const factor = unit.startsWith('h') ? 3600 : unit.startsWith('m') ? 60 : 1;
+	return Number(match[1]) * factor;
+}
+
+/**
  * Every timestamp a site hands us, whatever shape it arrives in.
  *
  * Kick mixes two: "2026-08-07T17:28:32+00:00" in some responses and

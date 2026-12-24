@@ -1,7 +1,7 @@
 import { readFile, rename, writeFile, rm } from 'node:fs/promises';
-import { chaptersInRange } from './chapters.js';
+import { chaptersInRange, keepChapterParts } from './chapters.js';
 import { formatDuration } from './ui.js';
-import { sanitizeFilename, UserFacingError } from './util.js';
+import { parseUnitDuration, sanitizeFilename, UserFacingError } from './util.js';
 
 /**
  * Splitting one long download into several files.
@@ -71,12 +71,9 @@ export function parseSplit(value, { bytesPerSecond = null, freeBytes = null } = 
 		return seconds;
 	}
 
-	const duration = wanted.match(/^(\d+(?:\.\d+)?)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|seconds)$/);
-	if (duration) {
-		const amount = Number(duration[1]);
-		const unit = duration[2];
-		const factor = unit.startsWith('h') ? 3600 : unit.startsWith('m') ? 60 : 1;
-		const seconds = Math.floor(amount * factor);
+	const duration = parseUnitDuration(wanted);
+	if (duration != null) {
+		const seconds = Math.floor(duration);
 		if (seconds < 1) throw new UserFacingError('--split must be at least one second.');
 		return seconds;
 	}
@@ -199,6 +196,27 @@ export function planChapterParts({ chapters, from = 0, to = null }) {
 	}
 
 	return parts.map((part, i) => ({ index: i + 1, from: part.from, to: part.to, title: part.title }));
+}
+
+/**
+ * --split chapters with --chapter names: the chapter plan, keeping only the
+ * parts of the games named. Without names it is the plan as it always was.
+ */
+export function planChapterSplit({ chapters, from, to, names }) {
+	const parts = planChapterParts({ chapters, from, to });
+	return names?.length ? keepChapterParts(parts, names, chapters) : parts;
+}
+
+/**
+ * What a register made by --split chapters is keyed on: the names given to
+ * --chapter as well, so keeping other games next time makes a new plan rather
+ * than resuming one that leaves them out. Without names it is 'chapters', the
+ * same as before --chapter existed, so registers already on disk still match.
+ */
+export function chapterSplitMode(names = []) {
+	if (!names.length) return 'chapters';
+	const normalized = [...new Set(names.map((name) => name.trim().replace(/\s+/g, ' ').toLowerCase()))].sort();
+	return `chapters=${normalized.join('|')}`;
 }
 
 /**
@@ -443,8 +461,10 @@ export function replanNotice(before, after) {
 
 /**
  * A plan by chapter: one part per game, not a stretch of time. Its signature
- * says so (see registrySignature), so a time-based --split never loads it.
+ * says so (see registrySignature), so a time-based --split never loads it —
+ * ending in ":chapters", or in ":chapters=<names>" when --chapter kept only
+ * some of the games (see chapterSplitMode).
  */
 export function isChapterRegistry(registry) {
-	return String(registry?.signature ?? '').endsWith(':chapters');
+	return /:chapters(?:$|=)/.test(String(registry?.signature ?? ''));
 }

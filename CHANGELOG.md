@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+- **`--length <time>`: a cut by its length.** `--from 1:48:52 --length 90s`
+  is `--from 1:48:52 --to 1:50:22` without the arithmetic. It takes a timecode
+  as `--from` does, or a duration with a unit as `--split` does (`45s`, `15m`,
+  `1.5h`), counts from the start when there is no `--from`, and is refused
+  together with `--to`, which says the same thing.
+- **`--chapter <name>`: one game by name.** On a Twitch VOD with chapters,
+  `--chapter exodus` downloads the chapter whose title contains the name,
+  ignoring case; a title equal to the name wins over titles that only contain
+  it. The range is the one `--split chapters` gives that game's part: until the
+  next chapter begins, the first from the start and the last to the end. A
+  name that matches several chapters, or none, is refused with the
+  chapters and their times instead of a guess; a video without chapters stops
+  before anything is fetched. `--from`, `--to` and `--length` are refused beside
+  it, since it is the whole range. It combines with `--split` by time, and with
+  `--split chapters`, where it can be repeated to keep only the parts of the
+  games named, numbered again from 1. The names are part of the `.parts.json`
+  signature (`...:chapters=exodus|just chat`), so other names make a new plan;
+  a `--split chapters` register without `--chapter` keeps its old signature.
+  Refused with `--live`, `--all` and `--batch`.
+- **Tab completion offers channels from file names too.** After a site word,
+  besides the folders under `$ANY_DL_DIR`, it now offers the channel of every
+  file saved under the default name (`<channel> - <date> - <title>.mp4`) in the
+  output directory — `$ANY_DL_DIR`, otherwise the current directory — for bash,
+  zsh and fish. Only the directory listing is read.
+- `--qualities` sizes now follow `--length` and `--chapter` as they did
+  `--from` / `--to`.
+
 ## 4.6.1
 
 - **`--live` no longer ends on a connection dropped mid-playlist.** A playlist

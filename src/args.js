@@ -28,6 +28,8 @@ export const OPTIONS = [
 	{ name: '--provider', value: 'site', values: 'site', description: 'which site to use for a bare channel name' },
 	{ name: '--from', value: 'time', description: 'start at this position, e.g. 00:12:30' },
 	{ name: '--to', value: 'time', description: 'stop at this position, e.g. 01:45:00' },
+	{ name: '--length', value: 'time', description: 'stop this long after --from, e.g. 90s, 15m or 00:01:30' },
+	{ name: '--chapter', value: 'name', description: 'only the chapter (game) whose title contains name' },
 	{ name: '--clips', description: 'work on the clips of a channel instead of its VODs' },
 	{ name: '--list', short: '-l', description: 'list the VODs or clips of a channel and exit' },
 	{ name: '--limit', short: '-n', value: 'n', description: 'how many entries to list, or to take with --all' },
@@ -96,6 +98,11 @@ Options
       --provider <site> which site to use, when a link does not already say
       --from <time>     start at this position, e.g. 00:12:30
       --to <time>       stop at this position, e.g. 01:45:00
+      --length <time>   stop this long after --from (or after the start), instead
+                        of --to: 90s, 15m, 1.5h, or a timecode like 00:01:30
+      --chapter <name>  only the chapter (Twitch: the game) whose title contains
+                        name, ignoring case. With --split chapters it can be
+                        given more than once, keeping a file per matching game
       --clips           operate on the channel's clips instead of its VODs
                         (or press c in the picker to swap between the two)
   -l, --list            list the channel's VODs/clips and exit
@@ -162,6 +169,8 @@ Examples
   any-dl <url> --dir ~/Videos --channel-dir
   any-dl <url> --dir ~/Videos --output-template "{channel}/{date} - {title} [{quality}]"
   any-dl <url> --from 01:00:00 --to 01:15:00 -o highlight.mp4
+  any-dl <url> --from 01:00:00 --length 90s -o highlight.mp4
+  any-dl <url> --chapter exodus
 
 Not affiliated with Kick or Twitch. For personal, lawful use only — you are
 responsible for respecting each site's Terms of Service and the rights of
@@ -185,6 +194,11 @@ export function parseArgs(argv) {
 		channelDir: false,
 		from: null,
 		to: null,
+		// --length: another way of writing --to, turned into one in range.js.
+		length: null,
+		// --chapter: names to match against chapter titles. One sets the range;
+		// several only make sense with --split chapters, which keeps their parts.
+		chapters: [],
 		clips: false,
 		list: false,
 		qualities: false,
@@ -256,6 +270,13 @@ export function parseArgs(argv) {
 			case '--dir': options.dir = takeValue(); break;
 			case '--from': options.from = takeValue(); break;
 			case '--to': options.to = takeValue(); break;
+			case '--length': options.length = takeValue(); break;
+			case '--chapter': {
+				const chapter = takeValue().trim();
+				if (!chapter) throw new UserFacingError('--chapter needs a name, e.g. --chapter exodus.');
+				options.chapters.push(chapter);
+				break;
+			}
 			case '--batch': options.batch = takeValue(); break;
 			case '--since': options.since = parseSince(takeValue()); break;
 			case '--all': options.all = true; break;
@@ -351,6 +372,7 @@ export function parseArgs(argv) {
 		);
 	}
 
+	checkRangeOptions(options);
 	checkBulkOptions(options);
 	checkLiveOptions(options);
 
@@ -417,6 +439,8 @@ function checkLiveOptions(options) {
 	for (const [flag, set] of [
 		['--from', options.from != null],
 		['--to', options.to != null],
+		['--length', options.length != null],
+		['--chapter', options.chapters.length > 0],
 		['--split', options.split != null],
 		['--clips', options.clips],
 		['--list', options.list],
@@ -429,6 +453,40 @@ function checkLiveOptions(options) {
 				'--live records a broadcast as it happens, from now until it ends. Once it is over, the VOD can be downloaded with any of the usual options.'
 			);
 		}
+	}
+}
+
+/**
+ * The ways of choosing a range that contradict each other. --length is an end
+ * by another name, and --chapter is a whole range, so either beside the options
+ * it stands in for would leave one of them quietly ignored.
+ */
+function checkRangeOptions(options) {
+	if (options.length != null && options.to != null) {
+		throw new UserFacingError(
+			'--length and --to both say where to stop; use one of them.',
+			'--length counts from --from, e.g. --from 01:00:00 --length 90s.'
+		);
+	}
+	if (options.chapters.length === 0) return;
+	for (const [flag, set] of [
+		['--from', options.from != null],
+		['--to', options.to != null],
+		['--length', options.length != null],
+	]) {
+		if (set) {
+			throw new UserFacingError(
+				`--chapter already sets the range, so it cannot be combined with ${flag}.`,
+				'Without --chapter, the times printed under "Chapters:" can be given to --from and --to directly.'
+			);
+		}
+	}
+	const byChapter = String(options.split ?? '').trim().toLowerCase() === 'chapters';
+	if (options.chapters.length > 1 && !byChapter) {
+		throw new UserFacingError(
+			'Several --chapter names need --split chapters: one file cannot hold games that are apart.',
+			'Example: any-dl <url> --split chapters --chapter fortnite --chapter exodus'
+		);
 	}
 }
 
@@ -474,6 +532,12 @@ function checkBulkOptions(options) {
 		['--qualities', options.qualities],
 	]) {
 		if (set) throw new UserFacingError(`${flag} cannot be combined with ${bulk}.`);
+	}
+	if (options.chapters.length > 0) {
+		throw new UserFacingError(
+			`--chapter cannot be combined with ${bulk}.`,
+			'Each video has its own chapters; pick one video and run --chapter on it.'
+		);
 	}
 	if (options.batch && options.limit != null) {
 		throw new UserFacingError('--limit does not apply to --batch.', 'Every line of the file is downloaded; remove the ones you do not want.');
