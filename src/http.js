@@ -73,8 +73,21 @@ async function request(url, { method = 'GET', body, headers = {}, timeout = DEFA
 	return response;
 }
 
-export async function getText(url, options) {
-	return (await request(url, options)).text();
+export async function getText(url, options = {}) {
+	const response = await request(url, options);
+	// The headers arriving is not the end of it: a connection that drops while
+	// the body is still coming rejects here, as a bare TypeError ("terminated")
+	// that would otherwise read as a bug and, while recording live, end hours of
+	// recording instead of being retried like any other network failure.
+	try {
+		return await response.text();
+	} catch (err) {
+		if (options.signal?.aborted) throw err;
+		if (err.name === 'TimeoutError') {
+			throw new UserFacingError(`${hostOf(url)} did not finish answering within ${(options.timeout ?? DEFAULT_TIMEOUT_MS) / 1000}s.`);
+		}
+		throw new UserFacingError(`The connection to ${hostOf(url)} dropped part way through its answer: ${err.message}`);
+	}
 }
 
 async function readJson(response, url) {

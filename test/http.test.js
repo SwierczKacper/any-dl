@@ -31,6 +31,43 @@ test('getText returns the body', async () => {
 	assert.equal(text, '#EXTM3U\n');
 });
 
+test('a connection dropped part way through the body is a user-facing error, not a bare TypeError', async () => {
+	// Headers promise 1000 bytes; the socket goes after eight. fetch() resolves on
+	// the headers, so this only surfaces while reading the body.
+	const error = await withServer(
+		(req, res) => {
+			res.writeHead(200, { 'Content-Length': '1000' });
+			res.write('#EXTM3U\n');
+			setTimeout(() => res.socket.destroy(), 20);
+		},
+		(base) =>
+			getText(`${base}/live.m3u8`).then(
+				() => null,
+				(err) => err
+			)
+	);
+	assert.equal(error?.name, 'UserFacingError');
+	assert.match(error.message, /dropped part way through/);
+});
+
+test('a body cut short because the caller aborted stays an abort, not a network failure', async () => {
+	const controller = new AbortController();
+	const error = await withServer(
+		(req, res) => {
+			res.writeHead(200, { 'Content-Length': '1000' });
+			res.write('#EXTM3U\n');
+			setTimeout(() => controller.abort(), 20);
+		},
+		(base) =>
+			getText(`${base}/live.m3u8`, { signal: controller.signal }).then(
+				() => null,
+				(err) => err
+			)
+	);
+	assert.ok(error);
+	assert.notEqual(error.name, 'UserFacingError');
+});
+
 test('requests carry a browser user-agent', async () => {
 	const seen = await withServer(
 		(req, res) => res.end(req.headers['user-agent']),
