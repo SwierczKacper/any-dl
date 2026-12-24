@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+- **YouTube, as a third site — within what YouTube serves without a token.**
+  Links (`watch?v=`, `youtu.be/`, `/shorts/`, finished `/live/`, `/embed/`,
+  `m.` and `youtube-nocookie.com`), bare video ids, and channels by `@handle`,
+  bare handle, `UC…` id or old `/c/` and `/user/` links. Read through
+  InnerTube with no browser and no dependency: the player endpoint as the iOS
+  app (falling back to the VR and Android apps on a bot check) for plain
+  stream URLs, the web player for publication time, category and handle, and
+  `next` for chapters, with description timestamps parsed by YouTube's own rule
+  as the fallback. Qualities are H.264 video paired with AAC audio, joined by
+  ffmpeg with a stream copy, so the ceiling is 1080p; names follow the other
+  sites (`1080p60`, `720p30`), a vertical Short by its shorter side.
+  **YouTube serves every client only about the first minute of a video
+  without a proof-of-origin token**, so Shorts and videos of about a minute
+  download in full and longer ones are refused before anything is fetched,
+  with that explanation. Whether a video is served in full is checked by
+  asking for the last bytes of its audio, not guessed from its length.
+  `--json` works for every public video; `--list` and `--list --json` list a
+  channel's Videos tab newest first, paging up to `--limit`, with exact times
+  for the newest fifteen from the channel's feed and approximate ones beyond.
+  Age-restricted, members-only, private, region-blocked, deleted, upcoming and
+  live videos, and YouTube's "confirm you're not a bot", are each refused in
+  plain words. `--from`/`--to`/`--length`, `--chapter` and `--split` work;
+  ffmpeg reads the files directly, so an interrupted YouTube download starts
+  again rather than resuming. `--live`, playlists, YouTube clips and `--clips`
+  are not supported on YouTube yet and say so.
+- **Additive, for every site:** an item's variants may carry an `audioUrl`,
+  which ffmpeg takes as a second input (`-map 0:v:0 -map 1:a:0`), and an item
+  may carry a `refusal` that a download reports after `--json` and
+  `--qualities` have had their say. `--split` also cuts such a pair of files
+  into parts, by ffmpeg seeks. Nothing Kick or Twitch return uses any of this,
+  so their behaviour and their JSON are unchanged.
+
 ## 4.7.0
 
 - **`--length <time>`: a cut by its length.** `--from 1:48:52 --length 90s`
