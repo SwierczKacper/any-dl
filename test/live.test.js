@@ -441,6 +441,65 @@ test('a fragmented-MP4 recording starts with its init segment, written once', as
 	}
 });
 
+test('an init segment that fails once costs one segment, not the recording', async () => {
+	const { target, cleanup } = scratch();
+	try {
+		const fmp4 = (from) =>
+			`#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:${from}\n#EXT-X-MAP:URI="init.mp4"\n` +
+			[0, 1].map((i) => `#EXTINF:2.0,live\nf-${from + i}.m4s`).join('\n') +
+			'\n';
+		const net = fakeNetwork([fmp4(0), fmp4(1) + '#EXT-X-ENDLIST\n']);
+		const fetchSegment = net.deps.fetchSegment;
+		let initTries = 0;
+		net.deps.fetchSegment = async (url, ...rest) => {
+			if (url.endsWith('/init.mp4') && initTries++ === 0) throw new Error('HTTP 500');
+			return fetchSegment(url, ...rest);
+		};
+		const events = [];
+		const result = await recordLive({
+			playlistUrl: URL_BASE,
+			reopen: async () => null,
+			target,
+			broadcast: 'b1',
+			onEvent: (event) => events.push(event),
+			deps: net.deps,
+		});
+		assert.equal(result.reason, 'ended');
+		assert.deepEqual(pieces(target), ['[init.mp4]', '[f-1.m4s]', '[f-2.m4s]']);
+		assert.deepEqual(events, [{ type: 'missed', seconds: 2, why: 'failed' }]);
+	} finally {
+		cleanup();
+	}
+});
+
+test('Ctrl+C while the init segment is being fetched stops the recording cleanly', async () => {
+	const { target, cleanup } = scratch();
+	try {
+		const controller = new AbortController();
+		const net = fakeNetwork(['#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:2.0,live\nf-0.m4s\n']);
+		net.deps.fetchSegment = async (url) => {
+			if (url.endsWith('/init.mp4')) {
+				// What the real fetchSegment does once its signal fires.
+				controller.abort();
+				throw new Error('aborted');
+			}
+			return Buffer.from('[segment]');
+		};
+		const result = await recordLive({
+			playlistUrl: URL_BASE,
+			reopen: async () => null,
+			target,
+			broadcast: 'b1',
+			signal: controller.signal,
+			deps: net.deps,
+		});
+		assert.equal(result.reason, 'interrupted');
+		assert.equal(result.segments, 0);
+	} finally {
+		cleanup();
+	}
+});
+
 test('a stream that switches format part way through stops the recording, keeping what came before', async () => {
 	const { target, cleanup } = scratch();
 	try {

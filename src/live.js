@@ -453,20 +453,30 @@ export async function recordLive({
 
 	/**
 	 * Make sure the file can take this segment, writing the init segment first
-	 * for a fragmented MP4 that has none yet. Returns false when the stream has
-	 * changed format, which a single file cannot follow.
+	 * for a fragmented MP4 that has none yet. Answers 'ok'; 'format' when the
+	 * stream has changed format, which a single file cannot follow; 'missing'
+	 * when the init segment could not be fetched, so this segment is skipped
+	 * and the next one asks again; or 'aborted'.
 	 */
 	const prepareFor = async (segment) => {
 		const segmentFormat = segment.init ? 'fmp4' : 'ts';
-		if (format && format !== segmentFormat) return false;
+		if (format && format !== segmentFormat) return 'format';
 
 		if (segment.init && !(currentInit && sameMap(currentInit, segment.init))) {
-			const fetched = await fetchSegment(segment.init.url, signal, null, segment.init.byteRange);
+			let fetched;
+			try {
+				fetched = await fetchSegment(segment.init.url, signal, null, segment.init.byteRange);
+			} catch {
+				// Asked again with the next segment rather than ending the recording:
+				// a new map comes with a new playlist session, exactly when a CDN is
+				// most likely to fail a request, and one miss is not worth hours.
+				return signal?.aborted ? 'aborted' : 'missing';
+			}
 			if (header) {
 				// A new map URL holding the same bytes is a new session, not a new format.
-				if (!fetched.equals(header)) return false;
+				if (!fetched.equals(header)) return 'format';
 			} else if (!headerChecked) {
-				if (fetched.length !== previous.headerBytes || !(await startsWith(target, fetched))) return false;
+				if (fetched.length !== previous.headerBytes || !(await startsWith(target, fetched))) return 'format';
 				header = fetched;
 				headerChecked = true;
 			} else {
@@ -481,7 +491,7 @@ export async function recordLive({
 			currentInit = segment.init;
 		}
 		format = segmentFormat;
-		return true;
+		return 'ok';
 	};
 
 	let url = playlistUrl;
@@ -617,7 +627,12 @@ export async function recordLive({
 				missed(segment.seconds, 'failed');
 				continue;
 			}
-			if (!(await prepareFor(segment))) {
+			const ready = await prepareFor(segment);
+			if (ready === 'missing') {
+				missed(segment.seconds, 'failed');
+				continue;
+			}
+			if (ready !== 'ok') {
 				await saveState();
 				return false;
 			}
