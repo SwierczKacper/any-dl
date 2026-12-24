@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.7.3
 
 - **Combining a whole VOD or a live recording shows a percentage and an ETA.**
   Without `--from`/`--to`, or after `--live`, ffmpeg was given no length to
