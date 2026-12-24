@@ -16,6 +16,17 @@ function hasShell(shell) {
 	return spawnSync(shell, ['-c', 'exit 0'], { stdio: 'ignore' }).status === 0;
 }
 
+/**
+ * Why a shell's checks cannot run here, or false when they can. On Windows the
+ * "bash" on PATH is the WSL launcher or Git Bash: neither reads the Windows
+ * temp paths these tests hand it, and none of the three shells is where
+ * completion is used there.
+ */
+function shellSkip(shell) {
+	if (process.platform === 'win32') return `${shell} completion is not checked on Windows`;
+	return !hasShell(shell) && `${shell} is not installed`;
+}
+
 function withScript(shell, fn) {
 	const dir = mkdtempSync(join(tmpdir(), 'any-dl-completion-'));
 	try {
@@ -102,7 +113,7 @@ test('a newly registered site is completed without touching the generator', () =
 });
 
 for (const shell of COMPLETION_SHELLS) {
-	test(`the ${shell} script parses`, { skip: !hasShell(shell) && `${shell} is not installed` }, () => {
+	test(`the ${shell} script parses`, { skip: shellSkip(shell) }, () => {
 		withScript(shell, (file) => {
 			const result = spawnSync(shell, ['-n', file], { encoding: 'utf8' });
 			assert.equal(result.status, 0, result.stderr);
@@ -110,7 +121,7 @@ for (const shell of COMPLETION_SHELLS) {
 	});
 }
 
-test('the bash script completes flags, values, sites and channels', { skip: !hasShell('bash') && 'bash is not installed' }, () => {
+test('the bash script completes flags, values, sites and channels', { skip: shellSkip('bash') }, () => {
 	withScript('bash', (file, dir) => {
 		mkdirSync(join(dir, 'library', 'somechannel'), { recursive: true });
 		// Called the way readline calls it: COMP_WORDS and COMP_CWORD set, reply read back.
@@ -187,7 +198,7 @@ function listChannels(shell, file, { anyDlDir, cwd }) {
 }
 
 for (const shell of COMPLETION_SHELLS) {
-	test(`the ${shell} script offers channels from folders and from default file names`, { skip: !hasShell(shell) && `${shell} is not installed` }, () => {
+	test(`the ${shell} script offers channels from folders and from default file names`, { skip: shellSkip(shell) }, () => {
 		withScript(shell, (file, dir) => {
 			const { library, cwd } = channelFixture(dir);
 			assert.deepEqual(listChannels(shell, file, { anyDlDir: library, cwd }), FROM_LIBRARY);

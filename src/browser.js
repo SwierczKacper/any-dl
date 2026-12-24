@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 import { USER_AGENT } from './http.js';
 import { UserFacingError } from './util.js';
 
@@ -30,11 +30,33 @@ const MAC_CANDIDATES = [
 	'/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
 ];
 
-const WINDOWS_CANDIDATES = [
-	'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-	'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-	'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+const WINDOWS_BROWSERS = [
+	['Google', 'Chrome', 'Application', 'chrome.exe'],
+	['Chromium', 'Application', 'chrome.exe'],
+	['BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'],
+	['Microsoft', 'Edge', 'Application', 'msedge.exe'],
 ];
+
+/**
+ * Where Windows browsers live, read from the environment rather than assuming
+ * C:. Chrome installed without admin rights goes to the user's own
+ * %LOCALAPPDATA%, which is the default when the installer is not elevated, and
+ * a 32-bit Node sees the 64-bit Program Files only as %ProgramW6432%.
+ */
+export function windowsCandidates(env = process.env) {
+	const roots = [
+		env.ProgramFiles || 'C:\\Program Files',
+		env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)',
+		env.ProgramW6432,
+		env.LOCALAPPDATA,
+	].filter(Boolean);
+
+	const paths = [];
+	for (const browser of WINDOWS_BROWSERS) {
+		for (const root of roots) paths.push(win32.join(root, ...browser));
+	}
+	return [...new Set(paths)];
+}
 
 /** Chrome builds that Puppeteer may have already downloaded into its cache. */
 function puppeteerCacheCandidates() {
@@ -82,7 +104,7 @@ export function findChrome() {
 	const candidates = {
 		linux: LINUX_CANDIDATES,
 		darwin: MAC_CANDIDATES,
-		win32: WINDOWS_CANDIDATES,
+		win32: windowsCandidates(),
 	}[process.platform] ?? [];
 
 	cachedChromePath =
@@ -99,9 +121,16 @@ function requireChrome() {
 		'No Chrome/Chromium installation found.',
 		[
 			'Kick is behind Cloudflare, so a real browser is needed to read its API.',
-			'Install one, e.g.  sudo apt install chromium-browser',
-			'or download a private copy:  npx @puppeteer/browsers install chrome@stable',
-			'then point the tool at it:  export CHROME_PATH=/path/to/chrome',
+			...(process.platform === 'win32'
+				? [
+						'Install Chrome, or download a private copy:  npx @puppeteer/browsers install chrome@stable',
+						'then point the tool at it:  $env:CHROME_PATH = "C:\\path\\to\\chrome.exe"   (PowerShell)',
+					]
+				: [
+						'Install one, e.g.  sudo apt install chromium-browser',
+						'or download a private copy:  npx @puppeteer/browsers install chrome@stable',
+						'then point the tool at it:  export CHROME_PATH=/path/to/chrome',
+					]),
 		].join('\n  ')
 	);
 }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
 
 import {
@@ -158,7 +158,7 @@ test('resolveOutputDir uses ANY_DL_DIR when no --dir is given', () => {
 });
 
 test('resolveOutputDir resolves a relative directory against the cwd', () => {
-	assert.equal(resolveOutputDir({ dir: 'out', cwd: '/home/u/work' }), '/home/u/work/out');
+	assert.equal(resolveOutputDir({ dir: 'out', cwd: '/home/u/work' }), resolve('/home/u/work', 'out'));
 });
 
 test('resolveOutputDir expands a leading tilde', () => {
@@ -166,9 +166,15 @@ test('resolveOutputDir expands a leading tilde', () => {
 	assert.equal(dir, join(homedir(), 'Videos'));
 });
 
+test('resolveOutputDir expands "~\\" on Windows only, where no shell does it', () => {
+	assert.equal(resolveOutputDir({ dir: '~\\Videos', cwd: '/somewhere', platform: 'win32' }), join(homedir(), 'Videos'));
+	// Elsewhere a backslash is part of a name, and "~\Videos" is a folder in the cwd.
+	assert.equal(resolveOutputDir({ dir: '~\\Videos', cwd: '/somewhere', platform: 'linux' }), resolve('/somewhere', '~\\Videos'));
+});
+
 test('resolveOutputDir adds a channel subdirectory when asked', () => {
 	const dir = resolveOutputDir({ dir: '/videos', channel: 'xmerghani', perChannel: true, cwd: '/home/u' });
-	assert.equal(dir, '/videos/xmerghani');
+	assert.equal(dir, join('/videos', 'xmerghani'));
 });
 
 test('resolveOutputDir ignores the channel subdirectory without a channel', () => {
@@ -177,7 +183,7 @@ test('resolveOutputDir ignores the channel subdirectory without a channel', () =
 
 test('resolveOutputDir keeps a hostile channel name from escaping the directory', () => {
 	const dir = resolveOutputDir({ dir: '/videos', channel: '../../etc', perChannel: true, cwd: '/home/u' });
-	assert.equal(dir, '/videos/etc');
+	assert.equal(dir, join('/videos', 'etc'));
 });
 
 test('sanitizeFilename folds accented Latin letters to plain ASCII', () => {

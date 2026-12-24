@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative, sep } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import test from 'node:test';
 
 import { parseArgs } from '../src/args.js';
@@ -40,7 +40,7 @@ test('the default name is byte-for-byte unchanged', () => {
 });
 
 test('the default split part names and register are unchanged', () => {
-	const dir = join(sep, 'videos');
+	const dir = resolve(sep, 'videos');
 	const placed = placeOutput(dir, outputName(VOD));
 	assert.equal(placed.dir, dir);
 	assert.equal(placed.file, 'xmerghani - 2026-08-07 - LAST DANCE GTA RP - STREFA.RP [DAY 1].mp4');
@@ -206,11 +206,11 @@ test('the folders a template names can be created under the output directory', (
 });
 
 test('an absolute --output is used as given, not nested under the output directory', () => {
-	const dir = join(sep, 'videos');
-	const target = join(sep, 'tmp', 'x.mp4');
+	const dir = resolve(sep, 'videos');
+	const target = resolve(sep, 'tmp', 'x.mp4');
 	const placed = placeOutput(dir, outputName(VOD, { output: target }));
 	assert.equal(placed.path, target);
-	assert.equal(placed.dir, join(sep, 'tmp'));
+	assert.equal(placed.dir, resolve(sep, 'tmp'));
 	assert.equal(placed.file, 'x.mp4');
 
 	// A relative one still lands under the directory, as always.

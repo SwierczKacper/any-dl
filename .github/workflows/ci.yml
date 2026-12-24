@@ -41,3 +41,35 @@ jobs:
           node bin/any-dl.js --version
           node bin/any-dl.js --help > /dev/null
           node bin/any-dl.js --completion bash | bash -n
+
+  # Windows users run the published package with Windows Node, where paths,
+  # signals and browser locations all differ. A separate job rather than a
+  # matrix entry, so the names of the required Linux checks stay as they are.
+  # The pty prompt tests, the shell completion checks and the child-SIGINT
+  # tests skip themselves here; everything else runs, ffmpeg included.
+  windows:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        node: ['22']
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Install ffmpeg
+        run: choco install ffmpeg -y --no-progress
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Tests
+        run: npm test
+
+      - name: CLI smoke test
+        run: |
+          node bin/any-dl.js --version
+          node bin/any-dl.js --help > $null
