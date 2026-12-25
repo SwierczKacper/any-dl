@@ -70,6 +70,7 @@ jobs:
           fi
 
       - name: Install ffmpeg
+        timeout-minutes: 10
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
 
       - name: Install dependencies
@@ -77,6 +78,7 @@ jobs:
 
       # The same suite CI runs, because a tag is the last chance to catch this.
       - name: Test
+        timeout-minutes: 10
         run: npm test
 
       # A version already on the registry cannot be published again, and npm is

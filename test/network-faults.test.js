@@ -562,6 +562,9 @@ test('ffmpeg reading over HTTP is given a read timeout, so a silent connection r
 	await withVod(1, async (site, dir, options) => {
 		const log = join(dir, '..', `ffmpeg-${process.pid}.log`);
 		process.env.FAKE_FFMPEG_LOG = log;
+		// Only the arguments matter here. Under the file-wide 300 ms watchdog a
+		// loaded machine could stop the stand-in before it had started and logged them.
+		process.env.ANY_DL_FFMPEG_STALL_MS = '10000';
 		try {
 			await assert.rejects(downloadMedia(singleFile(site), provider, options(), { from: null, to: null }));
 			const args = JSON.parse(readFileSync(log, 'utf8').trim().split('\n')[0]);
@@ -569,6 +572,7 @@ test('ffmpeg reading over HTTP is given a read timeout, so a silent connection r
 			assert.ok(args.indexOf('-rw_timeout') < args.indexOf('-i'), 'an input option, before -i');
 		} finally {
 			delete process.env.FAKE_FFMPEG_LOG;
+			process.env.ANY_DL_FFMPEG_STALL_MS = '300';
 			rmSync(log, { force: true });
 		}
 	});

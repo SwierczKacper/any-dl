@@ -450,15 +450,21 @@ test('downloadSegments writes the init segment first, then the fragments in orde
 });
 
 test('downloadSegments records the format and resumes a fragmented MP4 without a second init', async () => {
-	await withServer(fmp4Server({ hangIndex: 3 }), async ({ base, directory }) => {
+	const controller = new AbortController();
+	const serve = fmp4Server({ hangIndex: 3 });
+	const stopAtFourth = (request, response) => {
+		serve(request, response);
+		// One connection writes each fragment before asking for the next, so the
+		// request for the fourth means three are on disk. Stopping on a timer
+		// instead lost the race on a loaded machine.
+		if (request.url.endsWith('/3.mp4')) controller.abort();
+	};
+	await withServer(stopAtFourth, async ({ base, directory }) => {
 		const target = join(directory, 'out.mp4.part');
 		const segments = makeFragments(base, 6);
 		const init = { url: `${base}/init-0.mp4`, byteRange: null };
-		const controller = new AbortController();
-		const timer = setTimeout(() => controller.abort(), 300);
 
 		const stopped = await downloadSegments({ segments, target, init, concurrency: 1, signal: controller.signal });
-		clearTimeout(timer);
 		assert.equal(stopped.interrupted, true);
 		assert.equal(stopped.completed, 3);
 		assert.equal((await stat(target)).size, INIT_BODY.length + 64 * 3);

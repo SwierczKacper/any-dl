@@ -8,6 +8,10 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    # A whole job takes about a minute. Without a limit a stuck step holds the
+    # runner until GitHub's six-hour default; once an apt mirror stalled and the
+    # job sat for ten minutes until someone cancelled it by hand.
+    timeout-minutes: 15
     strategy:
       matrix:
         node: ['18', '20', '22']
@@ -22,8 +26,18 @@ jobs:
       # ffmpeg is not on the runner by default, and without it the download
       # integration tests would skip themselves. zsh and fish are there so the
       # completion scripts for them are syntax-checked rather than skipped.
+      # A mirror that stops answering leaves apt-get waiting with no output, so
+      # each attempt is capped and a stalled one is retried rather than waited on.
       - name: Install ffmpeg, zsh and fish
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg zsh fish
+        timeout-minutes: 8
+        run: |
+          for attempt in 1 2 3; do
+            timeout 150 sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::Retries=3 update -qq &&
+              timeout 150 sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::Retries=3 install -y -qq ffmpeg zsh fish &&
+              exit 0
+            echo "apt-get attempt $attempt did not finish, trying again"
+          done
+          exit 1
 
       # Only the optional ffmpeg-static; this also checks the lockfile is valid.
       - name: Install dependencies
@@ -33,7 +47,10 @@ jobs:
         run: for file in bin/*.js src/*.js; do node --check "$file"; done
 
       # Unit tests plus pty-backed prompt tests; all offline, no site access.
+      # npm test gives each test a timeout of its own (scripts/test.mjs); this
+      # is the outer bound.
       - name: Tests
+        timeout-minutes: 10
         run: npm test
 
       - name: CLI smoke test
@@ -49,6 +66,7 @@ jobs:
   # tests skip themselves here; everything else runs, ffmpeg included.
   windows:
     runs-on: windows-latest
+    timeout-minutes: 20
     strategy:
       matrix:
         node: ['22']
@@ -61,12 +79,14 @@ jobs:
           node-version: ${{ matrix.node }}
 
       - name: Install ffmpeg
+        timeout-minutes: 10
         run: choco install ffmpeg -y --no-progress
 
       - name: Install dependencies
         run: npm ci
 
       - name: Tests
+        timeout-minutes: 10
         run: npm test
 
       - name: CLI smoke test

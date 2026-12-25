@@ -34,7 +34,7 @@ git clone https://github.com/SwierczKacper/any-dl.git
 cd any-dl
 npm install          # optional bundled ffmpeg
 node bin/any-dl.js --help
-npm test             # 181 tests, all offline
+npm test             # ~700 tests, all offline, each with a timeout
 ```
 
 ### Adding a site
