@@ -240,9 +240,11 @@ async function resumePoint(target, stateFile, signature, segments, format, heade
  * It is fetched on every run, resumed or not: it is a kilobyte, and comparing
  * it with the start of the partial is what proves the partial can be extended.
  *
- * Resolves `{ bytes, seconds, completed, interrupted }`. On an interruption the
- * partial file and its state are left in place deliberately — that is what a
- * later run resumes from.
+ * Resolves `{ bytes, seconds, completed, interrupted }`. The partial file and
+ * its state are left in place whatever the outcome — that is what a later run
+ * resumes from, whether this one was stopped while fetching or afterwards,
+ * while the caller was combining. `discardPartial` removes both once the
+ * finished file is written.
  */
 export async function downloadSegments({
 	segments,
@@ -407,10 +409,13 @@ export async function downloadSegments({
 	await closeStream(stream);
 
 	const interrupted = Boolean(signal?.aborted) || Boolean(failure);
+	// Kept on success too. Fetching is not the end of the job: the remux that
+	// follows can be stopped or come out short, and the record is what lets the
+	// next run go straight back to combining instead of fetching it all again.
+	// The caller drops it with discardPartial once the MP4 is written.
 	await saveState();
 
 	if (failure) throw failure;
-	if (!interrupted) await rm(stateFile, { force: true });
 
 	return { bytes, seconds, completed, interrupted, resumedFrom: startIndex };
 }

@@ -202,26 +202,7 @@ before it becomes anything more than a line in this section.
 
 ## Known issues
 
-- **Ctrl+C while the pieces are being combined** stops cleanly and keeps the
-  pieces, but the next run fetches that range again rather than going straight
-  to combining: the record of which pieces are done is dropped as soon as the
-  fetching finishes, before the remux has succeeded. Keeping it until the MP4
-  is written would make that window resumable like the rest. The same goes for
-  a remux that comes out short: the error says the pieces are kept so the next
-  run finishes the job, and it does, but by fetching every piece again. A
-  pending test in `test/pipeline.test.js` describes the behaviour wanted.
-- **On Node 18.0-18.16 a request that can be interrupted has no timeout.**
-  Joining the timeout with the Ctrl+C signal needs `AbortSignal.any`, which
-  arrived in 18.17; without it the timeout is dropped. A single download only
-  waits until someone presses Ctrl+C, but an unattended `--live` recording
-  whose playlist request hangs would wait indefinitely. Joining the two by hand,
-  with the listener removed after each request, would close it.
-- **The projected size is nonsense for the first second of combining.**
-  ffmpeg reports the output's size only as the muxer flushes, so early on it
-  says 48 bytes while the position has already moved, and extrapolating from
-  that gives a total like "~763 B" until the next report. The bar falls back to
-  the playlist's estimate only below 2% of the way; it could also wait until
-  the reported size has grown past the header.
+None open at the moment.
 
 If you hit something, please
 [report it](https://github.com/SwierczKacper/any-dl/issues/new/choose) — no site

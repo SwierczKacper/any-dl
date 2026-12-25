@@ -160,7 +160,8 @@ This one:
   the channel, date, title, id and quality, in folders of your choosing
 - **Never overwrites** an existing file
 - **Resumes an interrupted download** — stop it with Ctrl+C, run the same
-  command again, and it carries on from the piece it reached
+  command again, and it carries on from the piece it reached (stopped while
+  the pieces are being combined, it goes straight back to combining)
 - **Retries a single failed piece** rather than losing hours of transfer to one
   bad response
 - **Labels the file itself** with the title, channel, stream date and source

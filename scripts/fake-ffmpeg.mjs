@@ -7,7 +7,8 @@
 // does, so a regression there fails the test instead of passing silently.
 //
 // Behaviour is chosen through the environment, which the child inherits:
-//   FAKE_FFMPEG_MODE     copy (default) | empty | fail | segv
+//   FAKE_FFMPEG_MODE     copy (default) | empty | fail | segv | hang (waits
+//                        for SIGINT after writing a header)
 //   FAKE_FFMPEG_SECONDS  the position to report, overriding the computed one
 //   FAKE_FFMPEG_BPS      bytes per second of the input (default 6.4, so a
 //                        64-byte test segment stands for 10 seconds)
@@ -47,6 +48,17 @@ if (mode === 'segv') process.kill(process.pid, 'SIGSEGV');
 const progress = (seconds, size) => {
 	process.stdout.write(`out_time_us=${Math.round(seconds * 1_000_000)}\ntotal_size=${size}\nspeed=10x\nprogress=end\n`);
 };
+
+if (mode === 'hang') {
+	// Combining that is still under way when Ctrl+C arrives: a header written,
+	// one position reported, then nothing until SIGINT, which ffmpeg answers by
+	// closing the file and exiting 255.
+	writeFileSync(output, Buffer.alloc(48));
+	progress(1, 48);
+	process.on('SIGINT', () => process.exit(255));
+	setInterval(() => {}, 1_000);
+	await new Promise(() => {});
+}
 
 if (mode === 'empty') {
 	// What a range shorter than the gap to the next keyframe produces: a

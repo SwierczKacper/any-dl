@@ -49,45 +49,72 @@ function hostOf(url) {
 /**
  * The timeout, joined with the caller's signal when there is one, so Ctrl+C can
  * end a request that is still waiting rather than only the next one.
- * AbortSignal.any is missing from the oldest Node 18 releases; there the
- * caller's signal wins and the timeout is dropped, which only matters on a
- * request that hangs while nobody presses anything.
+ *
+ * Returns the signal and a `release` to call once the answer has been read.
+ * AbortSignal.any arrived in Node 18.17; before it the two are joined by hand,
+ * and that means a listener on the caller's signal — one that lives for the
+ * whole run, across thousands of requests while recording live — which must be
+ * taken off again after each request, or they pile up for as long as it lasts.
+ * Dropping the timeout there instead, as an earlier version did, left a hung
+ * playlist request waiting for ever.
  */
-function requestSignal(timeout, signal) {
+export function requestSignal(timeout, signal, any = AbortSignal.any) {
 	const timer = AbortSignal.timeout(timeout);
-	if (!signal) return timer;
-	return typeof AbortSignal.any === 'function' ? AbortSignal.any([timer, signal]) : signal;
+	if (!signal) return { signal: timer, release: () => {} };
+	if (typeof any === 'function') return { signal: any.call(AbortSignal, [timer, signal]), release: () => {} };
+
+	const controller = new AbortController();
+	const sources = [timer, signal];
+	const onAbort = (event) => {
+		release();
+		controller.abort(event.target.reason);
+	};
+	function release() {
+		for (const source of sources) source.removeEventListener('abort', onAbort);
+	}
+	if (signal.aborted) controller.abort(signal.reason);
+	else for (const source of sources) source.addEventListener('abort', onAbort);
+	return { signal: controller.signal, release };
 }
 
-async function request(url, { method = 'GET', body, headers = {}, timeout = DEFAULT_TIMEOUT_MS, hint, signal } = {}) {
-	let response;
+/**
+ * One request and the reading of its answer, which the timeout and the caller's
+ * signal both cover: a body can stall as surely as the headers can.
+ */
+async function request(url, { method = 'GET', body, headers = {}, timeout = DEFAULT_TIMEOUT_MS, hint, signal } = {}, read) {
+	const joined = requestSignal(timeout, signal);
 	try {
-		response = await fetch(url, {
-			method,
-			body,
-			headers: { 'User-Agent': USER_AGENT, ...headers },
-			signal: requestSignal(timeout, signal),
-		});
-	} catch (err) {
-		// Asked to stop: not a network failure, and the caller is waiting for it.
-		if (signal?.aborted) throw err;
-		if (err.name === 'TimeoutError') {
-			throw new UserFacingError(`${hostOf(url)} did not respond within ${timeout / 1000}s.`);
+		let response;
+		try {
+			response = await fetch(url, {
+				method,
+				body,
+				headers: { 'User-Agent': USER_AGENT, ...headers },
+				signal: joined.signal,
+			});
+		} catch (err) {
+			// Asked to stop: not a network failure, and the caller is waiting for it.
+			if (signal?.aborted) throw err;
+			if (err.name === 'TimeoutError') {
+				throw new UserFacingError(`${hostOf(url)} did not respond within ${timeout / 1000}s.`);
+			}
+			throw new UserFacingError(`Could not reach ${hostOf(url)}: ${err.message}`);
 		}
-		throw new UserFacingError(`Could not reach ${hostOf(url)}: ${err.message}`);
-	}
 
-	if (!response.ok) {
-		const error = new UserFacingError(`${hostOf(url)} returned HTTP ${response.status}.`, hint);
-		error.status = response.status;
-		throw error;
-	}
+		if (!response.ok) {
+			const error = new UserFacingError(`${hostOf(url)} returned HTTP ${response.status}.`, hint);
+			error.status = response.status;
+			throw error;
+		}
 
-	return response;
+		return await read(response);
+	} finally {
+		joined.release();
+	}
 }
 
 export async function getText(url, options = {}) {
-	return readText(await request(url, options), url, options);
+	return request(url, options, (response) => readText(response, url, options));
 }
 
 /**
@@ -95,8 +122,7 @@ export async function getText(url, options = {}) {
  * link only says what it points at by where it lands.
  */
 export async function getPage(url, options = {}) {
-	const response = await request(url, options);
-	return { text: await readText(response, url, options), url: response.url || url };
+	return request(url, options, async (response) => ({ text: await readText(response, url, options), url: response.url || url }));
 }
 
 /**
@@ -105,20 +131,22 @@ export async function getPage(url, options = {}) {
  * is cut off once enough has arrived rather than read to the end.
  */
 export async function getBytes(url, length, options = {}) {
-	const response = await request(url, { ...options, headers: { Range: `bytes=0-${length - 1}`, ...options.headers } });
-	const chunks = [];
-	let received = 0;
-	try {
-		for await (const chunk of response.body ?? []) {
-			chunks.push(Buffer.from(chunk));
-			received += chunk.length;
-			if (received >= length) break;
+	const ranged = { ...options, headers: { Range: `bytes=0-${length - 1}`, ...options.headers } };
+	return request(url, ranged, async (response) => {
+		const chunks = [];
+		let received = 0;
+		try {
+			for await (const chunk of response.body ?? []) {
+				chunks.push(Buffer.from(chunk));
+				received += chunk.length;
+				if (received >= length) break;
+			}
+		} catch (err) {
+			if (options.signal?.aborted) throw err;
+			throw new UserFacingError(`The connection to ${hostOf(url)} dropped part way through its answer: ${err.message}`);
 		}
-	} catch (err) {
-		if (options.signal?.aborted) throw err;
-		throw new UserFacingError(`The connection to ${hostOf(url)} dropped part way through its answer: ${err.message}`);
-	}
-	return Buffer.concat(chunks).subarray(0, length);
+		return Buffer.concat(chunks).subarray(0, length);
+	});
 }
 
 async function readText(response, url, options) {
@@ -146,19 +174,21 @@ async function readJson(response, url) {
 }
 
 export async function getJson(url, options) {
-	return readJson(await request(url, options), url);
+	return request(url, options, (response) => readJson(response, url));
 }
 
 export async function postJson(url, payload, options = {}) {
-	const response = await request(url, {
-		...options,
-		method: 'POST',
-		body: JSON.stringify(payload),
-		// Not application/json: some APIs treat that as a cross-origin request
-		// worth a preflight and answer differently. text/plain is what a browser
-		// sends them, so it is what gets the expected response.
-		headers: { 'Content-Type': 'text/plain;charset=UTF-8', ...options.headers },
-	});
-
-	return readJson(response, url);
+	return request(
+		url,
+		{
+			...options,
+			method: 'POST',
+			body: JSON.stringify(payload),
+			// Not application/json: some APIs treat that as a cross-origin request
+			// worth a preflight and answer differently. text/plain is what a browser
+			// sends them, so it is what gets the expected response.
+			headers: { 'Content-Type': 'text/plain;charset=UTF-8', ...options.headers },
+		},
+		(response) => readJson(response, url)
+	);
 }
