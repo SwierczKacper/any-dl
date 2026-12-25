@@ -202,9 +202,9 @@ before it becomes anything more than a line in this section.
 
 ## Known issues
 
-- **Folding accents also strips emoji variation selectors.** Every combining
-  mark goes, U+FE0F included, so `❤️` in a title is saved as the plain-text
-  `❤`. Harmless, but the fold should only drop marks that sit on a letter.
+- **Folding accents also strips emoji variation selectors.** U+FE0F goes, so
+  `❤️` in a title is saved as the plain-text `❤`. Harmless, and left alone on
+  purpose: keeping it would rename files that resuming and skipping look for.
 - **A name clash with files that name no video is handled as before.** Two
   VODs with the same channel, date and title are told apart by what the files
   already under the name say: the link in a finished MP4's metadata, the
@@ -213,18 +213,10 @@ before it becomes anything more than a line in this section.
   says nothing, so a single download still gets ` (2)`, a batch still skips it
   by name, and a different VOD with that name still discards such a partial
   instead of going to `[<id>]`.
-- **A Twitch channel with exactly 200 VODs is reported as having a gap.** The
-  newest and oldest pages are taken as whole only when they share a VOD, so
-  two pages that meet end to end without overlapping still warn about VODs
-  "between" them. `totalCount` runs a few above the real count, so it cannot
-  settle this on its own.
-- **On Node 24 a server that answers with something other than HTTP is
-  explained in the parser's own words.** The failure no longer arrives with an
-  `HPE_*` code, so the plain "the server sent something that is not HTTP" is
-  replaced by "Response does not match the HTTP/1.1 protocol (Expected HTTP/,
-  RTSP/ or ICE/)". One test in `network-faults.test.js` fails there. CI runs
-  Node 18, 20 and 22 only, which is why nothing caught it; adding 24 to the
-  matrix would.
+- **A Twitch channel with exactly 200 VODs can be reported as having a gap.**
+  The newest and oldest pages are taken as whole when they share a VOD or add
+  up to `totalCount`. That count often runs a few above the real one, and then
+  two pages that meet end to end still warn about a few VODs "between" them.
 
 If you hit something, please
 [report it](https://github.com/SwierczKacper/any-dl/issues/new/choose) — no site

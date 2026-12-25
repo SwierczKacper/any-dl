@@ -443,7 +443,11 @@ export function joinVodPages(newest, oldest) {
 
 	const time = (vod) => Date.parse(vod.startTime ?? '') || 0;
 	const vods = [...byId.values()].sort((a, b) => time(b) - time(a));
-	if (met || !oldest.vods.length) return { vods, gap: null };
+	// Pages that meet end to end share nothing, yet leave nothing out either.
+	// totalCount never runs below what the listing returns, so once that many
+	// VODs are in hand there is no middle to be missing.
+	const whole = Boolean(newest.total) && vods.length >= newest.total;
+	if (met || whole || !oldest.vods.length) return { vods, gap: null };
 
 	return {
 		vods,

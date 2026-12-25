@@ -23,12 +23,21 @@ const TRANSLITERATIONS = {
 /**
  * Reduce accented Latin letters to their plain form: ÓWKA → OWKA, żółć → zolc.
  * Scripts with no ASCII equivalent — Cyrillic, Greek, CJK — are left untouched,
- * because mangling them would be worse than keeping them.
+ * because mangling them would be worse than keeping them. That includes their
+ * combining marks: a Hindi vowel, a Thai tone, the voicing of a Japanese kana
+ * and the breve of й are all marks to Unicode, and dropping them spells a
+ * different word. Marks on anything but a letter (the selector in ❤️) still go:
+ * keeping them would only rename files that resuming and skipping look for.
  */
 function foldDiacritics(text) {
 	let out = '';
+	let keep = false; // whether the marks now being read belong to their letter
 	for (const ch of text.normalize('NFD')) {
-		if (/\p{M}/u.test(ch)) continue; // combining accent
+		if (/\p{M}/u.test(ch)) {
+			if (keep) out += ch;
+			continue;
+		}
+		keep = /\p{L}/u.test(ch) && !/\p{Script=Latin}/u.test(ch);
 		out += TRANSLITERATIONS[ch] ?? ch;
 	}
 	return out.normalize('NFC');

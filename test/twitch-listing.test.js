@@ -185,3 +185,13 @@ test('joinVodPages says where the unreachable middle is when the pages do not me
 	);
 	assert.deepEqual(gap, { after: '2026-12-02', before: '2026-12-08', missing: 5 });
 });
+
+test('joinVodPages reports no gap when two pages meet end to end and make up the total', () => {
+	const newest = { vods: [vod('4', '2026-12-04'), vod('3', '2026-12-03')], total: 4 };
+	const oldest = { vods: [vod('1', '2026-12-01'), vod('2', '2026-12-02')] };
+	const { vods, gap } = joinVodPages(newest, oldest);
+	assert.equal(vods.length, 4);
+	assert.equal(gap, null);
+	// Without a total nothing says the pages meet, so the warning stays.
+	assert.notEqual(joinVodPages({ ...newest, total: null }, oldest).gap, null);
+});

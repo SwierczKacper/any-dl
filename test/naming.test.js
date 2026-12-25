@@ -335,7 +335,11 @@ test('claimName is not misled by another item whose own title ends in "- part N"
 // --- names are capped in bytes, not only characters --------------------------
 
 const LEGACY = JSON.parse(readFileSync(new URL('../scripts/fixtures/naming/legacy-names.json', import.meta.url), 'utf8'));
-const hash12 = (text) => createHash('sha256').update(text).digest('hex').slice(0, 12);
+// The hashes predate 4.10.5, when every combining mark was dropped rather than
+// only those that do not belong to their letter (й was и). Dropping the marks
+// again before hashing keeps the rest of each name pinned.
+const unmarked = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').normalize('NFC');
+const hash12 = (text) => createHash('sha256').update(unmarked(text)).digest('hex').slice(0, 12);
 const bytes = (text) => Buffer.byteLength(text);
 // The longest name a file system takes, less the longest file kept beside an
 // unfinished download.
