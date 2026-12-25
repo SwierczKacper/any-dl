@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.10.1
 
 - **Ctrl+C while combining, or a remux that comes out short, no longer costs
   the whole fetch.** The record of which pieces are on disk was dropped as soon
