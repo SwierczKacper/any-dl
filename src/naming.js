@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 
-import { keyFromUrl } from './batch.js';
+import { isPartTitle, keyFromUrl } from './batch.js';
 import { readMp4Tags } from './mp4tags.js';
 import { registryPath } from './parts.js';
 import { formatDate } from './ui.js';
@@ -192,8 +192,12 @@ export function nameOwnership(path, { key, provider, id }, deps = {}) {
 	const byKey = (found) => {
 		if (found) verdicts.push(found === key ? 'ours' : 'other');
 	};
-	const byTags = (file) => {
+	const byTags = (file, { part = false } = {}) => {
 		const tags = readTags(file);
+		// A file named like a part is only one when its title says so: another
+		// item's own title can end in "- part 2", and its file then looks exactly
+		// like a part of this name.
+		if (part && !isPartTitle(tags?.title)) return;
 		if (tags?.comment) byKey(keyFromUrl(tags.comment, providers));
 	};
 
@@ -215,9 +219,12 @@ export function nameOwnership(path, { key, provider, id }, deps = {}) {
 	}
 
 	// Parts whose register is gone: their tags still carry the link.
+	// partFilename() pads the number to two digits at least.
 	const stem = basename(path).replace(/\.mp4$/i, '');
+	const partPrefix = `${stem} - part `;
 	for (const entry of listDir(dirname(path))) {
-		if (entry.startsWith(`${stem} - part `) && /\.mp4$/i.test(entry)) byTags(join(dirname(path), entry));
+		if (!entry.startsWith(partPrefix) || !/^\d{2,}(?: - .*)?\.mp4$/i.test(entry.slice(partPrefix.length))) continue;
+		byTags(join(dirname(path), entry), { part: true });
 	}
 
 	if (verdicts.includes('other')) return 'other';

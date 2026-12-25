@@ -273,6 +273,30 @@ test('after a short remux, the next run finishes from the kept pieces without fe
 	});
 });
 
+test('pieces that come out short twice in a row are fetched again rather than combined for ever', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		// Not a truncation this time: the pieces themselves hold less than the
+		// playlist says. Combining them again can only give the same result.
+		process.env.FAKE_FFMPEG_SECONDS = '10';
+		await assert.rejects(downloadMedia(vod(site.base), provider, site.options(), { from: null, to: null }), (error) =>
+			/The pieces are kept/.test(error.hint)
+		);
+		const fetched = site.segmentRequests().length;
+		await assert.rejects(
+			downloadMedia(vod(site.base), provider, site.options(), { from: null, to: null }),
+			(error) => /Combining produced 00:00:10/.test(error.message) && /fetched again/.test(error.hint)
+		);
+		assert.equal(site.segmentRequests().length, fetched, 'the second run fetched nothing: it combined the kept pieces');
+		assert.deepEqual(site.files(), [], 'the pieces that combined short twice are not kept for a third try');
+
+		delete process.env.FAKE_FFMPEG_SECONDS;
+		const result = await downloadMedia(vod(site.base), provider, site.options(), { from: null, to: null });
+		assert.equal(result.code, 0);
+		assert.equal(site.segmentRequests().length, fetched + SEGMENTS, 'the next run fetches the pieces afresh');
+		assert.deepEqual(readFileSync(join(site.dir, OUTPUT)), wholeVideo());
+	});
+});
+
 test('Ctrl+C while combining keeps the record, and the next run goes straight to combining', { skip: SKIP }, async () => {
 	await withSite(async (site) => {
 		process.env.FAKE_FFMPEG_MODE = 'hang';
