@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- **Two VODs with the same name no longer overwrite each other.** A channel
+  that streams twice in a day under the same title gives both the same default
+  name, `<channel> - <date> - <title>`. With `--split` the second one found the
+  first one's `.parts.json`, saw it was for another video, and planned its own
+  parts over it under the same part names — losing the first register, and
+  replacing the first video's parts wherever they were collected in one folder.
+  Without `--split` it took over the first one's unfinished download, and
+  `--batch` and `--all` skipped it as "already saved". When the files under a
+  name belong to another video — by the link in a finished MP4's metadata, the
+  register, or the resume state — the new one is now saved as
+  `<channel> - <date> - <title> [<id>].mp4` (and `… [<id>] - part 01.mp4`).
+  Both keep their names on later runs, so each resumes its own download; with
+  no clash names are exactly what they were. Registers and resume states now
+  record which video they belong to; ones written before keep working.
+
 ## 4.10.2
 
 - **A connection that goes silent no longer hangs the download.** A piece

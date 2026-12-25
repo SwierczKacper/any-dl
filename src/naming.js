@@ -1,5 +1,9 @@
-import { basename, dirname, resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 
+import { keyFromUrl } from './batch.js';
+import { readMp4Tags } from './mp4tags.js';
+import { registryPath } from './parts.js';
 import { formatDate } from './ui.js';
 import { normalizeTitle, sanitizeFilename, UserFacingError } from './util.js';
 
@@ -160,6 +164,102 @@ export function expandTemplate(template, media, context = {}) {
 export function placeOutput(outputDir, name) {
 	const path = resolve(outputDir, name);
 	return { path, dir: dirname(path), file: basename(path) };
+}
+
+/**
+ * The name with the item's id added before the extension:
+ * "<channel> - <date> - <title> [<id>].mp4". What a second item gets when its
+ * name is already taken by another — see claimName.
+ */
+export function idName(name, id) {
+	const stem = String(name).replace(/\.mp4$/i, '');
+	return `${stem} [${sanitizeFilename(id, 80, 'item')}].mp4`;
+}
+
+/**
+ * Who the files under one name belong to, as far as they say: 'ours', 'other'
+ * or null when nothing there names an item (no files, or files from before
+ * items were recorded — an untagged MP4, an old resume state).
+ *
+ * Four things can name the item: the --split register (its `item`, or for a
+ * register written before that field existed, the provider and id that open
+ * its signature), the finished MP4's source-link tag, the resume state of an
+ * unfinished download, and the tags of finished --split parts.
+ */
+export function nameOwnership(path, { key, provider, id }, deps = {}) {
+	const { exists = existsSync, readJson = readJsonSafe, readTags = readMp4Tags, listDir = listDirSafe, providers = [] } = deps;
+	const verdicts = [];
+	const byKey = (found) => {
+		if (found) verdicts.push(found === key ? 'ours' : 'other');
+	};
+	const byTags = (file) => {
+		const tags = readTags(file);
+		if (tags?.comment) byKey(keyFromUrl(tags.comment, providers));
+	};
+
+	const registerFile = registryPath(path);
+	if (exists(registerFile)) {
+		const register = readJson(registerFile);
+		if (typeof register?.item === 'string') byKey(register.item);
+		else if (typeof register?.signature === 'string') {
+			verdicts.push(register.signature.startsWith(`${provider}:${id}:`) ? 'ours' : 'other');
+		}
+	}
+
+	if (exists(path)) byTags(path);
+
+	const stateFile = `${path}.part.state`;
+	if (exists(stateFile)) {
+		const state = readJson(stateFile);
+		if (typeof state?.item === 'string') byKey(state.item);
+	}
+
+	// Parts whose register is gone: their tags still carry the link.
+	const stem = basename(path).replace(/\.mp4$/i, '');
+	for (const entry of listDir(dirname(path))) {
+		if (entry.startsWith(`${stem} - part `) && /\.mp4$/i.test(entry)) byTags(join(dirname(path), entry));
+	}
+
+	if (verdicts.includes('other')) return 'other';
+	return verdicts.includes('ours') ? 'ours' : null;
+}
+
+/**
+ * The name this item may write under: `name` itself, unless another item's
+ * files are already there — a second stream of the same channel on the same
+ * day with the same title has exactly the same default name. That one gets
+ * idName() instead, so it never resumes into, overwrites or replaces the first
+ * one's register, partial or parts.
+ *
+ * Stable across runs: a re-run of the first item finds its own files and keeps
+ * the plain name, a re-run of the second finds its own under the id name (and
+ * keeps that even once the first one's files have been moved away). With no
+ * clash — every ordinary download — the name is exactly what it always was.
+ *
+ * `identity` is `{ key, provider, id }`, key being mediaKey(); without a key
+ * there is nothing to tell items apart by and the name is returned as it is.
+ */
+export function claimName(outputDir, name, identity, deps = {}) {
+	if (!identity?.key || !identity.id) return name;
+	const alternative = idName(name, identity.id);
+	if (nameOwnership(resolve(outputDir, alternative), identity, deps) === 'ours') return alternative;
+	return nameOwnership(resolve(outputDir, name), identity, deps) === 'other' ? alternative : name;
+}
+
+function readJsonSafe(path) {
+	try {
+		return JSON.parse(readFileSync(path, 'utf8'));
+	} catch {
+		return null;
+	}
+}
+
+function listDirSafe(dir) {
+	try {
+		return readdirSync(dir);
+	} catch {
+		return [];
+	}
 }
 
 /**

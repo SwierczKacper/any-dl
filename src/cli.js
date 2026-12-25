@@ -66,7 +66,7 @@ import {
 	uniquePath,
 	UserFacingError,
 } from './util.js';
-import { outputName, placeOutput, templateUses } from './naming.js';
+import { claimName, outputName, placeOutput, templateUses } from './naming.js';
 
 // Below this, ffmpeg wrote a container header and nothing else.
 const MINIMUM_USEFUL_SECONDS = 0.1;
@@ -448,6 +448,7 @@ async function downloadStream({
 	metadata,
 	chapters,
 	progressFields = null,
+	owner = null,
 	signal = null,
 }) {
 	const partPath = `${outputPath}.part`;
@@ -473,6 +474,7 @@ async function downloadStream({
 		init,
 		totalSeconds,
 		concurrency: connections,
+		owner,
 		onProgress: reporter.onProgress,
 		signal,
 	});
@@ -616,6 +618,7 @@ async function fetchRange({
 				metadata,
 				chapters,
 				progressFields: options.progressFields,
+				owner: mediaKey(provider, media),
 				signal,
 			})
 		: await download({
@@ -726,12 +729,18 @@ async function downloadInParts({ isStream = true, sourceUrl, outputDir, outputNa
 		mode: byChapter ? chapterSplitMode(options.chapters) : null,
 	});
 
+	// Which item the register belongs to, so a second item that happens to have
+	// the same name never takes it over (see claimName). Added to a register
+	// written before the field existed the next time it is saved.
+	const item = mediaKey(provider, media);
 	let registry = await loadRegistry(registryFile, signature);
+	if (registry && item && !registry.item) registry.item = item;
 	if (!registry) {
 		const splitSeconds = byChapter ? null : parseRequested();
 		registry = {
 			version: 1,
 			signature,
+			...(item && { item }),
 			quality: variant?.name ?? null,
 			...(!byChapter && { split: options.split, splitSeconds }),
 			parts: (byChapter
@@ -1235,13 +1244,24 @@ function outputDirFor(media, options) {
 	});
 }
 
+/**
+ * The name this item downloads under: the one its options ask for, unless
+ * another item's files already hold that name (two streams with the same day
+ * and title), in which case it carries the id as well — see claimName.
+ */
 function nameOf(media, provider, options, variant) {
-	return outputName(media, {
+	const name = outputName(media, {
 		output: options.output,
 		template: options.outputTemplate,
 		provider: provider.key,
 		quality: variant ? variant.name : 'original',
 	});
+	return claimName(
+		outputDirFor(media, options),
+		name,
+		{ key: mediaKey(provider, media), provider: provider.key, id: media.id },
+		{ providers: PROVIDERS }
+	);
 }
 
 /**
