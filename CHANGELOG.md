@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- **A server that keeps sending can no longer exhaust memory.** Playlists, API
+  answers, pages and video segments were read whole into memory with no
+  ceiling, so a broken or hostile server that never stopped — or announced a
+  gigabyte — would grow the process until it was killed. Each kind now has a
+  limit several times the largest real one: 16 MB for an API answer, 32 MB for
+  a page, 64 MB for a playlist and 64 MB for a segment (ten seconds of 1080p60
+  is about 10 MB). A declared size over it is refused before the body is read,
+  and a body without one is cut off the moment it passes the limit, with an
+  error that says which. An oversized segment is not retried — the server
+  would only send the same again — and the download stays resumable as with
+  any other failed piece.
+- **A piece of a file whose server ignores Range no longer reads the whole
+  file.** For fragmented MP4 addressed by byte ranges, a server that answered
+  with the full file had all of it read into memory to cut one piece out; only
+  the piece is kept now, and reading stops once it has arrived.
+
 ## 4.10.3
 
 - **Two VODs with the same name no longer overwrite each other.** A channel

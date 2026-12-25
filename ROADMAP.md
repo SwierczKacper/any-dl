@@ -215,10 +215,6 @@ before it becomes anything more than a line in this section.
   says nothing, so a single download still gets ` (2)`, a batch still skips it
   by name, and a different VOD with that name still discards such a partial
   instead of going to `[<id>]`.
-- **Nothing caps how much a response may hold.** Playlists, API answers and
-  segments are read whole into memory, so a server that kept sending would
-  exhaust it. Real ones are a few megabytes at most; a generous limit per kind
-  of response would turn a hostile one into an error.
 
 If you hit something, please
 [report it](https://github.com/SwierczKacper/any-dl/issues/new/choose) — no site
