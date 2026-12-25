@@ -345,3 +345,18 @@ test('a bare name is not offered Facebook, which has no channels', async () => {
 	// Named explicitly, it is still reachable, and says why it cannot list.
 	assert.equal((await resolveProvider({ target: 'somechannel', provider: 'facebook' })).key, 'facebook');
 });
+
+// The page is the site's to shape: each of these used to be quadratic, or throw.
+test('a hostile page is read in linear time and without throwing', () => {
+	const started = Date.now();
+	assert.deepEqual(facebook.pageJsonBlocks('<script type="application/json">'.repeat(200_000)), []);
+	assert.deepEqual(facebook.pageJsonBlocks('<script type="application/json" a>{"a":1}</script>x<script type="application/json">[2]</script>'), [{ a: 1 }, [2]]);
+	const spaces = `<meta property="og:title" content="Title${' '.repeat(500_000)}x">`;
+	assert.equal(facebook.titleFrom({}, spaces), `Title${' '.repeat(500_000)}x`);
+	const words = `<meta property="og:title" content="${'views '.repeat(100_000)}">`;
+	assert.ok(facebook.titleFrom({}, words));
+	assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`);
+
+	assert.equal(facebook.metaContent('<meta property="og:title" content="a &#x110000; &#99999999999; b">', 'og:title'), 'a \uFFFD \uFFFD b');
+	assert.equal(facebook.titleFrom({}, '<meta property="og:title" content="1M views · 2K reactions | The real title | Page">'), 'The real title');
+});

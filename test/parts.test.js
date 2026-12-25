@@ -162,6 +162,37 @@ test('loadRegistry returns a register only when it describes this same download'
 	}
 });
 
+test('a register whose parts could name a file outside the folder is not loaded', async () => {
+	const directory = await mkdtemp(join(tmpdir(), 'any-dl-parts-'));
+	try {
+		const path = join(directory, 'stream.parts.json');
+		const signature = 'kick:abc:1080p60:0:79200';
+		const part = { index: 1, from: 0, to: 100, done: false };
+		// Built straight from the fields, the first would have been saved as
+		// "<folder>/../../evil.mp4".
+		assert.match(partFilename('stream.mp4', '/../../evil', 1), /\/\.\.\/\.\.\/evil\.mp4$/);
+		for (const bad of [
+			{ ...part, index: '/../../evil' },
+			{ ...part, index: 0 },
+			{ ...part, index: 1.5 },
+			{ ...part, from: 'x' },
+			{ ...part, to: null },
+			{ ...part, title: { toString: null } },
+			null,
+		]) {
+			await saveRegistry(path, { version: 1, signature, parts: [bad] });
+			assert.equal(await loadRegistry(path, signature), null, JSON.stringify(bad));
+		}
+		await saveRegistry(path, { version: 1, signature, nameWidth: 1e9, parts: [part] });
+		assert.equal(await loadRegistry(path, signature), null, 'a padding width that would eat the memory');
+
+		await saveRegistry(path, { version: 1, signature, nameWidth: 3, parts: [{ ...part, title: 'Exodus' }] });
+		assert.ok(await loadRegistry(path, signature));
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
 test('a register survives its parts being moved away', async () => {
 	// The point of the register: finished parts are copied elsewhere and deleted,
 	// so progress can never be read from which files are present.

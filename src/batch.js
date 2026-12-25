@@ -250,7 +250,16 @@ export function keyFromUrl(url, providers) {
  * own ("Resident Evil 4 (2005)"), so anything up to the final bracket counts.
  */
 export function isPartTitle(title) {
-	return /\(part \d+\/\d+(?::.*)?\)\s*$/.test(String(title ?? ''));
+	// Same as /\(part \d+\/\d+(?::.*)?\)\s*$/, which was quadratic: from every
+	// "(part 1/2:" it ran to the end of the title and back. The title is read out
+	// of whatever MP4 sits in the folder, up to a megabyte of it, so one crafted
+	// file could stall a batch for minutes. "." stops at a line break, so only
+	// the last line can hold the match.
+	const text = String(title ?? '').trimEnd();
+	if (!text.endsWith(')')) return false;
+	const inner = text.slice(0, -1);
+	const lastLine = inner.slice(Math.max(...['\n', '\r', '\u2028', '\u2029'].map((mark) => inner.lastIndexOf(mark))) + 1);
+	return /\(part \d+\/\d+(?::|$)/.test(lastLine);
 }
 
 /**

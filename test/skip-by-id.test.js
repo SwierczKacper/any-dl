@@ -324,3 +324,16 @@ test('summarizeBatch says how many were found by id only once any were', () => {
 	assert.deepEqual(summary.lines, ['Done: 1 saved, 3 already present (1 by name, 2 by id), 0 failed (of 4).']);
 	assert.equal(summary.skippedById, 2);
 });
+
+// The title is read out of any MP4 in the folder, up to a megabyte of tags.
+test('isPartTitle answers a crafted megabyte title at once', () => {
+	const started = Date.now();
+	assert.equal(isPartTitle('(part 1/2:'.repeat(100_000)), false);
+	assert.equal(isPartTitle(`${'(part 1/2:'.repeat(100_000)})`), true);
+	assert.equal(isPartTitle(`(part 1/2)${' '.repeat(1_000_000)}`), true);
+	assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`);
+	// A line break between the part and the bracket is not one title line.
+	assert.equal(isPartTitle('Stream (part 1/2: a\nb)'), false);
+	assert.equal(isPartTitle('Stream (part 1/2: a)\n'), true);
+	assert.equal(isPartTitle('a\nStream (part 1/2)'), true);
+});

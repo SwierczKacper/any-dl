@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { describeVariant, estimateBytes, parseMasterPlaylist, selectVariant } from '../src/hls.js';
+import { describeVariant, estimateBytes, parseAttributes, parseMasterPlaylist, selectVariant } from '../src/hls.js';
 
 const MASTER_URL = 'https://stream.example.com/ivs/v1/media/hls/master.m3u8';
 
@@ -169,4 +169,22 @@ test('describeVariant keeps whichever half it does know', () => {
 		describeVariant({ name: '1080p', width: null, height: 1080, bandwidth: 8_000_000 }),
 		'1080p (8.00 Mbps)'
 	);
+});
+
+// The playlist is the CDN's. Splitting on commas used a lookahead to the end of
+// the line from every comma, which took seconds on a line of 40,000 of them.
+test('parseAttributes reads a hostile line in linear time', () => {
+	const started = Date.now();
+	const attributes = parseAttributes(`BANDWIDTH=1${','.repeat(500_000)}CODECS="a,b"`);
+	assert.deepEqual(attributes, { BANDWIDTH: '1', CODECS: 'a,b' });
+	parseAttributes(`A="${','.repeat(500_000)}`);
+	assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`);
+});
+
+test('parseAttributes keeps commas inside quotes', () => {
+	assert.deepEqual(parseAttributes('BANDWIDTH=5,CODECS="avc1.4d,mp4a.40.2",RESOLUTION=1x2'), {
+		BANDWIDTH: '5',
+		CODECS: 'avc1.4d,mp4a.40.2',
+		RESOLUTION: '1x2',
+	});
 });

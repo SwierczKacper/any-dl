@@ -221,6 +221,29 @@ test('an empty clip says the stream may be gone, and its HTTP input keeps the re
 	});
 });
 
+test('a clip address that is not http(s) never reaches ffmpeg', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const secret = join(site.dir, 'local.mp4');
+		writeFileSync(secret, 'local');
+		const addresses = [
+			`file://${secret}`,
+			`concat:${secret}|${secret}`,
+			`subfile,,start,0,end,4,,:${secret}`,
+			'tcp://127.0.0.1:1',
+			secret,
+		];
+		for (const directUrl of addresses) {
+			const clip = { ...vod(site.base), kind: 'clip', id: 'c1', durationSec: 20, masterUrl: null, directUrl };
+			await assert.rejects(downloadMedia(clip, provider, site.options(), { from: null, to: null }), /not a web address/, directUrl);
+			// A variant handed over by the provider is checked the same way.
+			const withVariant = { ...clip, directUrl: null, variants: [{ name: '720p', height: 720, url: directUrl }] };
+			await assert.rejects(downloadMedia(withVariant, provider, site.options(), { from: null, to: null }), /not a web address/, directUrl);
+		}
+		assert.deepEqual(site.ffmpegCalls(), []);
+		assert.deepEqual(site.files(), ['local.mp4']);
+	});
+});
+
 test('a remux that comes out short is refused and the pieces are kept', { skip: SKIP }, async () => {
 	await withSite(async (site) => {
 		// A second run truncating the pieces mid-remux: ffmpeg exits 0 with less video.

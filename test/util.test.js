@@ -7,6 +7,7 @@ import test from 'node:test';
 import {
 	freeSpaceBytes,
 	isUuid,
+	isWebUrl,
 	normalizeTitle,
 	parseTimestamp,
 	parseTimecode,
@@ -230,4 +231,35 @@ test('uniquePath honours an absolute filename instead of nesting it under the di
 
 	writeFileSync(target, '');
 	assert.equal(uniquePath(dir, target), join(elsewhere, 'x (2).mp4'));
+});
+
+test('isWebUrl accepts only http(s) addresses', () => {
+	assert.equal(isWebUrl('https://cdn.example/clip.mp4'), true);
+	assert.equal(isWebUrl('http://cdn.example/a.m3u8?x=1'), true);
+	for (const value of [
+		'file:///etc/passwd',
+		'concat:/a.ts|/b.ts',
+		'subfile,,start,0,end,4,,:/etc/passwd',
+		'tcp://127.0.0.1:1',
+		'data:video/mp4;base64,AAAA',
+		'/home/user/video.mp4',
+		'C:\\Users\\x\\video.mp4',
+		'',
+		null,
+		undefined,
+	]) {
+		assert.equal(isWebUrl(value), false, String(value));
+	}
+});
+
+// A hostile site sets the title. Trimming dots and spaces off both ends with
+// /^[...]+|[...]+$/ was quadratic: 40,000 dots took four seconds.
+test('titles made of long runs of dots are cleaned in linear time', () => {
+	const title = `a${'.'.repeat(100_000)}b${' . '.repeat(30_000)}`;
+	const started = Date.now();
+	assert.equal(sanitizeFilename(title).length, 120);
+	assert.equal(sanitizeFilename('.'.repeat(100_000)), 'video');
+	assert.equal(normalizeTitle(title), 'a');
+	assert.equal(normalizeTitle('.'.repeat(100_000)), 'untitled');
+	assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`);
 });

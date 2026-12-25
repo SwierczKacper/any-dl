@@ -190,8 +190,16 @@ ${cases}
 			"~") dir=$HOME ;;
 			"~/"*) dir=$HOME/\${dir#"~/"} ;;
 		esac
-		local IFS=$'\\n'
-		COMPREPLY=($(compgen -W "$(_any_dl_channels "\${positionals[0]}" "$dir")" -- "$cur"))
+		# Matched here rather than by compgen -W, which expands every word it is
+		# given: a file named "$(...) - 2026-01-01 - x.mp4" would run the command
+		# on Tab. Each match goes onto the line quoted for the same reason.
+		local name want=\${cur//\\\\/}
+		COMPREPLY=()
+		while IFS= read -r name; do
+			[[ -n $name && $name == "$want"* ]] || continue
+			printf -v name '%q' "$name"
+			COMPREPLY+=("$name")
+		done < <(_any_dl_channels "\${positionals[0]}" "$dir")
 	fi
 }
 

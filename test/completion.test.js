@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -301,6 +301,35 @@ for (const shell of COMPLETION_SHELLS) {
 			);
 			// Turned off, the history is not read either.
 			assert.deepEqual(completeLine(shell, file, dir, ['kick'], { ANY_DL_NO_HISTORY: '1' }), ['herechan']);
+		});
+	});
+}
+
+// A channel name is whatever came before " - <date>" in a file name, and a
+// Facebook page name is free text: none of it may be run as shell code on Tab.
+for (const shell of COMPLETION_SHELLS) {
+	test(`the ${shell} script never runs a file or folder name as a command`, { skip: shellSkip(shell) }, () => {
+		withScript(shell, (file, dir) => {
+			const { library, cwd } = channelFixture(dir);
+			// Each would leave a file of that name in the current directory if run.
+			writeFileSync(join(cwd, '$(touch ran-dollar) - 2026-12-01 - t.mp4'), '');
+			writeFileSync(join(cwd, '`touch ran-tick` - 2026-12-01 - t.mp4'), '');
+			mkdirSync(join(library, '$(touch ran-folder)'));
+
+			const offered = completeLine(shell, file, dir, ['facebook']);
+			const fromLibrary = completeLine(shell, file, dir, ['facebook', '-d', library]);
+
+			for (const name of ['ran-dollar', 'ran-tick', 'ran-folder']) {
+				assert.equal(existsSync(join(cwd, name)), false, `${shell} ran ${name}`);
+			}
+			if (shell === 'bash') {
+				// Offered quoted, so accepting the match does not run it either.
+				assert.ok(offered.includes('\\$\\(touch\\ ran-dollar\\)'), offered.join('\n'));
+				assert.ok(fromLibrary.includes('\\$\\(touch\\ ran-folder\\)'), fromLibrary.join('\n'));
+			} else {
+				assert.ok(offered.includes('$(touch ran-dollar)'), offered.join('\n'));
+				assert.ok(fromLibrary.includes('$(touch ran-folder)'), fromLibrary.join('\n'));
+			}
 		});
 	});
 }

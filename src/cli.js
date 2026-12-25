@@ -61,6 +61,7 @@ import {
 } from './ui.js';
 import {
 	freeSpaceBytes,
+	isWebUrl,
 	resolveOutputDir,
 	uniquePath,
 	UserFacingError,
@@ -574,6 +575,17 @@ async function fetchRange({
 	// Measured against the whole VOD; the file starts at `from`, so they move with
 	// it, and a part keeps only the ones that fall inside it.
 	const chapters = chaptersInRange(media.chapters, { from, to });
+
+	// The address comes from the site's answer, and ffmpeg takes far more than
+	// web addresses: file:, concat:, subfile:, tcp: and the rest would have it
+	// read a local file or another host on the site's say-so. Only a web
+	// address is ever handed on.
+	if (!isWebUrl(sourceUrl)) {
+		throw new UserFacingError(
+			`${provider.label} gave a stream address that is not a web address.`,
+			'Nothing was downloaded. Please report the link.'
+		);
+	}
 
 	const reporter = makeProgressReporter({
 		mode: options.progress,
