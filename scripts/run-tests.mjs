@@ -9,7 +9,9 @@
 // takes about 20 s, so the limit is generous either way.
 //
 // No path argument on purpose: with one, the runner's file discovery differs
-// across Node versions.
+// across Node versions. That discovery also picks up any file named test.mjs,
+// test-*.mjs or *-test.mjs anywhere in the tree, which is why this one is not
+// called that: as scripts/test.mjs it ran itself recursively and hung Node 18.
 import { spawn, spawnSync } from 'node:child_process';
 
 const TIMEOUT_MS = 60_000;

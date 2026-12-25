@@ -47,7 +47,7 @@ jobs:
         run: for file in bin/*.js src/*.js; do node --check "$file"; done
 
       # Unit tests plus pty-backed prompt tests; all offline, no site access.
-      # npm test gives each test a timeout of its own (scripts/test.mjs); this
+      # npm test gives each test a timeout of its own (scripts/run-tests.mjs); this
       # is the outer bound.
       - name: Tests
         timeout-minutes: 10

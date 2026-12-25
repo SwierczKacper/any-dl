@@ -218,6 +218,13 @@ before it becomes anything more than a line in this section.
   two pages that meet end to end without overlapping still warn about VODs
   "between" them. `totalCount` runs a few above the real count, so it cannot
   settle this on its own.
+- **On Node 24 a server that answers with something other than HTTP is
+  explained in the parser's own words.** The failure no longer arrives with an
+  `HPE_*` code, so the plain "the server sent something that is not HTTP" is
+  replaced by "Response does not match the HTTP/1.1 protocol (Expected HTTP/,
+  RTSP/ or ICE/)". One test in `network-faults.test.js` fails there. CI runs
+  Node 18, 20 and 22 only, which is why nothing caught it; adding 24 to the
+  matrix would.
 
 If you hit something, please
 [report it](https://github.com/SwierczKacper/any-dl/issues/new/choose) — no site
