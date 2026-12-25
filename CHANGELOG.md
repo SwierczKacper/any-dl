@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.10.4
 
 - **A server that keeps sending can no longer exhaust memory.** Playlists, API
   answers, pages and video segments were read whole into memory with no
