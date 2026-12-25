@@ -1,3 +1,4 @@
+import { retryAfterMs, sleep, timings } from './downloader.js';
 import { getText } from './http.js';
 import { UserFacingError } from './util.js';
 
@@ -164,11 +165,33 @@ export function parseMediaPlaylist(text, playlistUrl) {
 	return { segments, totalSeconds: start, complete, init };
 }
 
+// The playlist is one request standing between the user and hours of video,
+// so a CDN's passing 503 or a dropped connection gets the same second chances a
+// segment does. A 4xx other than 408 and 429 is an answer, not a hiccup.
+const PLAYLIST_ATTEMPTS = 3;
+
+function worthRetrying(error) {
+	return error.status == null || error.status >= 500 || error.status === 408 || error.status === 429;
+}
+
 export async function getSegments(playlistUrl, { signal } = {}) {
-	const text = await getText(playlistUrl, {
-		hint: 'The video may have been pruned, made private, or restricted to subscribers.',
-		signal,
-	});
+	const { backoffMs, maxRetryAfterMs } = timings();
+	let text;
+	for (let attempt = 0; ; attempt += 1) {
+		try {
+			text = await getText(playlistUrl, {
+				hint: 'The video may have been pruned, made private, or restricted to subscribers.',
+				signal,
+			});
+			break;
+		} catch (error) {
+			if (signal?.aborted || !worthRetrying(error) || attempt >= PLAYLIST_ATTEMPTS - 1) throw error;
+			const asked = [429, 503].includes(error.status) ? retryAfterMs(error.retryAfter) : null;
+			if (asked != null && asked > maxRetryAfterMs) throw error;
+			await sleep(Math.max(backoffMs[Math.min(attempt, backoffMs.length - 1)] ?? 0, asked ?? 0), signal);
+			if (signal?.aborted) throw error;
+		}
+	}
 	return parseMediaPlaylist(text, playlistUrl);
 }
 

@@ -20,6 +20,39 @@
   position is already moving, and extrapolating from it gave totals like
   "~763 B". The bar now keeps the playlist's estimate until the written size
   has grown past that first report.
+- **A connection that goes silent no longer hangs the download.** A piece
+  whose server stopped sending — before the headers or part way through the
+  body — was waited on for ever, with `--connections` or `--live` as much as
+  without. Thirty seconds without a byte now counts as a failed try, and the
+  piece is retried like any other.
+- **ffmpeg reading a file over HTTP (Facebook, clips) no longer waits for ever
+  on a silent connection.** It reconnected only after an error, and silence
+  is not one; it now has a 30-second read timeout, so it reconnects and
+  carries on from where it was. A server that keeps accepting and then sending
+  nothing ends the download with an error after two minutes. When ffmpeg fails
+  this way, or any other, the half-written MP4 is removed instead of being left
+  under the final name, where a later `--batch` would have taken it for a
+  finished download.
+- **An empty answer is no longer taken for a piece.** A `200` with no body was
+  written as it was, a hole in the video too short for the length check after
+  combining to notice, and the download reported as saved. It is now retried,
+  and fails the download with the reason if it keeps happening.
+- **`Retry-After` is listened to.** A piece answered with `429` or `503` waits
+  as long as it says, up to a minute, before asking again; a longer wait fails
+  the piece at once and says how long the server asked for. `--live` waits it
+  out on its playlist too, also capped at a minute.
+- **The media playlist gets three tries.** A single `503` or dropped
+  connection on it ended the whole download, while every piece got four. A
+  `404` or `403` still ends it at once.
+- **Failures name their cause.** "Could not fetch part 3 of 900: fetch failed"
+  now says what failed: the connection was refused, reset or dropped part way,
+  the host could not be found, the server did not answer in HTTP, a redirect
+  loop.
+- **`--live` stops after fifteen minutes without a network**, saving what it
+  recorded and exiting with code `75`, instead of polling an unreachable host
+  until someone notices. It also no longer writes segments twice when a
+  load-balanced CDN answers from an edge a few seconds behind the last one and
+  the playlist carries neither broadcast numbering nor dates.
 
 Security fixes, none of which needs anything changed on your side:
 

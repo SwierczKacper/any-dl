@@ -104,6 +104,9 @@ async function request(url, { method = 'GET', body, headers = {}, timeout = DEFA
 		if (!response.ok) {
 			const error = new UserFacingError(`${hostOf(url)} returned HTTP ${response.status}.`, hint);
 			error.status = response.status;
+			// Kept raw for a caller that retries (--live polling): how long the server
+			// asked it to wait, as seconds or an HTTP date.
+			error.retryAfter = response.headers.get('retry-after');
 			throw error;
 		}
 

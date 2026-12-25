@@ -698,16 +698,22 @@ test('downloadSegments ignores a record from another state version, or one with 
 	}
 });
 
-test('downloadSegments refuses an empty init segment', async () => {
-	await withServer(
-		(request, response) => response.end(request.url.startsWith('/init') ? '' : bodyFor(0)),
-		async ({ base, directory }) => {
-			await assert.rejects(
-				downloadSegments({ segments: makeFragments(base, 2), target: join(directory, 'out.mp4.part'), init: { url: `${base}/init.mp4` } }),
-				/initialisation segment came back empty/
-			);
-		}
-	);
+test('downloadSegments refuses an empty init segment, after retrying it like any other', async () => {
+	process.env.ANY_DL_RETRY_DELAYS_MS = '1';
+	try {
+		await withServer(
+			(request, response) => response.end(request.url.startsWith('/init') ? '' : bodyFor(0)),
+			async ({ base, directory, requests }) => {
+				await assert.rejects(
+					downloadSegments({ segments: makeFragments(base, 2), target: join(directory, 'out.mp4.part'), init: { url: `${base}/init.mp4` } }),
+					/initialisation segment: the server sent an empty segment/
+				);
+				assert.equal(requests.filter((url) => url.startsWith('/init')).length, 4);
+			}
+		);
+	} finally {
+		delete process.env.ANY_DL_RETRY_DELAYS_MS;
+	}
 });
 
 test('Ctrl+C while the init segment is in flight leaves any partial exactly as it was', async () => {

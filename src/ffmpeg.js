@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -106,6 +106,31 @@ export function fileMetadata({ title, channel, startTime, webUrl, part = null, p
 	};
 }
 
+const HTTP_READ_TIMEOUT_US = 30_000_000;
+
+// How long ffmpeg reading over HTTP may go without writing anything before it
+// is stopped. The read timeout above turns a stall into a reconnect, but a
+// server that accepts every reconnect and then sends nothing again would keep
+// that going for ever; this ends it with an error instead. Local inputs — the
+// assembled pieces — are not watched: they cannot stall.
+const HTTP_STALL_MS = 120_000;
+// After being asked to stop, how long ffmpeg gets before it is killed outright.
+const STALL_KILL_GRACE_MS = 10_000;
+
+function httpStallMs() {
+	const value = Number(process.env.ANY_DL_FFMPEG_STALL_MS);
+	return process.env.ANY_DL_FFMPEG_STALL_MS && Number.isFinite(value) && value > 0 ? value : HTTP_STALL_MS;
+}
+
+function statOrNull(path) {
+	try {
+		const { size, mtimeMs } = statSync(path);
+		return { size, mtimeMs };
+	} catch {
+		return null;
+	}
+}
+
 /** Exported so the argument construction — notably the --from/--to maths — is testable. */
 export function buildArgs({ url, output, from, to, faststart, metadata, chaptersFile = null }) {
 	const args = ['-hide_banner', '-loglevel', 'error'];
@@ -117,7 +142,12 @@ export function buildArgs({ url, output, from, to, faststart, metadata, chapters
 		args.push(
 			'-reconnect', '1',
 			'-reconnect_streamed', '1',
-			'-reconnect_delay_max', '10'
+			'-reconnect_delay_max', '10',
+			// Reconnecting only follows an error. A connection that simply stops
+			// sending is not one, and ffmpeg waited on it forever; with a read
+			// timeout the silence becomes an error, and the reconnect above picks
+			// the file up where it stopped. In microseconds.
+			'-rw_timeout', String(HTTP_READ_TIMEOUT_US)
 		);
 	}
 
@@ -219,6 +249,7 @@ function runFfmpeg({ ffmpegPath, url, output, durationSec, from, to, faststart, 
 		to != null ? to - (from ?? 0) : durationSec != null ? durationSec - (from ?? 0) : null;
 
 	return new Promise((resolve, reject) => {
+		const before = statOrNull(output);
 		const child = spawn(ffmpegPath, args, { stdio: [ffmpegStdin(), 'pipe', 'pipe'] });
 
 		let stderrTail = [];
@@ -240,10 +271,43 @@ function runFfmpeg({ ffmpegPath, url, output, durationSec, from, to, faststart, 
 		};
 		process.on('SIGINT', onSigint);
 
+		// Watching an HTTP input for silence. "Moving" is the position or the size
+		// growing: ffmpeg reports nothing at all while it is blocked on a read.
+		let stalled = false;
+		let lastMove = Date.now();
+		let lastSize = -1;
+		let killTimer = null;
+		const stallMs = httpStallMs();
+		const watchdog = /^https?:/i.test(url)
+			? setInterval(() => {
+					if (stalled || interrupted || Date.now() - lastMove < stallMs) return;
+					stalled = true;
+					const previous = cancelStop;
+					const cancel = stopFfmpeg(child);
+					cancelStop = () => {
+						previous();
+						cancel();
+					};
+					killTimer = setTimeout(() => child.kill('SIGKILL'), STALL_KILL_GRACE_MS);
+					killTimer.unref?.();
+				}, Math.min(1000, Math.max(stallMs / 4, 10)))
+			: null;
+		watchdog?.unref?.();
+		const stopWatching = () => {
+			clearInterval(watchdog);
+			clearTimeout(killTimer);
+		};
+
 		child.stdout.on('data', (chunk) => {
 			const stats = parseProgressChunk(chunk.toString());
+			const size = Number(stats.total_size);
+			if (Number.isFinite(size) && size > lastSize) {
+				lastSize = size;
+				lastMove = Date.now();
+			}
 			const microseconds = Number(stats.out_time_us ?? stats.out_time_ms);
 			if (!Number.isFinite(microseconds)) return;
+			if (microseconds / 1_000_000 > writtenSeconds) lastMove = Date.now();
 
 			const seconds = microseconds / 1_000_000;
 			writtenSeconds = Math.max(writtenSeconds, seconds);
@@ -264,13 +328,34 @@ function runFfmpeg({ ffmpegPath, url, output, durationSec, from, to, faststart, 
 
 		child.on('error', (err) => {
 			process.off('SIGINT', onSigint);
+			stopWatching();
 			cancelStop();
 			reject(new UserFacingError(`Could not run ffmpeg: ${err.message}`));
 		});
 
 		child.on('close', (code, signal) => {
 			process.off('SIGINT', onSigint);
+			stopWatching();
 			cancelStop();
+
+			// A failed run's output is not the video, whatever its length: left under
+			// the final name, a later --batch would take it for a finished download.
+			// Only what this run wrote is removed — never a file it did not touch.
+			const discardOutput = () => {
+				const after = statOrNull(output);
+				if (after && (!before || after.size !== before.size || after.mtimeMs !== before.mtimeMs)) rmSync(output, { force: true });
+			};
+
+			if (stalled && !interrupted) {
+				discardOutput();
+				reject(
+					new UserFacingError(
+						`The download stopped: nothing arrived for ${Math.round(stallMs / 1000)} s, even after reconnecting.`,
+						'The server stopped sending. Nothing was saved; run the same command again.'
+					)
+				);
+				return;
+			}
 
 			if (interrupted) {
 				resolve({ output, interrupted: true, seconds: writtenSeconds });
@@ -281,6 +366,7 @@ function runFfmpeg({ ffmpegPath, url, output, durationSec, from, to, faststart, 
 				return;
 			}
 
+			discardOutput();
 			const detail = stderrTail.join('').trim().split('\n').slice(-5).join('\n  ');
 
 			// The prebuilt static binaries segfault on some kernels — WSL2 most

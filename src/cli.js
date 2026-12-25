@@ -1812,6 +1812,7 @@ async function recordAndSave({ media, provider, options, variant, outputPath, ap
 		ended: 'The stream has ended.',
 		interrupted: 'Stopped.',
 		stalled: 'Nothing has arrived for five minutes although the channel still shows as live; stopping.',
+		unreachable: 'Neither the stream nor the site has answered for fifteen minutes; stopping and saving what was recorded. Running the same command while the stream is still live records the rest.',
 		disk: 'The disk is nearly full; stopping while there is still room to write the MP4.',
 		format: 'The stream changed format part way through, which one file cannot hold. What came before is saved; run the same command again to record the rest into a second file.',
 	}[result.reason];
@@ -1866,5 +1867,7 @@ async function recordAndSave({ media, provider, options, variant, outputPath, ap
 	if (result.missedSeconds > 0) {
 		warn(`About ${formatDuration(result.missedSeconds)} of the broadcast is missing: it passed while it could not be fetched.`);
 	}
-	return result.reason === 'disk' ? 75 : 0;
+	// Saved, but cut short by something other than the broadcast ending: a
+	// caller (the panel, a script) can tell the recording is incomplete.
+	return result.reason === 'disk' || result.reason === 'unreachable' ? 75 : 0;
 }
