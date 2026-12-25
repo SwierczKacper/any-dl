@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { namingSample } from '../scripts/naming-sample.mjs';
 import { parseArgs } from '../src/args.js';
 import {
 	buildFilename,
@@ -20,7 +22,7 @@ import {
 import { readMp4Tags } from '../src/mp4tags.js';
 import { partFilename, registryPath } from '../src/parts.js';
 import { PROVIDERS } from '../src/providers/index.js';
-import { UserFacingError } from '../src/util.js';
+import { NAME_MAX_BYTES, normalizeTitle, sanitizeFilename, STEM_MAX_BYTES, UserFacingError } from '../src/util.js';
 
 const VOD = {
 	kind: 'vod',
@@ -328,4 +330,131 @@ test('claimName is not misled by another item whose own title ends in "- part N"
 		copyFileSync(join(FIXTURE_DIR, 'faststart.mp4'), join(dir, 'somechannel - 2026-12-24 - Same title - part 02.mp4'));
 		assert.equal(claim(dir, '999'), NAME, 'a re-run of the first item resumes under its own name');
 	});
+});
+
+// --- names are capped in bytes, not only characters --------------------------
+
+const LEGACY = JSON.parse(readFileSync(new URL('../scripts/fixtures/naming/legacy-names.json', import.meta.url), 'utf8'));
+const hash12 = (text) => createHash('sha256').update(text).digest('hex').slice(0, 12);
+const bytes = (text) => Buffer.byteLength(text);
+// The longest name a file system takes, less the longest file kept beside an
+// unfinished download.
+const WITH_STATE = NAME_MAX_BYTES - '.part.state'.length;
+
+/** No half of a surrogate pair: such a name is not the text that was asked for. */
+const wellFormed = (text) => !/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(text);
+
+// legacy-names.json is what scripts/naming-sample.mjs's 800 titles (ASCII,
+// Polish, emoji, Cyrillic, CJK) were named before the byte cap: a hash, the
+// length in bytes and whether the name held half an emoji, per kind of name.
+test('every sample name that fit with all its suffixes is byte-for-byte what it was', () => {
+	const sample = namingSample();
+	assert.equal(sample.length, LEGACY.length);
+	// Pinned literally: lowering it would rename what fits today.
+	const KEPT = 185 + '.mp4'.length;
+	assert.equal(STEM_MAX_BYTES + '.mp4'.length, KEPT);
+	const counts = { name: 0, id: 0, part: 0, template: 0, shortened: 0 };
+
+	sample.forEach(({ media, chapter }, i) => {
+		const [nameHash, nameBytes, nameBroken, idHash, , idBroken, partHash, partBytes, partBroken, templateHash, templateBytes, templateBroken] = LEGACY[i];
+		const name = buildFilename(media);
+		const id = idName(name, media.id);
+		const part = partFilename(name, 3, 12, chapter);
+		const template = expandTemplate('{channel}/{date} - {title} [{id}]', media, { provider: 'kick' });
+		const context = `case ${i}: ${JSON.stringify(media.title)}`;
+
+		const nameKept = nameBytes <= KEPT && !nameBroken;
+		if (nameKept) {
+			assert.equal(hash12(name), nameHash, `${context} -> ${name}`);
+			assert.equal(hash12(id), idHash, `${context} -> ${id}`);
+			counts.name += 1;
+			counts.id += idBroken ? 0 : 1;
+		} else {
+			counts.shortened += 1;
+		}
+		if (nameKept && partBytes <= WITH_STATE && !partBroken) {
+			assert.equal(hash12(part), partHash, `${context} -> ${part}`);
+			counts.part += 1;
+		}
+		if (templateBytes - 'kai/'.length <= KEPT && !templateBroken) {
+			// Only the file name is capped: the channel folder is short here.
+			assert.equal(hash12(template), templateHash, `${context} -> ${template}`);
+			counts.template += 1;
+		}
+
+		// And whatever changed now fits, suffixes and all.
+		for (const text of [name, id, part, template]) assert.ok(wellFormed(text), `${context} -> ${text}`);
+		assert.ok(bytes(name) <= STEM_MAX_BYTES + 4, `${context} -> ${name}`);
+		assert.ok(bytes(`${idName(name, '00000000-0000-0000-0000-000000000000').replace(/\.mp4$/, '')} (99) - part 999.mp4.part.state`) <= NAME_MAX_BYTES, context);
+		assert.ok(bytes(part) <= WITH_STATE, `${context} -> ${part}`);
+	});
+
+	// The sample has to exercise both sides, or the test proves nothing.
+	assert.ok(counts.name > 600 && counts.part > 500 && counts.template > 600, JSON.stringify(counts));
+	assert.ok(counts.shortened > 20, JSON.stringify(counts));
+});
+
+test('a name in CJK is cut to fit in bytes, between whole characters', () => {
+	const media = { ...VOD, channel: '配信者', title: '今日も雑談配信 ゲーム実況 初見さん歓迎 '.repeat(8) };
+	const name = buildFilename(media);
+	assert.ok(bytes(name) <= STEM_MAX_BYTES + 4, `${bytes(name)} bytes`);
+	assert.ok(bytes(name) > STEM_MAX_BYTES - 4, 'no more is cut than needed');
+	assert.ok(name.startsWith('配信者 - 2026-08-07 - 今日も雑談配信'));
+	assert.equal(Buffer.from(name).toString(), name, 'no character is split');
+	assert.match(name, /[^ .]\.mp4$/, 'no trailing space or dot before the extension');
+
+	// With every suffix at once, it still fits.
+	const longest = partFilename(idName(name, '01938a4b-9f2c-7d3e-8a1b-2c3d4e5f6a7b').replace(/\.mp4$/, ' (99).mp4'), 999, 999);
+	assert.ok(bytes(`${longest}.part.state`) <= NAME_MAX_BYTES, `${bytes(longest)} bytes`);
+});
+
+test('a byte cut never splits an emoji, a flag or a family', () => {
+	for (const emoji of ['🔥', '🇵🇱', '👨‍👩‍👧', '👍🏽']) {
+		const name = buildFilename({ ...VOD, title: `stream ${emoji.repeat(60)}` });
+		assert.ok(bytes(name) <= STEM_MAX_BYTES + 4);
+		const stem = name.slice('xmerghani - 2026-08-07 - stream '.length, -'.mp4'.length);
+		assert.equal(stem, emoji.repeat(stem.length / emoji.length), `${emoji}: ${JSON.stringify(stem)}`);
+	}
+});
+
+test('a template component is capped in bytes too', () => {
+	const media = { ...VOD, title: 'Привет стрим '.repeat(20) };
+	const path = expandTemplate('{channel}/{title} - {date} - {id}', media, CONTEXT);
+	const [folder, file] = path.split('/');
+	assert.equal(folder, 'xmerghani');
+	assert.ok(bytes(file) <= STEM_MAX_BYTES + 4, `${bytes(file)} bytes`);
+	assert.ok(file.endsWith('.mp4'));
+});
+
+test('idName keeps a long id whole and shortens the name instead', () => {
+	const name = buildFilename({ ...VOD, title: '配信'.repeat(45) });
+	const id = 'x'.repeat(80);
+	const result = idName(`folder/${name}`, id);
+	assert.ok(result.startsWith('folder/xmerghani - 2026-08-07 - 配信'));
+	assert.ok(result.endsWith(` [${id}].mp4`));
+	assert.ok(bytes(`${result.slice('folder/'.length).replace(/\.mp4$/, '')} (99) - part 999.mp4.part.state`) <= NAME_MAX_BYTES);
+	// An ordinary id costs the name nothing.
+	assert.equal(idName(name, '2832871456'), `${name.replace(/\.mp4$/, '')} [2832871456].mp4`);
+});
+
+test('a chapter title in a part name gets only the bytes left', () => {
+	const base = buildFilename({ ...VOD, title: '配信'.repeat(45) });
+	const part = partFilename(base, 3, 12, '今日のゲーム実況 '.repeat(10));
+	assert.ok(part.startsWith(`${base.replace(/\.mp4$/, '')} - part 03 - 今日の`));
+	assert.ok(bytes(`${part}.part.state`) <= NAME_MAX_BYTES, `${bytes(part)} bytes`);
+
+	// No room at all: the part goes without a title rather than not fitting.
+	const crowded = `${'あ'.repeat(76)}.mp4`;
+	assert.equal(partFilename(crowded, 3, 12, 'Exodus'), `${'あ'.repeat(76)} - part 03.mp4`);
+
+	// A short title, as before.
+	assert.equal(partFilename(NAME, 3, 12, 'Exodus'), `${NAME.replace(/\.mp4$/, '')} - part 03 - Exodus.mp4`);
+});
+
+test('the character cap no longer leaves half an emoji at the end', () => {
+	// 119 characters, then an emoji across the 120th and 121st.
+	const name = sanitizeFilename(`${'a'.repeat(119)}🔥 more`);
+	assert.equal(name, 'a'.repeat(119));
+	const title = normalizeTitle(`${'b'.repeat(89)}🔥🔥`);
+	assert.equal(title, 'b'.repeat(89));
 });

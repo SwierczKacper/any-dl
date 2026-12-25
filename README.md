@@ -875,6 +875,12 @@ filesystems, shells and machines: `STREAMERÓW` → `STREAMEROW`, `Łódź` → 
 are left as they are, since folding them would destroy the name rather than
 simplify it.
 
+A long title is shortened to fit. File systems limit a name to 255 *bytes*, and
+a character in Japanese or Chinese takes three of them, so the name is capped in
+bytes as well as characters, with room left for an id, a ` (2)`, a
+` - part 03` and the resume file next to an unfinished download. The cut falls
+between whole characters, never halfway through one or through an emoji.
+
 ```
 before:  LAST DANCE GTA RP - STREFA.RP [DAY 1]| !sklep !skins !holy !swap !steel
 after:   xmerghani - 2026-08-07 - LAST DANCE GTA RP - STREFA.RP [DAY 1].mp4

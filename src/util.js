@@ -61,14 +61,87 @@ function trimEdges(text, oneChar) {
 }
 
 /**
+ * The longest file name ext4, NTFS, APFS and most others accept: 255 bytes
+ * (NTFS counts UTF-16 units, which UTF-8 bytes never undercount).
+ */
+export const NAME_MAX_BYTES = 255;
+
+/**
+ * The most a name's own text — "<channel> - <date> - <title>", or one template
+ * component — may take, in UTF-8 bytes. The rest of the 255 is what may still
+ * be added to it, all at once in the worst case: a " [<id>]" when another
+ * video already holds the name (39 bytes for Kick's 36-character ids), a
+ * " (99)" from the free-name search, a " - part 999" from --split, and the
+ * ".mp4.part.state" of an unfinished download — the longest of the files kept
+ * next to it.
+ *
+ * Every name at or under this is exactly what it was when the cap counted
+ * characters, so partial downloads and registers on disk are still found.
+ */
+export const STEM_MAX_BYTES = NAME_MAX_BYTES - ' [00000000-0000-0000-0000-000000000000]'.length - ' (99)'.length - ' - part 999'.length - '.mp4.part.state'.length;
+
+/** Whether `text` ends in the first half of a surrogate pair. */
+function endsMidPair(text) {
+	const last = text.charCodeAt(text.length - 1);
+	return last >= 0xd800 && last <= 0xdbff;
+}
+
+/** `text` cut to `length` UTF-16 units, backing off rather than halving an emoji. */
+function sliceWhole(text, length) {
+	const cut = text.slice(0, length);
+	return endsMidPair(cut) ? cut.slice(0, -1) : cut;
+}
+
+let graphemeSegmenter;
+
+/** Grapheme clusters where the runtime can tell them, code points otherwise. */
+function* clusters(text) {
+	if (graphemeSegmenter === undefined) {
+		graphemeSegmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+	}
+	if (graphemeSegmenter) {
+		for (const { segment } of graphemeSegmenter.segment(text)) yield segment;
+	} else {
+		yield* text;
+	}
+}
+
+/**
+ * The longest start of `text` that is at most `maxBytes` in UTF-8. The cut
+ * falls between whole characters — never inside a multi-byte sequence or a
+ * surrogate pair — and, where Intl.Segmenter exists, between whole graphemes,
+ * so a flag or a family emoji is kept or dropped as one.
+ */
+export function truncateBytes(text, maxBytes) {
+	const value = String(text ?? '');
+	if (Buffer.byteLength(value) <= maxBytes) return value;
+
+	let out = '';
+	let used = 0;
+	for (const cluster of clusters(value)) {
+		const size = Buffer.byteLength(cluster);
+		if (used + size > maxBytes) break;
+		out += cluster;
+		used += size;
+	}
+	return out;
+}
+
+/**
  * Turn an arbitrary stream title into something every filesystem accepts, with
  * accents folded away so the name stays portable across systems and shells.
  * `fallback` stands in for a name that comes out empty or reserved (CON, NUL…).
+ *
+ * The name is capped twice: at `maxLength` characters, as it always was, and
+ * at `maxBytes` of UTF-8, because file systems count bytes — a title in
+ * Japanese takes three a character and would otherwise come out too long to
+ * create. A name within both is exactly what it was before the byte cap.
  */
-export function sanitizeFilename(name, maxLength = 120, fallback = 'video') {
+export function sanitizeFilename(name, maxLength = 120, fallback = 'video', maxBytes = STEM_MAX_BYTES) {
 	let clean = trimEdges(stripIllegalChars(foldDiacritics(String(name ?? ''))).replace(/\s+/g, ' '), /[.\s]/).trim();
 
-	if (clean.length > maxLength) clean = clean.slice(0, maxLength).trim();
+	if (clean.length > maxLength) clean = sliceWhole(clean, maxLength).trim();
+	if (Buffer.byteLength(clean) > maxBytes) clean = trimEdges(truncateBytes(clean, maxBytes), /[.\s]/);
 	if (!clean || RESERVED_WINDOWS_NAMES.test(clean)) clean = fallback;
 
 	return clean;
@@ -94,7 +167,7 @@ export function normalizeTitle(title, maxLength = 90) {
 	).trim();
 
 	if (clean.length > maxLength) {
-		const cut = clean.slice(0, maxLength);
+		const cut = sliceWhole(clean, maxLength);
 		// Only back off to the previous space when the cut lands mid-word.
 		const lastSpace = cut.lastIndexOf(' ');
 		const endsOnWord = clean[maxLength] === ' ';

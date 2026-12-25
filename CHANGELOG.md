@@ -35,6 +35,22 @@
   finish. That second failure now removes the pieces, and says so, so the run
   after fetches them afresh.
 
+- **Long titles in Japanese, Chinese or other multi-byte scripts can be
+  saved.** File names were capped at 120 characters, but file systems allow
+  255 *bytes*, and a CJK character takes three: such a name, with
+  `.mp4.part.state` on the end, could come out too long to create. Names are
+  now capped in UTF-8 bytes as well, leaving room for every suffix that may
+  still be added — ` [<id>]`, ` (2)`, ` - part 03` and the resume file. The
+  cut falls between whole characters and, where the runtime can tell, whole
+  graphemes, so a flag or a family emoji is never halved. A chapter title in a
+  `--split chapters` part name gets whatever bytes are left. Every name that
+  fit with all those suffixes is byte-for-byte what it was, so partial
+  downloads and registers on disk are still found; only names that could fail
+  to save change.
+- **A name cut at the character cap no longer ends in half an emoji.** An
+  emoji straddling the 120th character (or the title's 90th) was split, and the
+  name was saved with a replacement character; it is now dropped whole.
+
 ## 4.10.3
 
 - **Two VODs with the same name no longer overwrite each other.** A channel

@@ -202,11 +202,9 @@ before it becomes anything more than a line in this section.
 
 ## Known issues
 
-- **File names are capped in characters, not bytes.** A name is cut at 120
-  characters, but most file systems allow 255 *bytes*, and a title in Japanese
-  or Chinese takes three bytes a character: such a name, plus `.part.state`,
-  can come out too long to create. The cap should count UTF-8 bytes (and not
-  split a surrogate pair).
+- **Folding accents also strips emoji variation selectors.** Every combining
+  mark goes, U+FE0F included, so `❤️` in a title is saved as the plain-text
+  `❤`. Harmless, but the fold should only drop marks that sit on a letter.
 - **A name clash with files that name no video is handled as before.** Two
   VODs with the same channel, date and title are told apart by what the files
   already under the name say: the link in a finished MP4's metadata, the
