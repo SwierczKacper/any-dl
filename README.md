@@ -709,6 +709,11 @@ and after Ctrl+C:
   and the channel no longer shows as live, or nothing at all arrives for five
   minutes. Recording also stops while there is still room on the disk for the
   MP4, which needs about as much space again as the pieces.
+- **A lost connection is waited out, for a while.** While neither the playlist
+  nor the site answers, it keeps asking (and waits as long as a rate limit's
+  `Retry-After` says, up to a minute). After fifteen minutes of that it stops,
+  saves what it has and exits with code `75`, so an unattended recording does
+  not poll a dead network indefinitely.
 
 `--wait` checks once a minute until the channel goes live and then records, so
 it can be left running before a stream is due. Nothing is asked once it is in
@@ -1085,7 +1090,7 @@ to stderr.
 | --- | --- |
 | `0` | success; with `--live`, also a recording stopped with Ctrl+C, since the file is saved |
 | `1` | error (bad arguments, VOD unavailable, channel not live, ffmpeg failure, no target and no terminal to ask for one, …); with `--batch` or `--all`, at least one item failed |
-| `75` | stopped because the disk is full (`--split`), or nearly full (`--live`, which saves what it has first); free space and run it again |
+| `75` | stopped because the disk is full (`--split`), or nearly full (`--live`, which saves what it has first); free space and run it again. Also `--live` stopping after fifteen minutes without a connection, with what it had saved |
 | `130` | cancelled by the user (Ctrl+C, `q` in a picker, or "no" at a prompt); with `--batch` or `--all`, Ctrl+C part way; with `--live`, Ctrl+C while waiting or before anything was recorded |
 
 ---
@@ -1175,6 +1180,20 @@ served. Because the pieces are fetched here rather than by ffmpeg, a download ca
 stop and be resumed, one bad response costs one piece instead of the whole
 transfer, and `--from` picks the right pieces instead of reading through
 everything before them.
+
+A piece that fails is tried four times in all, a few seconds apart. A
+connection that goes silent for 30 seconds counts as a failure rather than
+something to wait on, an empty answer is not taken for a piece, and a server
+that answers `429` or `503` with a `Retry-After` of up to a minute is waited
+out for that long; one asking for longer fails the piece at once and says how
+long it asked for. When a piece cannot be had, the run stops with the reason
+(`the connection was refused`, `HTTP 404`, …) and what was fetched is kept for
+the next run. The playlist itself gets three tries on a server error or a
+dropped connection; a `404` or `403` there is an answer and ends the run at
+once. A file ffmpeg reads straight from its address (Facebook, clips) is given
+a 30-second read timeout so a silent connection reconnects, and a download
+that has written nothing for two minutes even so is stopped with an error
+rather than left waiting.
 
 The pieces come in one of two formats. Kick, and older Twitch VODs, serve
 MPEG-TS, where every piece stands alone and they join by appending. Since

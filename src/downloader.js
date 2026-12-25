@@ -22,6 +22,15 @@ import { UserFacingError } from './util.js';
 const DEFAULT_CONCURRENCY = 8;
 const ATTEMPTS = 4;
 const BACKOFF_MS = [500, 1500, 4000];
+// How long a request may go without a single byte arriving — headers or body —
+// before the attempt is abandoned and retried. Without it a connection that
+// simply stops sending (a CDN edge that hangs, a network that drops without a
+// reset) held a download, or an unattended --live recording, forever.
+const STALL_MS = 30_000;
+// A Retry-After up to this long is waited out. One asking for longer is taken
+// as "not now": the segment fails at once with the wait named, rather than the
+// run sitting silent for an hour.
+const MAX_RETRY_AFTER_MS = 60_000;
 const STATE_VERSION = 2;
 // A small file written repeatedly costs more than it saves; a crash loses at
 // most this much work, which is recovered by truncating to the recorded size.
@@ -33,7 +42,74 @@ const STATE_INTERVAL_MS = 2000;
 const FORMAT_TS = 'ts';
 const FORMAT_FMP4 = 'fmp4';
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Wait `ms`, or less if `signal` aborts first, so Ctrl+C is not held up by a back-off. */
+export const sleep = (ms, signal) =>
+	new Promise((resolve) => {
+		if (signal?.aborted) return resolve();
+		const timer = setTimeout(done, ms);
+		function done() {
+			clearTimeout(timer);
+			signal?.removeEventListener('abort', done);
+			resolve();
+		}
+		signal?.addEventListener('abort', done, { once: true });
+	});
+
+/**
+ * The timings above, overridable through the environment so the fault tests
+ * can run a stall or a back-off in milliseconds instead of minutes. Read on
+ * every call: a test sets them around a single download.
+ */
+export function timings() {
+	const number = (name, fallback) => {
+		const value = Number(process.env[name]);
+		return process.env[name] && Number.isFinite(value) && value >= 0 ? value : fallback;
+	};
+	const backoff = process.env.ANY_DL_RETRY_DELAYS_MS?.split(',').map(Number);
+	return {
+		stallMs: number('ANY_DL_STALL_TIMEOUT_MS', STALL_MS),
+		maxRetryAfterMs: number('ANY_DL_MAX_RETRY_AFTER_MS', MAX_RETRY_AFTER_MS),
+		backoffMs: backoff?.length && backoff.every((ms) => Number.isFinite(ms) && ms >= 0) ? backoff : BACKOFF_MS,
+	};
+}
+
+/**
+ * Retry-After as milliseconds: either a number of seconds or an HTTP date.
+ * Null when absent or unreadable. Exported for tests.
+ */
+export function retryAfterMs(value, now = Date.now()) {
+	if (value == null || value === '') return null;
+	const text = String(value).trim();
+	if (/^\d+(\.\d+)?$/.test(text)) return Math.round(Number(text) * 1000);
+	const at = Date.parse(text);
+	return Number.isFinite(at) ? Math.max(0, at - now) : null;
+}
+
+/**
+ * What went wrong with a request, in words. fetch reports most network failures
+ * as a bare "fetch failed" or "terminated" with the real reason one level down,
+ * and "Could not fetch part 3 of 900: fetch failed" tells nobody anything.
+ */
+export function describeFailure(error) {
+	if (error?.status) return error.message;
+	const cause = error?.cause;
+	const code = cause?.code ?? error?.code;
+	const known = {
+		ECONNREFUSED: 'the connection was refused',
+		ECONNRESET: 'the connection was reset',
+		ENOTFOUND: 'the host could not be found',
+		EAI_AGAIN: 'the host could not be looked up',
+		ETIMEDOUT: 'the connection timed out',
+		EHOSTUNREACH: 'the host is unreachable',
+		ENETUNREACH: 'the network is unreachable',
+		UND_ERR_SOCKET: 'the connection dropped part way through',
+		UND_ERR_CONNECT_TIMEOUT: 'the connection timed out',
+	};
+	if (known[code]) return known[code];
+	if (/^HPE_/.test(code ?? '')) return 'the server sent something that is not HTTP';
+	if (cause?.message && error.message === 'fetch failed') return cause.message;
+	return error?.message ?? String(error);
+}
 
 async function startsWith(file, expected) {
 	const handle = await open(file, 'r');
@@ -73,26 +149,62 @@ export async function fetchSegment(url, signal, onBytes, byteRange = null) {
 	const headers = { 'User-Agent': USER_AGENT };
 	if (byteRange) headers.Range = `bytes=${byteRange.offset}-${byteRange.offset + byteRange.length - 1}`;
 
+	const { stallMs, maxRetryAfterMs, backoffMs } = timings();
+
 	for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
 		if (signal?.aborted) throw new Error('aborted');
 
+		// Each attempt has its own controller: the caller's signal (Ctrl+C) aborts
+		// it, and so does a stall. Joined by hand rather than with AbortSignal.any,
+		// which the oldest supported Node lacks, and unhooked after every attempt
+		// so a download of thousands of segments does not pile up listeners.
+		const controller = new AbortController();
+		const forward = () => controller.abort();
+		signal?.addEventListener('abort', forward, { once: true });
+		let stalled = false;
+		let stallTimer = null;
+		const touch = () => {
+			clearTimeout(stallTimer);
+			stallTimer = setTimeout(() => {
+				stalled = true;
+				controller.abort();
+			}, stallMs);
+		};
+
 		let received = 0;
+		let wait = backoffMs[Math.min(attempt, backoffMs.length - 1)] ?? 0;
 		try {
-			const response = await fetch(url, { headers, signal });
+			touch();
+			const response = await fetch(url, { headers, signal: controller.signal });
 			if (!response.ok) {
+				// Drain nothing: the body of an error page is not worth the bytes.
+				response.body?.cancel().catch(() => {});
 				const error = new Error(`HTTP ${response.status}`);
 				error.status = response.status;
+				const asked = retryAfterMs(response.headers.get('retry-after'));
+				if (asked != null && [429, 503].includes(response.status)) {
+					if (asked > maxRetryAfterMs) {
+						error.message = `HTTP ${response.status}, asked to wait ${Math.ceil(asked / 1000)} s before trying again`;
+						error.final = true;
+					}
+					wait = Math.max(wait, asked);
+				}
 				throw error;
 			}
 
 			const chunks = [];
 			for await (const chunk of response.body) {
+				touch();
 				chunks.push(chunk);
 				received += chunk.length;
 				onBytes?.(chunk.length);
 			}
 
 			const body = Buffer.concat(chunks);
+			// A segment is never legitimately empty: a 200 with no body is a CDN
+			// hiccup, and written as it is it would be a hole in the video that
+			// only the length check after the remux might notice.
+			if (body.length === 0 && !(byteRange && byteRange.length === 0)) throw new Error('the server sent an empty segment');
 			if (!byteRange) return body;
 			// A server that ignores Range answers 200 with the whole file; the slice
 			// is then cut here. Anything shorter than asked for is a failed attempt.
@@ -104,12 +216,18 @@ export async function fetchSegment(url, signal, onBytes, byteRange = null) {
 		} catch (error) {
 			onBytes?.(-received);
 			if (signal?.aborted) throw error;
-			lastError = error;
-			if (attempt < ATTEMPTS - 1) await sleep(BACKOFF_MS[attempt]);
+			lastError = stalled ? new Error(`nothing arrived for ${stallMs >= 1000 ? `${Math.round(stallMs / 1000)} s` : `${stallMs} ms`}`) : error;
+			if (lastError.final) break;
+			if (attempt < ATTEMPTS - 1) await sleep(wait, signal);
+		} finally {
+			clearTimeout(stallTimer);
+			signal?.removeEventListener('abort', forward);
 		}
 	}
 
-	throw lastError;
+	const failure = new Error(describeFailure(lastError));
+	if (lastError?.status) failure.status = lastError.status;
+	throw failure;
 }
 
 /** Ordering gate: a segment waits here until every earlier one has been written. */

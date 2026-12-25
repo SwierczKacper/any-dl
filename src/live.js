@@ -1,5 +1,5 @@
 import { open, readFile, rm, stat, truncate, writeFile } from 'node:fs/promises';
-import { fetchSegment as defaultFetchSegment, writeFailure } from './downloader.js';
+import { fetchSegment as defaultFetchSegment, retryAfterMs, writeFailure } from './downloader.js';
 import { parseAttributes } from './hls.js';
 import { getText as defaultGetText } from './http.js';
 import { parseMap, sameMap } from './segments.js';
@@ -204,6 +204,14 @@ export function createLiveTracker({ lastLiveSeq = null, lastPdt = null } = {}) {
 	let lastSeq = null;
 	let liveSeq = lastLiveSeq;
 	let pdtEnd = lastPdt;
+	// Segment URLs seen from this playlist session. They tell a media sequence
+	// that steps back because a load-balanced CDN answered from an edge a few
+	// seconds behind the last one (nothing new) from a genuinely new session, and
+	// are the last resort against repeats when a playlist has neither broadcast
+	// numbering nor dates. Cleared by newSession(): a playlist asked for afresh
+	// may reuse names.
+	let seen = new Set();
+	const SEEN_LIMIT = 512;
 
 	function isNew(segment) {
 		if (lastSeq != null) {
@@ -216,27 +224,46 @@ export function createLiveTracker({ lastLiveSeq = null, lastPdt = null } = {}) {
 		// durations to the frame, so the end of one and the start of the next do
 		// not quite meet.
 		if (pdtEnd != null && segment.pdt != null) return segment.pdt + segment.seconds * 500 > pdtEnd;
-		return true;
+		return !seen.has(segment.url);
 	}
 
 	return {
 		/** A new playlist session: its media sequence says nothing about the last one's. */
 		newSession() {
 			lastSeq = null;
+			seen = new Set();
 		},
 
 		take(playlist) {
 			const { segments } = playlist;
 			if (segments.length === 0) return { fresh: [], adverts: [], missedSeconds: 0, changed: false };
 
-			// A sequence that went backwards is a new session, whatever the caller thinks.
-			if (lastSeq != null && segments.at(-1).seq < lastSeq) lastSeq = null;
+			if (lastSeq != null && segments.at(-1).seq < lastSeq) {
+				// Every segment already seen: a lagging edge serving an older copy of
+				// this same playlist. Nothing in it is new, and the sequence it has
+				// reached is not this one's — counting from it would write the
+				// segments between the two again once the playlist moves on.
+				if (segments.every((segment) => seen.has(segment.url))) {
+					return { fresh: [], adverts: [], missedSeconds: 0, changed: false };
+				}
+				// Otherwise a sequence that went backwards is a new session, whatever
+				// the caller thinks.
+				lastSeq = null;
+			}
 
 			const sameSession = lastSeq != null;
 			const firstSeq = segments[0].seq;
 			const added = segments.filter(isNew);
 			const fresh = added.filter((segment) => !segment.advert);
 			const adverts = added.filter((segment) => segment.advert);
+			for (const segment of segments) {
+				seen.delete(segment.url);
+				seen.add(segment.url);
+			}
+			for (const url of seen) {
+				if (seen.size <= SEEN_LIMIT) break;
+				seen.delete(url);
+			}
 
 			// What slipped past unseen. Within a session the media sequence says it
 			// exactly; across sessions only the broadcast's own numbering can.
@@ -311,6 +338,14 @@ export async function discardLivePartial(target) {
 
 const STALL_SECONDS = 60;
 const MAX_QUIET_SECONDS = 300;
+// Nothing new, and the site itself cannot be asked whether the broadcast is
+// still on, for this long: the network is gone. Long enough to ride out a
+// router restart or a laptop changing networks, short enough that a recording
+// left unattended does not poll an unreachable host until someone notices.
+const MAX_UNREACHABLE_SECONDS = 900;
+// The longest a Retry-After on the playlist is honoured for; a live playlist
+// asking for more would be past the window by the time it was asked again.
+const MAX_RETRY_AFTER_SECONDS = 60;
 // Kept free so the MP4 can still be written beside the pieces once recording stops.
 const DISK_MARGIN_BYTES = 256 * 1024 * 1024;
 
@@ -370,7 +405,7 @@ async function startsWith(file, expected) {
  * can remux — whether this returns normally or the process is killed.
  *
  * Resolves `{ bytes, seconds, segments, advertSeconds, missedSeconds, reason }`,
- * `reason` being ended, interrupted, stalled, disk or format.
+ * `reason` being ended, interrupted, stalled, unreachable, disk or format.
  */
 export async function recordLive({
 	playlistUrl,
@@ -500,6 +535,7 @@ export async function recordLive({
 	let reopenedToNothing = false;
 	let gone = false;
 	let failures = 0;
+	let askAfter = null;
 	let reason = 'ended';
 
 	const heartbeat = setInterval(report, 500);
@@ -512,6 +548,7 @@ export async function recordLive({
 				text = await getText(url, { timeout: 10_000, signal });
 				failures = 0;
 				gone = false;
+				askAfter = null;
 			} catch (error) {
 				// Ctrl+C lands here as often as anywhere: the request is cut short.
 				if (signal?.aborted) break;
@@ -522,6 +559,10 @@ export async function recordLive({
 				// again can tell which. Anything else — a timeout, a dropped
 				// connection — is worth simply trying again.
 				gone = [403, 404, 410].includes(error.status);
+				// A 429 or 503 that says how long to back off is listened to, within
+				// reason: hammering a rate limit only extends it.
+				const asked = [429, 503].includes(error.status) ? retryAfterMs(error.retryAfter) : null;
+				askAfter = asked == null ? null : Math.min(asked / 1000, MAX_RETRY_AFTER_SECONDS);
 			}
 
 			// Parsed outside the try: a playlist this cannot read (encrypted, say)
@@ -577,6 +618,13 @@ export async function recordLive({
 					next = await reopen();
 				} catch {
 					next = undefined; // could not ask: the next round tries again
+					// ...but not for ever. Neither the playlist nor the site has had
+					// anything to say for a quarter of an hour: the network is down,
+					// and what was recorded is better saved than left waiting.
+					if (quiet > MAX_UNREACHABLE_SECONDS) {
+						reason = 'unreachable';
+						break;
+					}
 				}
 				if (next === null) {
 					reason = 'ended';
@@ -598,7 +646,7 @@ export async function recordLive({
 				}
 			}
 
-			const delay = playlist ? pollDelaySeconds(playlist, changed) : Math.min(2 * failures, 10);
+			const delay = playlist ? pollDelaySeconds(playlist, changed) : Math.max(Math.min(2 * failures, 10), askAfter ?? 0);
 			await wait(delay * 1000, signal);
 		}
 		if (signal?.aborted) reason = 'interrupted';
