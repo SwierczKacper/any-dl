@@ -50,7 +50,7 @@
   },
   "scripts": {
     "start": "node bin/any-dl.js",
-    "test": "node --test",
+    "test": "node scripts/run-tests.mjs",
     "smoke": "node scripts/live-smoke.mjs"
   },
   "optionalDependencies": {
