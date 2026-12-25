@@ -1,25 +1,7 @@
 # Changelog
 
-## 4.10.1
+## Unreleased
 
-- **Ctrl+C while combining, or a remux that comes out short, no longer costs
-  the whole fetch.** The record of which pieces are on disk was dropped as soon
-  as the last one arrived, before the MP4 existed, so the next run fetched the
-  range again although the pieces were all there. It is now kept until the MP4
-  is written and checked, and the next run goes straight to combining. The
-  record still only ever names data the pieces file holds, and a record left by
-  a different download still does not match.
-- **On Node 18.0-18.16 a request that can be interrupted has a timeout
-  again.** Joining the timeout with the Ctrl+C signal needs `AbortSignal.any`,
-  which arrived in 18.17; without it the timeout was dropped, so an unattended
-  `--live` recording whose playlist request hung waited indefinitely. The two
-  are now joined by hand there, covering the body as well as the headers, and
-  the listener is taken off the long-lived Ctrl+C signal after each request.
-- **The projected size is no longer nonsense for the first second of
-  combining.** ffmpeg first reports the 48-byte container header while the
-  position is already moving, and extrapolating from it gave totals like
-  "~763 B". The bar now keeps the playlist's estimate until the written size
-  has grown past that first report.
 - **A connection that goes silent no longer hangs the download.** A piece
   whose server stopped sending — before the headers or part way through the
   body — was waited on for ever, with `--connections` or `--live` as much as
@@ -54,6 +36,26 @@
   load-balanced CDN answers from an edge a few seconds behind the last one and
   the playlist carries neither broadcast numbering nor dates.
 
+## 4.10.1
+
+- **Ctrl+C while combining, or a remux that comes out short, no longer costs
+  the whole fetch.** The record of which pieces are on disk was dropped as soon
+  as the last one arrived, before the MP4 existed, so the next run fetched the
+  range again although the pieces were all there. It is now kept until the MP4
+  is written and checked, and the next run goes straight to combining. The
+  record still only ever names data the pieces file holds, and a record left by
+  a different download still does not match.
+- **On Node 18.0-18.16 a request that can be interrupted has a timeout
+  again.** Joining the timeout with the Ctrl+C signal needs `AbortSignal.any`,
+  which arrived in 18.17; without it the timeout was dropped, so an unattended
+  `--live` recording whose playlist request hung waited indefinitely. The two
+  are now joined by hand there, covering the body as well as the headers, and
+  the listener is taken off the long-lived Ctrl+C signal after each request.
+- **The projected size is no longer nonsense for the first second of
+  combining.** ffmpeg first reports the 48-byte container header while the
+  position is already moving, and extrapolating from it gave totals like
+  "~763 B". The bar now keeps the playlist's estimate until the written size
+  has grown past that first report.
 Security fixes, none of which needs anything changed on your side:
 
 - **bash completion could run a file name as a command.** The channels offered
