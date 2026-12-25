@@ -27,6 +27,11 @@
 //   garbage      answer with bytes that are not HTTP at all, then close
 //   hold         keep the request open until site.release(path) is called
 //   ignoreRange  answer a Range request with the whole body and a 200
+//   declare      announce this Content-Length instead of the real one, send
+//                the body, then nothing more (a client should refuse up front)
+//   endless      send the body (or 64 KB of filler) over and over, chunked
+//                with no Content-Length, until the client hangs up; what went
+//                out is counted in site.sent(path)
 //   handle       (request, response) => void, for anything else
 import { createServer } from 'node:http';
 import net from 'node:net';
@@ -40,6 +45,7 @@ export async function startFaultServer(routes = {}) {
 	const held = new Map();
 	const sockets = new Set();
 	const timers = new Set();
+	const sentBytes = new Map();
 
 	const later = (ms, fn) => {
 		const timer = setTimeout(() => {
@@ -78,7 +84,7 @@ export async function startFaultServer(routes = {}) {
 		}
 
 		let body = fault.body ?? contentOf(path);
-		if (body == null && fault.status == null) {
+		if (body == null && fault.status == null && !fault.endless) {
 			response.writeHead(404);
 			return response.end();
 		}
@@ -95,6 +101,28 @@ export async function startFaultServer(routes = {}) {
 			headers['Content-Range'] = `bytes ${start}-${end}/${body.length}`;
 			body = body.subarray(start, end + 1);
 			status = 206;
+		}
+
+		if (fault.endless) {
+			const chunk = body.length > 0 ? body : Buffer.alloc(64 * 1024, 'x');
+			delete headers['Content-Length'];
+			response.writeHead(status, headers);
+			const pump = () => {
+				while (!response.destroyed && !response.writableEnded) {
+					sentBytes.set(path, (sentBytes.get(path) ?? 0) + chunk.length);
+					if (!response.write(chunk)) return response.once('drain', pump);
+				}
+				return undefined;
+			};
+			response.on('error', () => {});
+			pump();
+			return undefined;
+		}
+
+		if (fault.declare != null) {
+			response.writeHead(status, { ...headers, 'Content-Length': fault.declare });
+			response.write(body);
+			return undefined; // and nothing more
 		}
 
 		if (fault.extra != null) {
@@ -160,6 +188,8 @@ export async function startFaultServer(routes = {}) {
 		},
 		hits,
 		log,
+		/** Body bytes handed to the socket for a path by `endless`. */
+		sent: (path) => sentBytes.get(path) ?? 0,
 		release(path) {
 			held.get(path)?.();
 			held.delete(path);

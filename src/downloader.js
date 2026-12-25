@@ -1,6 +1,6 @@
 import { createWriteStream } from 'node:fs';
 import { open, rm, stat, writeFile, readFile, truncate } from 'node:fs/promises';
-import { USER_AGENT } from './http.js';
+import { bodyLimit, declaredLength, oversizeMessage, USER_AGENT } from './http.js';
 import { UserFacingError } from './util.js';
 
 /**
@@ -151,6 +151,15 @@ export async function fetchSegment(url, signal, onBytes, byteRange = null) {
 
 	const { stallMs, maxRetryAfterMs, backoffMs } = timings();
 
+	// A segment is held in memory until every earlier one is written, so its size
+	// is capped. Going over is not something a retry fixes: the server announced
+	// or sent that much on purpose, or is broken in a way that will not pass.
+	const limit = bodyLimit('segment');
+	const tooBig = (declared = null) => Object.assign(new Error(`the server ${oversizeMessage('segment', limit, declared)}`), { final: true });
+	if (byteRange && byteRange.length > limit) {
+		throw new Error(`the playlist asks for a ${Math.round(byteRange.length / 1024 / 1024)} MB piece, over the ${Math.round(limit / 1024 / 1024)} MB limit for a video segment`);
+	}
+
 	for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
 		if (signal?.aborted) throw new Error('aborted');
 
@@ -192,27 +201,52 @@ export async function fetchSegment(url, signal, onBytes, byteRange = null) {
 				throw error;
 			}
 
-			const chunks = [];
-			for await (const chunk of response.body) {
-				touch();
-				chunks.push(chunk);
-				received += chunk.length;
-				onBytes?.(chunk.length);
+			// A server that ignores Range answers 200 with the whole file, which may be
+			// the whole video. Only the asked-for window of it is kept, and reading
+			// stops once that has arrived, so such a server costs the bytes up to the
+			// end of the piece and never more memory than the piece itself.
+			const window = byteRange && response.status !== 206 ? byteRange : null;
+			const declared = declaredLength(response);
+			if (!window && declared != null && declared > limit) {
+				response.body?.cancel().catch(() => {});
+				throw tooBig(declared);
 			}
 
-			const body = Buffer.concat(chunks);
+			const chunks = [];
+			let kept = 0;
+			let position = 0;
+			for await (const chunk of response.body ?? []) {
+				touch();
+				received += chunk.length;
+				onBytes?.(chunk.length);
+				if (window) {
+					const from = Math.max(window.offset - position, 0);
+					const to = Math.min(window.offset + window.length - position, chunk.length);
+					position += chunk.length;
+					if (to > from) {
+						chunks.push(chunk.subarray(from, to));
+						kept += to - from;
+					}
+					if (kept >= window.length) break;
+					continue;
+				}
+				kept += chunk.length;
+				// Leaving the loop cancels the body, which closes the connection.
+				if (kept > limit) throw tooBig();
+				chunks.push(chunk);
+			}
+
+			const body = Buffer.concat(chunks, kept);
 			// A segment is never legitimately empty: a 200 with no body is a CDN
 			// hiccup, and written as it is it would be a hole in the video that
 			// only the length check after the remux might notice.
 			if (body.length === 0 && !(byteRange && byteRange.length === 0)) throw new Error('the server sent an empty segment');
 			if (!byteRange) return body;
-			// A server that ignores Range answers 200 with the whole file; the slice
-			// is then cut here. Anything shorter than asked for is a failed attempt.
-			const slice = response.status === 206 ? body : body.subarray(byteRange.offset, byteRange.offset + byteRange.length);
-			if (slice.length !== byteRange.length) {
-				throw new Error(`expected ${byteRange.length} bytes, got ${slice.length}`);
+			// Anything shorter than asked for is a failed attempt.
+			if (body.length !== byteRange.length) {
+				throw new Error(`expected ${byteRange.length} bytes, got ${body.length}`);
 			}
-			return slice;
+			return body;
 		} catch (error) {
 			onBytes?.(-received);
 			if (signal?.aborted) throw error;
