@@ -159,7 +159,7 @@ Environment
   ANY_DL_NO_HISTORY
                    set to 1 to stop remembering channels for Tab completion
   CHROME_PATH      path to a Chrome/Chromium binary (auto-detected otherwise)
-                   needed for Kick only; Twitch and Facebook use no browser
+                   used for Kick only, when it refuses a plain request
   FFMPEG_PATH      path to an ffmpeg binary (auto-detected otherwise)
 
 Examples

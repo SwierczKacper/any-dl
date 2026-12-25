@@ -44,8 +44,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # The runner image ships Chrome, which is what gets us past Cloudflare on
-      # Kick. Twitch needs no browser.
+      # The runner image ships Chrome, which is what gets us past Cloudflare
+      # when Kick refuses a plain request. Twitch needs no browser.
       - name: Show the browser in use
         run: google-chrome --version
 

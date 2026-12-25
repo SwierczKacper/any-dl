@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.11.0
+
+- **Kick channel listings no longer need Chrome.** `--list`, `--all`, `--clips`
+  and picking a VOD from a channel started a Chrome to look the channel up. The
+  same endpoint answers a plain request, so that is asked first — faster, and
+  it works on a machine with no browser at all. Chrome is still used, when
+  there is one, if Kick refuses the plain request.
+- **Without Chrome, a refusal by Kick says so** and suggests waiting, instead of
+  reporting that no browser is installed.
+
 ## 4.10.5
 
 - **File names in Japanese, Hindi, Thai and other scripts keep their marks.**
