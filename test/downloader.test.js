@@ -270,17 +270,27 @@ test('downloadSegments steps back to a boundary when the file is shorter than th
 	);
 });
 
-test('downloadSegments clears the state file once everything is written', async () => {
+test('downloadSegments keeps the record of a finished fetch, so a run stopped while combining needs no refetch', async () => {
+	let requests = 0;
 	await withServer(
 		(request, response) => {
+			requests += 1;
 			const index = Number(request.url.match(/(\d+)\.ts/)[1]);
 			response.end(bodyFor(index));
 		},
 		async ({ base, directory }) => {
 			const target = join(directory, 'out.ts');
-			await downloadSegments({ segments: makeSegments(base, 3), target, concurrency: 2 });
+			const segments = makeSegments(base, 3);
+			await downloadSegments({ segments, target, concurrency: 2 });
 
-			await assert.rejects(() => stat(`${target}.state`), { code: 'ENOENT' });
+			const state = JSON.parse(await readFile(`${target}.state`, 'utf8'));
+			assert.deepEqual(state.offsets, [64, 128, 192], 'every segment, and nothing past the file');
+			assert.equal(requests, 3);
+
+			const again = await downloadSegments({ segments, target, concurrency: 2 });
+			assert.equal(requests, 3, 'nothing fetched the second time');
+			assert.deepEqual(again, { bytes: 192, seconds: 30, completed: 3, interrupted: false, resumedFrom: 3 });
+			assert.equal((await stat(target)).size, 192);
 		}
 	);
 });
@@ -547,8 +557,10 @@ test('downloadSegments still resumes a TS partial recorded before formats were t
 
 			assert.equal(result.resumedFrom, 2);
 			assert.deepEqual(requests.sort(), ['/2.ts', '/3.ts']);
-			const state = await readFile(`${target}.state`, 'utf8').catch(() => null);
-			assert.equal(state, null);
+			// Rewritten in the current shape, ready for the remux that follows.
+			const state = JSON.parse(await readFile(`${target}.state`, 'utf8'));
+			assert.equal(state.format, 'ts');
+			assert.deepEqual(state.offsets, [64, 128, 192, 256]);
 		}
 	);
 });

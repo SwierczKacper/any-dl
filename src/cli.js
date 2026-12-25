@@ -55,6 +55,7 @@ import {
 	formatLiveProgress,
 	formatProgress,
 	info,
+	makeSizeProjector,
 	success,
 	warn,
 } from './ui.js';
@@ -379,8 +380,15 @@ function makeProgressReporter({ mode, totalSeconds, estimatedBytes, event = 'pro
 		painted = 0;
 	};
 
+	// Once underway, extrapolating from what has actually arrived beats the
+	// playlist's advertised bitrate, which is a peak figure.
+	const project = makeSizeProjector(estimatedBytes);
+
 	return {
 		onProgress: (stats) => {
+			// Before the repaint throttle, so the first size reported is seen even
+			// when it is not painted.
+			const projected = project(stats);
 			const now = Date.now();
 			if (now - lastPaint < 200) return;
 
@@ -393,10 +401,6 @@ function makeProgressReporter({ mode, totalSeconds, estimatedBytes, event = 'pro
 			lastBytes = stats.bytes;
 			lastSampleAt = now;
 			lastPaint = now;
-
-			// Once underway, extrapolating from what has actually arrived beats the
-			// playlist's advertised bitrate, which is a peak figure.
-			const projected = stats.ratio > 0.02 && stats.bytes > 0 ? stats.bytes / stats.ratio : estimatedBytes;
 
 			const lines = formatProgress({
 				ratio: stats.ratio,

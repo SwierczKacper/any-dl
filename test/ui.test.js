@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { formatLiveProgress, formatProgress, formatRate } from '../src/ui.js';
+import { formatLiveProgress, formatProgress, formatRate, makeSizeProjector } from '../src/ui.js';
 
 test('formatRate renders bytes per second', () => {
 	assert.equal(formatRate(38_200_000), '36.4 MB/s');
@@ -84,4 +84,24 @@ test('formatLiveProgress mentions adverts and gaps only once there are any, and 
 	const narrow = formatLiveProgress({ seconds: 75, bytes: 5e6, rate: 2e5, advertSeconds: 30, missedSeconds: 4, width: 40 })[0];
 	assert.ok(!narrow.includes('missed'));
 	assert.match(narrow, /00:01:15/);
+});
+
+test('the projected size waits for the output to grow past its header before extrapolating', () => {
+	const estimate = 11_921_794;
+	const project = makeSizeProjector(estimate);
+	// Combining, as ffmpeg reports it: the position moves while the size is still
+	// the 48-byte header the muxer wrote first. 48 / 0.063 is "~763 B".
+	assert.equal(project({ bytes: 48, ratio: 0.063 }), estimate);
+	assert.equal(project({ bytes: 48, ratio: 0.1 }), estimate);
+	// The first real flush: from here the written size is the better guide.
+	assert.equal(project({ bytes: 2_000_000, ratio: 0.2 }), 10_000_000);
+});
+
+test('the projected size still ignores the first 2%, and has no zero to grow from', () => {
+	const project = makeSizeProjector(5_000);
+	assert.equal(project({ bytes: 0, ratio: 0.5 }), 5_000, 'nothing written yet');
+	assert.equal(project({ bytes: 100, ratio: 0.01 }), 5_000);
+	assert.equal(project({ bytes: 200, ratio: 0.015 }), 5_000, 'grown, but too early to tell');
+	assert.equal(project({ bytes: 1_000, ratio: 0.1 }), 10_000);
+	assert.equal(makeSizeProjector(null)({ bytes: 48, ratio: 0.5 }), null, 'no estimate either: none shown');
 });

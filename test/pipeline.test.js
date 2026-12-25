@@ -235,7 +235,7 @@ test('a remux that comes out short is refused and the pieces are kept', { skip: 
 	});
 });
 
-test.todo('after a short remux, the next run finishes from the kept pieces without fetching them again', { skip: SKIP }, async () => {
+test('after a short remux, the next run finishes from the kept pieces without fetching them again', { skip: SKIP }, async () => {
 	await withSite(async (site) => {
 		process.env.FAKE_FFMPEG_SECONDS = '10';
 		await assert.rejects(downloadMedia(vod(site.base), provider, site.options(), { from: null, to: null }));
@@ -245,6 +245,34 @@ test.todo('after a short remux, the next run finishes from the kept pieces witho
 		const result = await downloadMedia(vod(site.base), provider, site.options(), { from: null, to: null });
 		assert.equal(result.code, 0);
 		assert.equal(site.segmentRequests().length, before, 'every segment was already on disk');
+		assert.deepEqual(readFileSync(join(site.dir, OUTPUT)), wholeVideo());
+		assert.deepEqual(site.files(), [OUTPUT], 'the pieces and their record go once the MP4 is written');
+	});
+});
+
+test('Ctrl+C while combining keeps the record, and the next run goes straight to combining', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		process.env.FAKE_FFMPEG_MODE = 'hang';
+		const listeners = process.listeners('SIGINT');
+		const first = downloadMedia(vod(site.base), provider, site.options(), { from: null, to: null });
+		// The stand-in logs its arguments as it starts; by then every segment is in.
+		while (site.ffmpegCalls().length === 0) await new Promise((resolve) => setTimeout(resolve, 20));
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		pressCtrlC(listeners);
+		const stopped = await first;
+
+		assert.equal(stopped.code, 130);
+		assert.deepEqual(site.files(), [`${OUTPUT}.part`, `${OUTPUT}.part.state`], 'no half-written MP4, pieces and record kept');
+		const state = JSON.parse(readFileSync(join(site.dir, `${OUTPUT}.part.state`), 'utf8'));
+		assert.deepEqual(state.offsets, [64, 128, 192, 256, 320, 384], 'the record names exactly what the pieces hold');
+
+		delete process.env.FAKE_FFMPEG_MODE;
+		site.requests.length = 0;
+		const resumed = await downloadMedia(vod(site.base), provider, site.options(), { from: null, to: null });
+		assert.equal(resumed.code, 0);
+		assert.deepEqual(site.segmentRequests(), [], 'nothing fetched again');
+		assert.deepEqual(readFileSync(join(site.dir, OUTPUT)), wholeVideo());
+		assert.deepEqual(site.files(), [OUTPUT]);
 	});
 });
 

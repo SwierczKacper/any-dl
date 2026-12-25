@@ -88,6 +88,27 @@ export function formatLiveProgress({ seconds, bytes, rate, advertSeconds = 0, mi
 	return [join()];
 }
 
+/**
+ * The expected final size, for one progress display: extrapolated from what has
+ * been written once that is worth extrapolating from, the playlist's estimate
+ * until then.
+ *
+ * Two things have to be true first. The position must be past the first 2%,
+ * or a few bytes over a sliver of time projects anything at all. And the size
+ * must have grown past the first one reported: ffmpeg reports the output's
+ * size only as its muxer flushes, so while combining it first says 48 bytes —
+ * the container header — with the position already moving, and dividing that
+ * by the ratio once gave a total of "~763 B".
+ */
+export function makeSizeProjector(estimatedBytes) {
+	let first = null;
+	return ({ bytes, ratio }) => {
+		if (bytes > 0) first ??= bytes;
+		const grown = first != null && bytes > first;
+		return ratio > 0.02 && grown ? bytes / ratio : estimatedBytes;
+	};
+}
+
 export function formatProgress({ ratio, seconds, totalSeconds, bytes, totalBytes, rate, speed, width = 80 }) {
 	const percent = ratio != null ? `${(ratio * 100).toFixed(1)}%` : '';
 	const remaining = ratio != null && ratio > 0 && speed > 0 ? (seconds / ratio - seconds) / speed : null;
