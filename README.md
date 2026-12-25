@@ -1599,7 +1599,10 @@ that holds the file. Use `--output` if you really want two copies.
 
 As a second net, the assembled file is measured against the pieces it was built
 from — a result materially shorter than its input is reported as a failure, and
-the pieces are kept so the next run can finish the job.
+the pieces are kept so the next run can finish the job. If that next run finds
+every piece still there and the result comes out short again, the pieces
+themselves are at fault: they are removed, so the run after fetches them afresh
+instead of combining the same short pieces every time.
 
 **Does `--connections` make it faster?**
 Sometimes, and less than you would hope. On a fast line one connection already

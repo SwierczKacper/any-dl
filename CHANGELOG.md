@@ -17,6 +17,23 @@
   file.** For fragmented MP4 addressed by byte ranges, a server that answered
   with the full file had all of it read into memory to cut one piece out; only
   the piece is kept now, and reading stops once it has arrived.
+- **An interrupted download is no longer started over under a new name
+  because of another video whose title ends in "- part 2".** Files named like
+  `--split` parts of a name (`<name> - part 2.mp4`) were taken as parts of it
+  by their name alone. A second stream of the same day titled
+  `<title> - part 2`, saved whole, therefore looked like a part of the first
+  one belonging to another video, and re-running the first one moved it to
+  `… [<id>].mp4`: its unfinished download, or its `--split` register, was
+  left behind and everything was fetched again. A file now counts as a part
+  only when its name has the part number as `--split` writes it and its
+  metadata title says which part it is.
+- **Pieces that combine short twice in a row are fetched again.** Since
+  4.10.1 the record of a finished fetch is kept until the MP4 is written, so a
+  remux that came out short is retried from the same pieces. When the pieces
+  were all there and it came out short anyway, every later run combined them
+  again and failed the same way, with a hint promising the next run would
+  finish. That second failure now removes the pieces, and says so, so the run
+  after fetches them afresh.
 
 ## 4.10.3
 

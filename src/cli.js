@@ -535,9 +535,20 @@ async function downloadStream({
 	const expected = (from != null || to != null) && sliceSeconds > 0 ? Math.min(sliceSeconds, available) : available;
 
 	if (remuxFellShort(result.seconds, expected)) {
+		rmSync(outputPath, { force: true });
+		// Every piece was already on disk when this run started, and the file
+		// reached every offset its record names — nothing was cut off, the pieces
+		// themselves hold less than the playlist says. Kept, every later run would
+		// combine them again and fail the same way, so they go.
+		if (fetched.resumedFrom >= wanted.length) {
+			await discardPartial(partPath);
+			throw new UserFacingError(
+				`Combining produced ${formatDuration(result.seconds)} of video out of ${formatDuration(expected)} of segments, again.`,
+				'The pieces were removed, so running the same command again has them fetched again.'
+			);
+		}
 		// The pieces stay: they are a valid prefix, so the next run carries on from
 		// where this one got to instead of fetching the range again.
-		rmSync(outputPath, { force: true });
 		throw new UserFacingError(
 			`Combining produced ${formatDuration(result.seconds)} of video out of ${formatDuration(expected)} of segments.`,
 			'The pieces are kept, so running the same command again finishes the job. If another copy of this download is running, stop that first.'

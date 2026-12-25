@@ -17,6 +17,7 @@ import {
 	templateUses,
 	validateTemplate,
 } from '../src/naming.js';
+import { readMp4Tags } from '../src/mp4tags.js';
 import { partFilename, registryPath } from '../src/parts.js';
 import { PROVIDERS } from '../src/providers/index.js';
 import { UserFacingError } from '../src/util.js';
@@ -296,8 +297,12 @@ test('claimName reads the owner off an unfinished download and off parts whose r
 	});
 	withDir((dir) => {
 		copyFileSync(join(FIXTURE_DIR, 'moov-at-end.mp4'), join(dir, partFilename(NAME, 2, 3)));
-		assert.equal(claim(dir, '999'), OTHER_NAME);
-		assert.equal(claim(dir, TAGGED_ID), NAME);
+		// A part is titled as one; the fixture's own title is not.
+		const asPart = (file) => ({ ...readMp4Tags(file), title: 'Same title (part 2/3)' });
+		const claimPart = (id) => claimName(dir, NAME, identity(id), { providers: PROVIDERS, readTags: asPart });
+		assert.equal(claimPart('999'), OTHER_NAME);
+		assert.equal(claimPart(TAGGED_ID), NAME);
+		assert.equal(claim(dir, '999'), NAME, 'a file named like a part but not titled as one names nobody');
 	});
 });
 
@@ -308,5 +313,19 @@ test('claimName keeps an item on its id name once it has files there', () => {
 		writeFileSync(registryPath(join(dir, OTHER_NAME)), register({ signature: 'twitch:999:1080p60:0:7200', item: 'twitch:vod:999' }));
 		assert.equal(claim(dir, '999'), OTHER_NAME);
 		assert.equal(claim(dir, TAGGED_ID), NAME);
+	});
+});
+
+test('claimName is not misled by another item whose own title ends in "- part N"', () => {
+	withDir((dir) => {
+		// The first item, interrupted: its partial and record hold the plain name.
+		writeFileSync(join(dir, `${NAME}.part`), 'x');
+		writeFileSync(join(dir, `${NAME}.part.state`), JSON.stringify({ version: 2, offsets: [1], item: 'twitch:vod:999' }));
+		// Meanwhile another stream that day, titled "Same title - part 2" (or
+		// "- part 02"), was saved whole under its own name. Neither is a --split
+		// part of the first: their tags carry no "(part n/m)".
+		copyFileSync(join(FIXTURE_DIR, 'faststart.mp4'), join(dir, 'somechannel - 2026-12-24 - Same title - part 2.mp4'));
+		copyFileSync(join(FIXTURE_DIR, 'faststart.mp4'), join(dir, 'somechannel - 2026-12-24 - Same title - part 02.mp4'));
+		assert.equal(claim(dir, '999'), NAME, 'a re-run of the first item resumes under its own name');
 	});
 });

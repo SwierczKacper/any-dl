@@ -215,6 +215,11 @@ before it becomes anything more than a line in this section.
   says nothing, so a single download still gets ` (2)`, a batch still skips it
   by name, and a different VOD with that name still discards such a partial
   instead of going to `[<id>]`.
+- **A Twitch channel with exactly 200 VODs is reported as having a gap.** The
+  newest and oldest pages are taken as whole only when they share a VOD, so
+  two pages that meet end to end without overlapping still warn about VODs
+  "between" them. `totalCount` runs a few above the real count, so it cannot
+  settle this on its own.
 
 If you hit something, please
 [report it](https://github.com/SwierczKacper/any-dl/issues/new/choose) — no site
