@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.10.3
 
 - **Two VODs with the same name no longer overwrite each other.** A channel
   that streams twice in a day under the same title gives both the same default
