@@ -137,14 +137,25 @@ function parseUrl(rawUrl) {
 
 /** Every `<script type="application/json">` block that parses, as objects. */
 export function pageJsonBlocks(html) {
+	// Found with indexOf rather than /<script …>([\s\S]*?)<\/script>/g, which
+	// from every opening tag without a closing one read to the end of the page:
+	// quadratic, and the page is the site's to shape.
+	const text = String(html);
 	const blocks = [];
-	const pattern = /<script type="application\/json"[^>]*>([\s\S]*?)<\/script>/g;
-	for (const match of String(html).matchAll(pattern)) {
+	let from = 0;
+	for (;;) {
+		const start = text.indexOf('<script type="application/json"', from);
+		if (start === -1) break;
+		const open = text.indexOf('>', start);
+		if (open === -1) break;
+		const close = text.indexOf('</script>', open);
+		if (close === -1) break;
 		try {
-			blocks.push(JSON.parse(match[1]));
+			blocks.push(JSON.parse(text.slice(open + 1, close)));
 		} catch {
 			// One malformed block is no reason to give up on the rest.
 		}
+		from = close + '</script>'.length;
 	}
 	return blocks;
 }
@@ -231,10 +242,16 @@ export function metaContent(html, name) {
 	return match ? decodeEntities(match[1]) : null;
 }
 
+// A reference past the last code point is what browsers show as U+FFFD; passed
+// to fromCodePoint as it is, it threw and ended the run with a stack trace.
+function codePoint(value) {
+	return Number.isInteger(value) && value <= 0x10ffff ? String.fromCodePoint(value) : '\uFFFD';
+}
+
 function decodeEntities(text) {
 	return text
-		.replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-		.replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number(dec)))
+		.replace(/&#x([0-9a-f]+);/gi, (_, hex) => codePoint(parseInt(hex, 16)))
+		.replace(/&#(\d+);/g, (_, dec) => codePoint(Number(dec)))
 		.replace(/&quot;/g, '"')
 		.replace(/&lt;/g, '<')
 		.replace(/&gt;/g, '>')
@@ -248,14 +265,29 @@ function decodeEntities(text) {
  * text between "1M views · 18K reactions |" and "| <page>", neither of which
  * is part of a name.
  */
+/**
+ * The og:title without its "1M views · 18K reactions |" head and "| <page>"
+ * tail. Done by finding the bars rather than with one regex per end: the page
+ * sets this text, and /\s*\|[^|]*$/ on a long run of spaces, or the head
+ * pattern on a long text with no bar, is quadratic in its length.
+ */
+function ogTitleText(text) {
+	if (text == null) return text;
+	let clean = text;
+	const firstBar = clean.indexOf('|');
+	if (firstBar !== -1 && /\b(views?|reactions?|shares?|comments?)\b/i.test(clean.slice(0, firstBar))) {
+		clean = clean.slice(firstBar + 1).trimStart();
+	}
+	const lastBar = clean.lastIndexOf('|');
+	return lastBar === -1 ? clean : clean.slice(0, lastBar).trimEnd();
+}
+
 export function titleFrom(found, html) {
 	const candidates = [
 		found?.title,
 		metaContent(html, 'og:description'),
 		metaContent(html, 'twitter:description'),
-		metaContent(html, 'og:title')
-			?.replace(/^[^|]*\b(views?|reactions?|shares?|comments?)\b[^|]*\|\s*/i, '')
-			.replace(/\s*\|[^|]*$/, ''),
+		ogTitleText(metaContent(html, 'og:title')),
 	];
 	for (const candidate of candidates) {
 		const line = String(candidate ?? '')

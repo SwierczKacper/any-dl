@@ -21,6 +21,35 @@
   "~763 B". The bar now keeps the playlist's estimate until the written size
   has grown past that first report.
 
+Security fixes, none of which needs anything changed on your side:
+
+- **bash completion could run a file name as a command.** The channels offered
+  after `any-dl kick ` are read from the names of files and folders in the
+  output directory, and `compgen -W` expands every word it is given, so a file
+  named `$(…) - 2026-01-01 - x.mp4` ran the command on Tab. Facebook page names
+  are free text and end up in exactly that position. Matches are now filtered
+  without expansion and offered quoted. zsh and fish were not affected.
+- **ffmpeg is only ever handed a web address.** A clip's address comes from the
+  site's answer and went to ffmpeg as it was, so `file:`, `concat:`, `tcp:` and
+  the rest would have had it read a local file or another host on the site's
+  say-so. Anything but `http(s)` is now refused before ffmpeg starts.
+- **The Chrome profile in `/tmp` is checked before it is used.** Its name is
+  fixed and `/tmp` is shared by every account on a Linux machine, so another
+  user could create it first, or make it a link into your files. It must now be
+  a real folder owned by you and closed to others (an older one is closed);
+  otherwise a throwaway profile is used.
+- **A parts register cannot name a file outside the output folder.** Part
+  names are built from its fields, and a hand-edited or planted
+  `.parts.json` with an index like `/../../x` pointed a part elsewhere.
+  A register with malformed parts is now ignored, as a mismatched one is.
+- **Hostile text no longer stalls a run.** Trimming a title, reading a
+  playlist's attributes, finding a Facebook page's JSON and its og:title, and
+  recognising a `--split` part by its MP4 title were quadratic in the length of
+  their input: 40,000 dots in a title took four seconds, and a crafted MP4 in
+  the folder could hold up a batch for minutes. All are linear now, with the
+  same results. A Facebook page with a character reference past U+10FFFF no
+  longer ends the run with a stack trace.
+
 ## 4.10.0
 
 - **Every clip of a Twitch channel, and in date order.** Twitch answers only

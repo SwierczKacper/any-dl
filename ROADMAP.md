@@ -202,7 +202,15 @@ before it becomes anything more than a line in this section.
 
 ## Known issues
 
-None open at the moment.
+- **File names are capped in characters, not bytes.** A name is cut at 120
+  characters, but most file systems allow 255 *bytes*, and a title in Japanese
+  or Chinese takes three bytes a character: such a name, plus `.part.state`,
+  can come out too long to create. The cap should count UTF-8 bytes (and not
+  split a surrogate pair).
+- **Nothing caps how much a response may hold.** Playlists, API answers and
+  segments are read whole into memory, so a server that kept sending would
+  exhaust it. Real ones are a few megabytes at most; a generous limit per kind
+  of response would turn a hostile one into an error.
 
 If you hit something, please
 [report it](https://github.com/SwierczKacper/any-dl/issues/new/choose) — no site

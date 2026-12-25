@@ -242,6 +242,18 @@ export function registryPath(outputPath) {
  * A mismatch is not an error: it means the register belongs to a different
  * quality or range, and a fresh plan replaces it.
  */
+function wellFormedPart(part) {
+	return (
+		part != null &&
+		typeof part === 'object' &&
+		Number.isInteger(part.index) &&
+		part.index >= 1 &&
+		Number.isFinite(part.from) &&
+		Number.isFinite(part.to) &&
+		(part.title == null || typeof part.title === 'string')
+	);
+}
+
 export async function loadRegistry(path, signature) {
 	let registry;
 	try {
@@ -252,6 +264,11 @@ export async function loadRegistry(path, signature) {
 
 	if (registry?.version !== REGISTRY_VERSION || registry.signature !== signature) return null;
 	if (!Array.isArray(registry.parts) || registry.parts.length === 0) return null;
+	// Part file names are built from these fields, so a register edited by hand
+	// — or planted in a shared folder — must not be able to name a file outside
+	// the output directory: an index of "/../../x" would do exactly that.
+	if (!registry.parts.every(wellFormedPart)) return null;
+	if (registry.nameWidth != null && !(Number.isInteger(registry.nameWidth) && registry.nameWidth >= 0 && registry.nameWidth <= 6)) return null;
 
 	return registry;
 }

@@ -1,10 +1,29 @@
 import { getText } from './http.js';
 import { UserFacingError } from './util.js';
 
+/**
+ * Split on the commas that are not inside quotes, in one pass. The regex this
+ * replaces looked ahead to the end of the line from every comma, which made a
+ * line of 40,000 commas take four seconds — and the playlist is the CDN's.
+ */
+function splitOutsideQuotes(line) {
+	const pieces = [];
+	let quoted = false;
+	let start = 0;
+	for (let i = 0; i < line.length; i += 1) {
+		if (line[i] === '"') quoted = !quoted;
+		else if (line[i] === ',' && !quoted) {
+			pieces.push(line.slice(start, i));
+			start = i + 1;
+		}
+	}
+	pieces.push(line.slice(start));
+	return pieces;
+}
+
 export function parseAttributes(line) {
 	const attributes = {};
-	// Split on commas that are not inside quotes.
-	for (const pair of line.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/)) {
+	for (const pair of splitOutsideQuotes(line)) {
 		const eq = pair.indexOf('=');
 		if (eq === -1) continue;
 		attributes[pair.slice(0, eq).trim()] = pair.slice(eq + 1).trim().replace(/^"|"$/g, '');

@@ -45,15 +45,28 @@ function stripIllegalChars(text) {
 }
 
 /**
+ * Strip the characters `oneChar` matches from both ends.
+ *
+ * What /^[…]+|[…]+$/g does, without its cost: a regex anchored only at the end
+ * is retried from every position, and from each one inside a run it walks the
+ * whole run before failing — quadratic in the run's length. A title of 40,000
+ * dots took four seconds, and a hostile site sets the title.
+ */
+function trimEdges(text, oneChar) {
+	let start = 0;
+	let end = text.length;
+	while (start < end && oneChar.test(text[start])) start += 1;
+	while (end > start && oneChar.test(text[end - 1])) end -= 1;
+	return text.slice(start, end);
+}
+
+/**
  * Turn an arbitrary stream title into something every filesystem accepts, with
  * accents folded away so the name stays portable across systems and shells.
  * `fallback` stands in for a name that comes out empty or reserved (CON, NUL…).
  */
 export function sanitizeFilename(name, maxLength = 120, fallback = 'video') {
-	let clean = stripIllegalChars(foldDiacritics(String(name ?? '')))
-		.replace(/\s+/g, ' ')
-		.replace(/^[.\s]+|[.\s]+$/g, '')
-		.trim();
+	let clean = trimEdges(stripIllegalChars(foldDiacritics(String(name ?? ''))).replace(/\s+/g, ' '), /[.\s]/).trim();
 
 	if (clean.length > maxLength) clean = clean.slice(0, maxLength).trim();
 	if (!clean || RESERVED_WINDOWS_NAMES.test(clean)) clean = fallback;
@@ -72,12 +85,13 @@ export function normalizeTitle(title, maxLength = 90) {
 		// A chat command is a lone "!word" token — drop it wherever it appears.
 		.replace(/(^|\s)![\p{L}\p{N}_]+/gu, ' ');
 
-	clean = stripIllegalChars(clean)
-		.replace(/\s+/g, ' ')
-		// Separators left dangling once the commands are gone.
-		.replace(/\s*[-–—|]\s*(?=[-–—|]|$)/g, ' ')
-		.replace(/^[\s.,;:_-]+|[\s.,;:_-]+$/g, '')
-		.trim();
+	clean = trimEdges(
+		stripIllegalChars(clean)
+			.replace(/\s+/g, ' ')
+			// Separators left dangling once the commands are gone.
+			.replace(/\s*[-–—|]\s*(?=[-–—|]|$)/g, ' '),
+		/[\s.,;:_-]/
+	).trim();
 
 	if (clean.length > maxLength) {
 		const cut = clean.slice(0, maxLength);
@@ -204,6 +218,21 @@ export function parseTimestamp(value) {
 
 	const date = new Date(text);
 	return Number.isNaN(date.getTime()) ? null : date;
+}
+
+/**
+ * Whether a site-supplied address is a plain http(s) URL. ffmpeg would also
+ * open file:, concat:, subfile:, tcp: and many more, so anything else is
+ * refused before it gets that far.
+ */
+export function isWebUrl(value) {
+	if (typeof value !== 'string') return false;
+	try {
+		const { protocol } = new URL(value);
+		return protocol === 'https:' || protocol === 'http:';
+	} catch {
+		return false;
+	}
 }
 
 export function isUuid(value) {

@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, win32 } from 'node:path';
 import { USER_AGENT } from './http.js';
@@ -11,7 +11,57 @@ import { UserFacingError } from './util.js';
 // request go through http.js instead.
 
 // Persisted so Cloudflare's clearance cookie survives between invocations.
-const PROFILE_DIR = join(tmpdir(), 'any-dl-chrome-profile');
+const PROFILE_NAME = 'any-dl-chrome-profile';
+
+/**
+ * The Chrome profile folder, checked before it is trusted.
+ *
+ * On Linux the temp dir is /tmp, shared by every account on the machine, and
+ * the name is fixed: anyone could create it first — as a folder they can read,
+ * or as a link into this user's files — and Chrome would use it as it found it.
+ * So the folder must be a real directory, owned by this user and closed to
+ * everyone else. One that is not is left alone and a private throwaway profile
+ * is used instead, which only costs the cached cookie. Windows and macOS give
+ * each user a temp dir of their own, and Windows has no uid to compare.
+ */
+export function chromeProfileDir({ base = tmpdir(), uid = process.getuid?.() } = {}) {
+	const dir = join(base, PROFILE_NAME);
+	if (uid === undefined) return dir;
+
+	try {
+		mkdirSync(dir, { mode: 0o700 });
+	} catch (error) {
+		if (error.code !== 'EEXIST') return throwawayProfile(base);
+	}
+
+	try {
+		const info = lstatSync(dir);
+		if (!info.isDirectory() || info.uid !== uid) return throwawayProfile(base);
+		// Made by an older version, with whatever the umask allowed.
+		if ((info.mode & 0o077) !== 0) chmodSync(dir, 0o700);
+		return dir;
+	} catch {
+		return throwawayProfile(base);
+	}
+}
+
+function throwawayProfile(base) {
+	const dir = mkdtempSync(join(base, 'any-dl-chrome-'));
+	process.once('exit', () => {
+		try {
+			rmSync(dir, { recursive: true, force: true });
+		} catch {
+			// Nothing useful to do while exiting.
+		}
+	});
+	return dir;
+}
+
+let cachedProfileDir;
+function profileDir() {
+	cachedProfileDir ??= chromeProfileDir();
+	return cachedProfileDir;
+}
 
 const LINUX_CANDIDATES = [
 	'/usr/bin/google-chrome',
@@ -160,7 +210,7 @@ function runChrome(chromePath, url, { timeout, sandbox }) {
 		'--no-default-browser-check',
 		'--mute-audio',
 		`--user-agent=${USER_AGENT}`,
-		`--user-data-dir=${PROFILE_DIR}`,
+		`--user-data-dir=${profileDir()}`,
 		'--dump-dom',
 		url,
 	];
