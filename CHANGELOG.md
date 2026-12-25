@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.10.2
 
 - **A connection that goes silent no longer hangs the download.** A piece
   whose server stopped sending — before the headers or part way through the
