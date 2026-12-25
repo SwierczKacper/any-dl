@@ -13,6 +13,7 @@ import {
 	parseTimecode,
 	resolveOutputDir,
 	sanitizeFilename,
+	truncateBytes,
 	uniquePath,
 	uuidV7Timestamp,
 } from '../src/util.js';
@@ -262,4 +263,27 @@ test('titles made of long runs of dots are cleaned in linear time', () => {
 	assert.equal(normalizeTitle(title), 'a');
 	assert.equal(normalizeTitle('.'.repeat(100_000)), 'untitled');
 	assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`);
+});
+
+test('truncateBytes cuts to a UTF-8 length between whole characters', () => {
+	assert.equal(truncateBytes('abc', 3), 'abc');
+	assert.equal(truncateBytes('abcd', 3), 'abc');
+	// Three bytes each: four bytes hold one, not one and a third.
+	assert.equal(truncateBytes('配信者', 4), '配');
+	// A four-byte emoji is two UTF-16 units; neither half is ever kept alone.
+	assert.equal(truncateBytes('a🔥', 4), 'a');
+	assert.equal(truncateBytes('a🔥', 5), 'a🔥');
+	assert.equal(truncateBytes('🇵🇱🇵🇱', 7), '', 'a flag is two code points and goes as one');
+	assert.equal(truncateBytes('🇵🇱🇵🇱', 8), '🇵🇱');
+	assert.equal(truncateBytes('abc', 0), '');
+	assert.equal(truncateBytes(null, 5), '');
+});
+
+test('sanitizeFilename caps in bytes as well as characters', () => {
+	assert.equal(sanitizeFilename('配信'.repeat(100), 120, 'video', 10), '配信配');
+	assert.equal(sanitizeFilename('ab . 配信', 120, 'video', 6), 'ab', 'no trailing dot or space after the cut');
+	assert.equal(sanitizeFilename('配信', 120, 'video', 2), 'video');
+	assert.equal(sanitizeFilename('配信', 120, '', 2), '');
+	// ASCII under the character cap is never touched by the byte cap.
+	assert.equal(sanitizeFilename('x'.repeat(120)), 'x'.repeat(120));
 });

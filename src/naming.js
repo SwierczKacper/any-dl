@@ -5,7 +5,7 @@ import { isPartTitle, keyFromUrl } from './batch.js';
 import { readMp4Tags } from './mp4tags.js';
 import { registryPath } from './parts.js';
 import { formatDate } from './ui.js';
-import { normalizeTitle, sanitizeFilename, UserFacingError } from './util.js';
+import { NAME_MAX_BYTES, normalizeTitle, sanitizeFilename, truncateBytes, UserFacingError } from './util.js';
 
 /**
  * Where a download lands, relative to the output directory.
@@ -40,8 +40,9 @@ const FIELD_PATTERN = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
 // the backslash, and neither is ever valid inside a single name.
 const SEPARATOR = /[\\/]/;
 
-// Per path component. Windows refuses components past 255 characters, and a
-// shorter cap leaves room for the " (2)" and " - part 03" suffixes.
+// Per path component, in characters; sanitizeFilename also caps it in bytes
+// (STEM_MAX_BYTES), which leaves room for the " [<id>]", " (2)" and
+// " - part 03" suffixes and the ".mp4.part.state" of an unfinished download.
 const SEGMENT_MAX = 120;
 // Per field value, so one enormous field cannot crowd out the others.
 const VALUE_MAX = 80;
@@ -172,8 +173,15 @@ export function placeOutput(outputDir, name) {
  * name is already taken by another — see claimName.
  */
 export function idName(name, id) {
-	const stem = String(name).replace(/\.mp4$/i, '');
-	return `${stem} [${sanitizeFilename(id, 80, 'item')}].mp4`;
+	const full = String(name).replace(/\.mp4$/i, '');
+	const slash = full.lastIndexOf('/') + 1;
+	const suffix = ` [${sanitizeFilename(id, 80, 'item')}]`;
+	// The id stays whole — it is what tells the two apart — so an id longer
+	// than the room a name keeps for it shortens the name's own text instead.
+	const room = NAME_MAX_BYTES - Buffer.byteLength(`${suffix} (99) - part 999.mp4.part.state`);
+	const own = full.slice(slash);
+	const stem = Buffer.byteLength(own) > room ? truncateBytes(own, room).trimEnd() : own;
+	return `${full.slice(0, slash)}${stem}${suffix}.mp4`;
 }
 
 /**

@@ -1,7 +1,7 @@
 import { readFile, rename, writeFile, rm } from 'node:fs/promises';
 import { chaptersInRange, keepChapterParts } from './chapters.js';
 import { formatDuration } from './ui.js';
-import { parseUnitDuration, sanitizeFilename, UserFacingError } from './util.js';
+import { NAME_MAX_BYTES, parseUnitDuration, sanitizeFilename, UserFacingError } from './util.js';
 
 /**
  * Splitting one long download into several files.
@@ -303,13 +303,20 @@ export async function removeRegistry(path) {
  * Exodus.mp4". Without a title the name is exactly what it has always been —
  * registers and finished parts on disk are matched by it.
  *
+ * The title gets what is left of the 255 bytes a file name may take once the
+ * base, the number and ".mp4.part.state" are counted, and at most 60
+ * characters; with no room left at all the part goes without it.
+ *
  * `minWidth` only comes from a re-planned register (see replanRemaining).
  */
 export function partFilename(baseName, index, total, title = null, minWidth = 0) {
 	const base = baseName.replace(/\.mp4$/i, '');
 	const width = Math.max(2, String(total).length, minWidth);
-	const label = title ? sanitizeFilename(title, 60, '') : '';
-	return `${base} - part ${String(index).padStart(width, '0')}${label ? ` - ${label}` : ''}.mp4`;
+	const numbered = `${base} - part ${String(index).padStart(width, '0')}`;
+	const own = numbered.slice(numbered.lastIndexOf('/') + 1);
+	const room = NAME_MAX_BYTES - Buffer.byteLength(`${own} - .mp4.part.state`);
+	const label = title ? sanitizeFilename(title, 60, '', room) : '';
+	return `${numbered}${label ? ` - ${label}` : ''}.mp4`;
 }
 
 /** Whether there is room for one more part, given what it is expected to weigh. */
