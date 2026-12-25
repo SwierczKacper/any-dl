@@ -405,3 +405,72 @@ test('a Kick VOD the endpoint does not know is reported as expired or private', 
 		() => assert.rejects(kick.getVideo(KICK_ID), /has no playable source/)
 	);
 });
+
+const KICK_CHANNEL = 'https://kick.com/api/v2/channels/chan';
+const noBrowser = { viaBrowser: () => assert.fail('no browser expected'), chromePath: () => assert.fail('no browser expected') };
+
+test('a Kick channel is looked up with a plain request, then listed by its numeric id', async () => {
+	await withFetch(
+		(call) => {
+			if (call.url === KICK_CHANNEL) return { id: 555, slug: 'chan' };
+			if (call.url === 'https://web.kick.com/api/v1/channels/555/videos') {
+				return { data: [{ id: KICK_ID, title: 'Listed', start_time: '2026-12-01 10:00:00', duration: 60 }] };
+			}
+			return undefined;
+		},
+		async (calls) => {
+			const [vod] = await kick.getChannelVods('chan');
+			assert.equal(vod.title, 'Listed');
+			assert.equal(calls[0].headers['user-agent'], 'Mozilla/5.0');
+		}
+	);
+});
+
+test('a Kick channel or clip that does not exist is said to be missing, without a browser', async () => {
+	await withFetch(
+		() => new Response('{"message":"not found"}', { status: 404 }),
+		async () => {
+			await assert.rejects(kick.getChannelVods('chan'), /Channel "chan" not found on Kick/);
+			await assert.rejects(kick.getChannelClips('chan'), /Channel "chan" not found on Kick/);
+			await assert.rejects(kick.getClip('clip_X'), /Clip clip_X has no downloadable video/);
+			await assert.rejects(kick.kickApi('/v2/channels/chan', noBrowser), { status: 404 });
+		}
+	);
+});
+
+test('Kick is asked through the browser when it refuses a plain request or answers with a challenge page', async () => {
+	for (const refusal of [() => new Response('no', { status: 403 }), () => new Response('no', { status: 429 }), () => '<html>Just a moment</html>']) {
+		await withFetch(refusal, async () => {
+			const asked = [];
+			const viaBrowser = async (url) => {
+				asked.push(url);
+				return { id: 555 };
+			};
+			assert.deepEqual(await kick.kickApi('/v2/channels/chan', { viaBrowser, chromePath: () => '/chrome' }), { id: 555 });
+			assert.deepEqual(asked, [KICK_CHANNEL]);
+		});
+	}
+});
+
+test('a server error at Kick is reported as it is, not retried in a browser', async () => {
+	await withFetch(
+		() => new Response('oops', { status: 500 }),
+		() => assert.rejects(kick.kickApi('/v2/channels/chan', noBrowser), { status: 500 })
+	);
+});
+
+test('with no browser to fall back on, the refusal is reported rather than a missing Chrome', async () => {
+	const without = { viaBrowser: noBrowser.viaBrowser, chromePath: () => null };
+	await withFetch(
+		() => new Response('no', { status: 429, headers: { 'Retry-After': '30' } }),
+		() =>
+			assert.rejects(
+				kick.kickApi('/v2/channels/chan', without),
+				(error) => error.status === 429 && error.retryAfter === '30' && /refused the request \(HTTP 429\)/.test(error.message) && /Wait a minute/.test(error.hint)
+			)
+	);
+	await withFetch(
+		() => Promise.reject(new TypeError('fetch failed')),
+		() => assert.rejects(kick.kickApi('/v2/channels/chan', without), /Could not reach kick\.com/)
+	);
+});

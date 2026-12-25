@@ -150,11 +150,6 @@ before it becomes anything more than a line in this section.
   first page that holds nothing but saved clips would make a daily re-run
   cheap on a date listing; whether that is safe when clips are deleted or
   their view counts move between runs is the part to think through.
-- **Kick's channel lookup without a browser.** The clip listing itself needs
-  no browser any more, but the numeric channel id it is keyed on still comes
-  from `kick.com/api/v2/channels/<slug>`, read through Chrome.
-  `kick.com/api/v1/channels/<slug>` answered a plain request in December
-  2026; if that holds, Kick's channel listings would not need Chrome at all.
 - **Saving a stream's chat alongside the video.** A VOD replays its chat in the
   browser, so the messages exist somewhere and can be fetched — as a file next
   to the MP4 at first, and perhaps burned into the picture later. Twitch does
@@ -173,9 +168,6 @@ before it becomes anything more than a line in this section.
 - **Avoiding Twitch's preroll.** Every anonymous viewer gets one, so a Twitch
   recording begins with half a minute of advert left out. Other player types in
   the token request are said to be served without one; not yet tried.
-- **Reading kick.com/api without a browser elsewhere too.** `--live` asks it
-  with a plain request first and falls back to Chrome only when Cloudflare
-  refuses; the VOD and clip lookups still always start a Chrome.
 - **More from `--output-template`.** Three things it does not do yet, each
   worth a look rather than agreed: a default pattern kept in the environment
   the way `ANY_DL_DIR` keeps a directory, so it need not be typed every time;

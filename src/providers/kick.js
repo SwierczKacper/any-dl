@@ -1,5 +1,5 @@
 import { clipPagingDone } from '../batch.js';
-import { fetchJson } from '../browser.js';
+import { fetchJson, findChrome } from '../browser.js';
 import { getVariants } from '../hls.js';
 import { getJson, getText, postJson } from '../http.js';
 import { isUuid, UserFacingError, uuidV7Timestamp } from '../util.js';
@@ -222,8 +222,15 @@ export function normalizeVod(entry, channelName) {
 
 /** Kick's numeric channel id, which the web API wants in place of the slug. */
 async function channelId(channel) {
-	const data = await fetchJson(`${API_BASE}/v2/channels/${encodeURIComponent(channel)}`);
-	if (!data?.id) throw new UserFacingError(`Channel "${channel}" not found on Kick.`);
+	let data;
+	try {
+		data = await kickApi(`/v2/channels/${encodeURIComponent(channel)}`);
+	} catch (err) {
+		if (err.status !== 404) throw err;
+	}
+	if (!data?.id) {
+		throw new UserFacingError(`Channel "${channel}" not found on Kick.`, 'Check the spelling — the channel name is what appears in the URL.');
+	}
 	return data.id;
 }
 
@@ -370,8 +377,8 @@ export async function pageClips({
 
 /**
  * A channel's clips, from the web API: no browser, either order, any of the
- * period buckets, every page. The numeric channel id still comes from
- * kick.com/api, which is behind Cloudflare.
+ * period buckets, every page. The numeric channel id it is keyed on comes from
+ * kick.com/api, which Cloudflare may refuse (see kickApi).
  *
  * The old kick.com/api/v2 listing still answers, but since December 2026 it
  * returns empty pages for recent clips when sorted by date, cursor and all.
@@ -442,20 +449,34 @@ export function normalizeLive(live, channel) {
  * when it does not.
  *
  * Seen in December 2026: a plain request whose user-agent does not claim to be
- * Chrome is answered — the same TLS-fingerprint rule as web.kick.com — but only
- * for a handful of requests before Cloudflare starts answering 429 ("Request
- * blocked by security policy"). Waiting for a channel to go live asks once a
- * minute for hours, and starting a Chrome for every one of those would be a
- * heavy way to ask a yes-or-no question, so the cheap path is tried first.
+ * Chrome is answered — the same TLS-fingerprint rule as web.kick.com. How many
+ * in a row varies: one day a handful were let through before a 429 ("Request
+ * blocked by security policy"), on another thirty in thirty seconds all were.
+ * So the cheap path is tried first and Chrome is kept for when it is refused.
+ *
+ * Without a Chrome to fall back on, what Kick said is reported rather than a
+ * missing browser: the request usually works, so waiting is the likelier cure.
+ *
+ * The browser half is a parameter so the choice can be tested without one.
  */
-async function kickApi(path) {
+export async function kickApi(path, { viaBrowser = fetchJson, chromePath = findChrome } = {}) {
 	try {
 		return await getJson(`${API_BASE}${path}`, { headers: { 'User-Agent': WEB_HEADERS['User-Agent'] }, timeout: 15_000 });
 	} catch (err) {
 		if (err.status === 404) throw err;
 		if (err.status != null && err.status !== 403 && err.status !== 429) throw err;
+		if (!chromePath()) {
+			if (err.status == null) throw err;
+			const refusal = new UserFacingError(
+				`Kick refused the request (HTTP ${err.status}).`,
+				'Wait a minute and run the same command again. With Chrome or Chromium installed, any-dl asks through it when this happens.'
+			);
+			refusal.status = err.status;
+			refusal.retryAfter = err.retryAfter;
+			throw refusal;
+		}
 	}
-	return fetchJson(`${API_BASE}${path}`);
+	return viaBrowser(`${API_BASE}${path}`);
 }
 
 /**
@@ -513,7 +534,12 @@ export async function getClip(id) {
 		// Fall through to the old endpoint, which says plainly when there is no clip.
 	}
 
-	const data = await fetchJson(`${API_BASE}/v2/clips/${encodeURIComponent(id)}`);
+	let data;
+	try {
+		data = await kickApi(`/v2/clips/${encodeURIComponent(id)}`);
+	} catch (err) {
+		if (err.status !== 404) throw err;
+	}
 	const clip = data?.clip ?? data;
 
 	if (!clip || (!clip.clip_url && !clip.video_url)) {

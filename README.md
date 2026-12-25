@@ -143,8 +143,8 @@ This one:
 - **Offers every quality up to 1080p60**, with the best one preselected
 - **Tells you the size before you commit**, and warns when it will not fit on disk
 - **Prefers your ffmpeg**, falling back to a bundled one, so it works either way
-- **No required npm dependencies** — where a browser is needed at all, it drives
-  a Chrome you already have on disk
+- **No required npm dependencies, and no browser framework** — when Kick refuses
+  an ordinary request, it falls back to a Chrome you already have on disk
 - **Real progress reporting**, because it knows the VOD duration up front
 - **Grabs just a slice** of an 8-hour stream with `--from` / `--to`, or
   `--from` and a `--length` such as `90s`
@@ -195,10 +195,12 @@ This one:
 | --- | --- | --- |
 | **Node.js ≥ 18** | runtime | [nodejs.org](https://nodejs.org) |
 | **ffmpeg** | writes the MP4 from the downloaded stream, without re-encoding | comes with `npm install` — see below |
-| **Chrome / Chromium** | **Kick only.** Its API sits behind Cloudflare, which rejects non-browser clients | `apt install chromium-browser`, or any Chrome / Brave / Edge you already have (on Windows, Edge comes with the system) |
+| **Chrome / Chromium** | **Optional, Kick only.** Looking up a Kick channel is sometimes refused by Cloudflare, and is then asked again through a browser | `apt install chromium-browser`, or any Chrome / Brave / Edge you already have (on Windows, Edge comes with the system) |
 
-Twitch and Facebook need no browser — they answer an ordinary request — so if
-those are all you use, ffmpeg is the only thing required.
+Twitch and Facebook never use a browser, and neither does downloading a Kick
+VOD from its link. Kick's channel listings, `--live` and the odd old clip ask an
+endpoint that usually answers an ordinary request too; Chrome is only started
+when it refuses one.
 
 **ffmpeg is included.** `ffmpeg-static` is an optional dependency, so a normal
 install brings a working binary with it and there is nothing else to set up. A
@@ -230,7 +232,7 @@ Two more exist: `ANY_DL_DIR` sets where downloads go — see
 so you are not asked each time. `ANY_DL_NO_HISTORY=1` turns off the list of
 channels used before that [Tab completion](#tab-completion) offers.
 
-No Chrome anywhere on the machine? Fetch a private copy (this does **not** add a
+No Chrome anywhere on the machine, and Kick keeps refusing? Fetch a private copy (this does **not** add a
 dependency to the project — it just puts a browser on disk):
 
 ```bash
@@ -1120,9 +1122,11 @@ Four steps, no magic. The first differs per site; the rest are shared.
 
 **1. Read the VOD metadata.**
 
-*Kick* is behind Cloudflare, which blocks `curl`, Node's `fetch`, and anything
-whose user-agent says `HeadlessChrome`. Instead of installing a
-browser-automation framework, this tool launches a Chrome you already have with
+*Kick* is behind Cloudflare, which refuses a client that claims to be Chrome
+without connecting like one, so this tool does not claim to be: a plain request
+with a generic user-agent is answered. Looking up a channel can still be refused
+after many requests in a row. Instead of installing a browser-automation
+framework for that case, it launches a Chrome you already have with
 `--dump-dom` and reads the JSON straight out of the rendered page.
 
 *Twitch* needs none of that: its GraphQL API answers an ordinary request. The
@@ -1313,8 +1317,10 @@ src/util.js             sanitising, timecodes, date handling
 
 ## Troubleshooting
 
-**`No Chrome/Chromium installation found.`**
-Install any Chromium-based browser, or set `CHROME_PATH` to one. See [Requirements](#requirements).
+**`Kick refused the request (HTTP 429).`** (or 403)
+Too many requests in a short time, most often. Wait a minute and run the command
+again, or install any Chromium-based browser (or set `CHROME_PATH` to one) so
+there is something to fall back on. See [Requirements](#requirements).
 
 **`ffmpeg was not found on your PATH.`**
 Install ffmpeg, or set `FFMPEG_PATH`. Note that some bundled/static ffmpeg builds
@@ -1323,7 +1329,7 @@ crash under WSL2 — if you hit a segfault, use your distribution's package inst
 **`The Kick API did not return JSON.` / Cloudflare challenge**
 Cloudflare occasionally serves an interstitial. Wait a few seconds and retry — the
 clearance cookie is cached in a temporary Chrome profile, so it usually only happens
-on the first run. Twitch is unaffected: it needs no browser at all.
+on the first run. It can only happen on Kick, after an ordinary request was refused.
 
 **`VOD … has no playable source.`**
 The stream is private, was deleted, or Kick has pruned it. If you passed a bare
@@ -1620,8 +1626,8 @@ setting.
 
 **Why Chrome instead of a scraping library?**
 Because a library that gets through Cloudflare needs a real browser engine anyway.
-Using the browser directly keeps the dependency count at zero. It is only used
-for the sites that require it — Kick today — and never for Twitch.
+Using the browser directly keeps the dependency count at zero. It is only
+started when Kick refuses an ordinary request, and never for Twitch or Facebook.
 
 ---
 
