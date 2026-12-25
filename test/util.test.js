@@ -213,6 +213,18 @@ test('sanitizeFilename leaves non-Latin scripts alone', () => {
 	assert.equal(sanitizeFilename('日本語のタイトル'), '日本語のタイトル');
 });
 
+test('sanitizeFilename keeps the marks that spell words in other scripts', () => {
+	for (const name of ['Привет мой йогурт', 'हिन्दी में', 'สวัสดีที่นี่', 'ガンダム', 'Καλημέρα']) {
+		assert.equal(sanitizeFilename(name), name.normalize('NFC'));
+	}
+	// Decomposed input comes out composed, so both spellings give one name.
+	assert.equal(sanitizeFilename('ガンダム'.normalize('NFD')), 'ガンダム');
+	// Latin letters next to them are still folded, stacked accents included.
+	assert.equal(sanitizeFilename('Żółć ガ ế'), 'Zolc ガ e');
+	// An emoji's selector goes, as it always has: these names must not change.
+	assert.equal(sanitizeFilename('\u2764\ufe0f live 1\ufe0f\u20e3'), '\u2764 live 1');
+});
+
 test('freeSpaceBytes reports something plausible for a real directory', () => {
 	const free = freeSpaceBytes(tmpdir());
 	assert.equal(typeof free, 'number');

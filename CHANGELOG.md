@@ -1,5 +1,22 @@
 # Changelog
 
+## 4.10.5
+
+- **File names in Japanese, Hindi, Thai and other scripts keep their marks.**
+  Accents are folded to plain letters in file names (`Żółć` becomes `Zolc`),
+  and scripts with no plain-letter form were meant to be left alone, but every
+  combining mark was dropped from them too: `ガンダム` was saved as `カンタム`,
+  `हिन्दी` as `हनद` and `мой` as `мои`. Letters outside the Latin alphabet keep
+  their marks now; names in Latin letters, with emoji or without, do not
+  change. An unfinished download of a video whose name does change starts
+  again under the corrected name; finished ones are still recognised by the
+  link in their metadata in bulk runs.
+- **A Twitch channel whose newest and oldest pages add up to all of its VODs
+  is no longer warned about as having a gap in the middle.**
+- **On Node 24, a server that answers with something other than HTTP is
+  explained in plain words again**, as on older versions. The tests now run on
+  Node 24 as well.
+
 ## 4.10.4
 
 - **A server that keeps sending can no longer exhaust memory.** Playlists, API

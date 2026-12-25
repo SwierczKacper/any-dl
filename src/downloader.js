@@ -106,7 +106,8 @@ export function describeFailure(error) {
 		UND_ERR_CONNECT_TIMEOUT: 'the connection timed out',
 	};
 	if (known[code]) return known[code];
-	if (/^HPE_/.test(code ?? '')) return 'the server sent something that is not HTTP';
+	// Node 24 names the error but no longer gives it an HPE_* code.
+	if (/^HPE_/.test(code ?? '') || cause?.name === 'HTTPParserError') return 'the server sent something that is not HTTP';
 	if (cause?.message && error.message === 'fetch failed') return cause.message;
 	return error?.message ?? String(error);
 }

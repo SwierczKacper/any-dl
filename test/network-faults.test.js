@@ -210,6 +210,9 @@ test('describeFailure turns fetch errors into reasons and leaves the rest alone'
 	assert.equal(describeFailure(wrapped('ECONNRESET')), 'the connection was reset');
 	assert.equal(describeFailure(wrapped('ENOTFOUND')), 'the host could not be found');
 	assert.equal(describeFailure(wrapped('HPE_INVALID_CONSTANT')), 'the server sent something that is not HTTP');
+	// Node 24: the same error without a code.
+	const uncoded = Object.assign(new Error('Response does not match the HTTP/1.1 protocol'), { name: 'HTTPParserError' });
+	assert.equal(describeFailure(Object.assign(new TypeError('fetch failed'), { cause: uncoded })), 'the server sent something that is not HTTP');
 	assert.equal(describeFailure(Object.assign(new TypeError('fetch failed'), { cause: new Error('redirect count exceeded') })), 'redirect count exceeded');
 	assert.equal(describeFailure(Object.assign(new Error('HTTP 404'), { status: 404 })), 'HTTP 404');
 	assert.equal(describeFailure(new Error('something else')), 'something else');
