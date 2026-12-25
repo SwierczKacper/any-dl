@@ -311,6 +311,64 @@ test(
 	})
 );
 
+// Two VODs of one channel on one day with the same title share the default
+// name; the file saved for the first must not count as the second.
+const SHARED_NAME = 'somechannel - 2026-12-24 - A title edited on the site since';
+
+test(
+	'a batch does not skip a different VOD that only shares the name of a tagged file',
+	quietly(async () => {
+		const dir = tempDir();
+		try {
+			copyFileSync(fixture('faststart.mp4'), join(dir, `${SHARED_NAME}.mp4`));
+			const options = { dir, yes: true, progress: 'none', split: null };
+			const batch = { index: 1, shouldStop: () => false, idIndex: createIdIndex({ providers: PROVIDERS }) };
+
+			const same = await downloadMedia(vod, offline, options, { from: null, to: null, batch });
+			assert.equal(same.status, 'skipped');
+			assert.equal(same.skippedBy, 'name');
+
+			// Not skipped: it goes on to be looked up, and would be saved as "... [999].mp4".
+			await assert.rejects(downloadMedia({ ...vod, id: '999' }, offline, options, { from: null, to: null, batch }), /looked up/);
+
+			// Once saved under its own name, a re-run finds it there.
+			copyFileSync(fixture('untagged.mp4'), join(dir, `${SHARED_NAME} [999].mp4`));
+			const second = await downloadMedia({ ...vod, id: '999' }, offline, options, { from: null, to: null, batch });
+			assert.equal(second.status, 'skipped');
+			assert.equal(second.file, join(dir, `${SHARED_NAME} [999].mp4`));
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	})
+);
+
+test(
+	'a --split batch does not skip a different VOD whose name has a finished register',
+	quietly(async () => {
+		const dir = tempDir();
+		try {
+			// A register from before the item was recorded: its signature says whose it is.
+			writeFileSync(
+				join(dir, `${SHARED_NAME}.parts.json`),
+				JSON.stringify({
+					version: 1,
+					signature: 'twitch:2345678901:1080p60:0:2',
+					complete: true,
+					parts: [{ index: 1, from: 0, to: 2, done: true }],
+				})
+			);
+			const options = { dir, yes: true, progress: 'none', split: '1h' };
+			const batch = { index: 1, shouldStop: () => false, idIndex: null };
+
+			const same = await downloadMedia(vod, offline, options, { from: null, to: null, batch });
+			assert.equal(same.status, 'skipped');
+			await assert.rejects(downloadMedia({ ...vod, id: '999' }, offline, options, { from: null, to: null, batch }), /looked up/);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	})
+);
+
 test('summarizeBatch says how many were found by id only once any were', () => {
 	assert.deepEqual(summarizeBatch([{ label: 'a', status: 'skipped', skippedBy: 'name' }]).lines, [
 		'Done: 0 saved, 1 already present, 0 failed (of 1).',

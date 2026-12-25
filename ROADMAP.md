@@ -207,6 +207,14 @@ before it becomes anything more than a line in this section.
   or Chinese takes three bytes a character: such a name, plus `.part.state`,
   can come out too long to create. The cap should count UTF-8 bytes (and not
   split a surrogate pair).
+- **A name clash with files that name no video is handled as before.** Two
+  VODs with the same channel, date and title are told apart by what the files
+  already under the name say: the link in a finished MP4's metadata, the
+  `.parts.json`, or the resume state. An MP4 saved before files were tagged,
+  or an unfinished download whose resume state predates recording the video,
+  says nothing, so a single download still gets ` (2)`, a batch still skips it
+  by name, and a different VOD with that name still discards such a partial
+  instead of going to `[<id>]`.
 - **Nothing caps how much a response may hold.** Playlists, API answers and
   segments are read whole into memory, so a server that kept sending would
   exhaust it. Real ones are a few megabytes at most; a generous limit per kind

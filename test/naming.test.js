@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { parseArgs } from '../src/args.js';
 import {
 	buildFilename,
+	claimName,
 	expandTemplate,
+	idName,
 	outputName,
 	placeOutput,
 	TEMPLATE_FIELDS,
@@ -15,6 +18,7 @@ import {
 	validateTemplate,
 } from '../src/naming.js';
 import { partFilename, registryPath } from '../src/parts.js';
+import { PROVIDERS } from '../src/providers/index.js';
 import { UserFacingError } from '../src/util.js';
 
 const VOD = {
@@ -215,4 +219,94 @@ test('an absolute --output is used as given, not nested under the output directo
 
 	// A relative one still lands under the directory, as always.
 	assert.equal(placeOutput(dir, outputName(VOD, { output: 'sub/x' })).path, join(dir, 'sub', 'x.mp4'));
+});
+
+// --- a name already used by another item ---------------------------------------
+
+const FIXTURE_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'fixtures', 'mp4');
+// The fixtures are tagged with https://www.twitch.tv/videos/2345678901.
+const TAGGED_ID = '2345678901';
+const NAME = 'somechannel - 2026-12-24 - Same title.mp4';
+const OTHER_NAME = 'somechannel - 2026-12-24 - Same title [999].mp4';
+const identity = (id) => ({ key: `twitch:vod:${id}`, provider: 'twitch', id });
+const claim = (dir, id) => claimName(dir, NAME, identity(id), { providers: PROVIDERS });
+
+function withDir(run) {
+	const dir = mkdtempSync(join(tmpdir(), 'any-dl-claim-'));
+	try {
+		return run(dir);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+const register = (fields) => JSON.stringify({ version: 1, parts: [{ index: 1, from: 0, to: 10, done: true }], ...fields });
+
+test('idName adds the id before the extension', () => {
+	assert.equal(idName(NAME, '999'), OTHER_NAME);
+	assert.equal(idName('folder/x.mp4', 'a/b'), 'folder/x [ab].mp4');
+});
+
+test('claimName keeps the name when nothing is there, or nothing there names an item', () => {
+	withDir((dir) => {
+		assert.equal(claim(dir, '999'), NAME);
+		// An MP4 from before files were tagged says nothing: as before, it is
+		// left to " (2)" and to skipping by name.
+		copyFileSync(join(FIXTURE_DIR, 'untagged.mp4'), join(dir, NAME));
+		assert.equal(claim(dir, '999'), NAME);
+		// Without an id there is nothing to tell items apart by.
+		assert.equal(claimName(dir, NAME, { key: null, provider: 'twitch', id: null }), NAME);
+	});
+});
+
+test('claimName gives the id name when the finished MP4 is tagged with another item', () => {
+	withDir((dir) => {
+		copyFileSync(join(FIXTURE_DIR, 'faststart.mp4'), join(dir, NAME));
+		assert.equal(claim(dir, '999'), OTHER_NAME);
+		assert.equal(claim(dir, TAGGED_ID), NAME, 'the item the file is tagged with keeps its name');
+	});
+});
+
+test('claimName reads the owner off a --split register, old or new', () => {
+	withDir((dir) => {
+		const file = registryPath(join(dir, NAME));
+		// Written before registers recorded the item: the signature opens with it.
+		writeFileSync(file, register({ signature: `twitch:${TAGGED_ID}:1080p60:0:7200` }));
+		assert.equal(claim(dir, TAGGED_ID), NAME);
+		assert.equal(claim(dir, '999'), OTHER_NAME);
+		assert.equal(claim(dir, '23456789'), idName(NAME, '23456789'), 'an id that is only a prefix is another item');
+
+		writeFileSync(file, register({ signature: `twitch:${TAGGED_ID}:1080p60:0:7200`, item: `twitch:vod:${TAGGED_ID}` }));
+		assert.equal(claim(dir, TAGGED_ID), NAME);
+		assert.equal(claim(dir, '999'), OTHER_NAME);
+
+		writeFileSync(file, 'not json');
+		assert.equal(claim(dir, '999'), NAME, 'an unreadable register names nobody');
+	});
+});
+
+test('claimName reads the owner off an unfinished download and off parts whose register is gone', () => {
+	withDir((dir) => {
+		writeFileSync(join(dir, `${NAME}.part`), 'x');
+		writeFileSync(join(dir, `${NAME}.part.state`), JSON.stringify({ version: 2, offsets: [1] }));
+		assert.equal(claim(dir, '999'), NAME, 'an old state without the item names nobody');
+		writeFileSync(join(dir, `${NAME}.part.state`), JSON.stringify({ version: 2, offsets: [1], item: `twitch:vod:${TAGGED_ID}` }));
+		assert.equal(claim(dir, '999'), OTHER_NAME);
+		assert.equal(claim(dir, TAGGED_ID), NAME);
+	});
+	withDir((dir) => {
+		copyFileSync(join(FIXTURE_DIR, 'moov-at-end.mp4'), join(dir, partFilename(NAME, 2, 3)));
+		assert.equal(claim(dir, '999'), OTHER_NAME);
+		assert.equal(claim(dir, TAGGED_ID), NAME);
+	});
+});
+
+test('claimName keeps an item on its id name once it has files there', () => {
+	withDir((dir) => {
+		// The second item's register under the id name; the first item's files
+		// have since been moved away, so the plain name is free again.
+		writeFileSync(registryPath(join(dir, OTHER_NAME)), register({ signature: 'twitch:999:1080p60:0:7200', item: 'twitch:vod:999' }));
+		assert.equal(claim(dir, '999'), OTHER_NAME);
+		assert.equal(claim(dir, TAGGED_ID), NAME);
+	});
 });

@@ -554,7 +554,10 @@ Each item goes through exactly the path a single download does, with the same
   or from your `--output-template` — so running the same command again finds
   what the last run wrote and fetches only the rest. A `--split` download counts
   as saved once its `.parts.json` says it is complete, even with the parts moved
-  away. A half-finished item is resumed, not skipped.
+  away. A half-finished item is resumed, not skipped. A file is only taken for
+  the item if nothing in it names a different one: a second VOD that merely has
+  the same channel, date and title is downloaded as `… [<id>].mp4` instead of
+  being skipped (see [Where files land](#where-files-land-and-what-theyre-called)).
 - **A renamed or moved file is still recognised.** Every MP4 this tool writes
   carries the item's link in its metadata, so an item not found under its name
   is looked up by that link among the MP4s in the output directory and one
@@ -855,6 +858,16 @@ Filenames are built as `<channel> - <date> - <title>.mp4`. Stream titles
 tend to end in a run of chat commands that describe nothing, so those are stripped,
 along with exclamation marks (which upset shell history expansion) and anything a
 filesystem rejects.
+
+A channel that streams twice in a day under the same title gives both VODs the
+same name. When the files already under a name belong to another video — the
+link in a finished MP4's metadata, the `.parts.json` of a `--split` download or
+the resume state of an unfinished one says so — the new one is saved with its
+id added: `<channel> - <date> - <title> [<id>].mp4`, and its `--split` parts
+as `<channel> - <date> - <title> [<id>] - part 01.mp4`. It never resumes into,
+overwrites or replaces the other video's files. Each keeps its name on later
+runs, so both resume where they stopped; with no clash the name is exactly what
+it always was. The same goes for `--output` and `--output-template`.
 
 Accents are folded to plain ASCII, so names survive being moved between
 filesystems, shells and machines: `STREAMERÓW` → `STREAMEROW`, `Łódź` → `Lodz`,

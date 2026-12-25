@@ -472,3 +472,110 @@ test('a --split part of a single file that comes out short is not recorded as do
 		assert.ok(done.complete);
 	});
 });
+
+// Two VODs of one channel on one day with the same title: the default name is
+// the same for both. The second must never take over the first one's files.
+const SAME_NAME = 'tester - 2026-12-01 - Pipeline';
+const readJsonFile = (path) => JSON.parse(readFileSync(path, 'utf8'));
+
+async function stopAtSegment(site, media, options, index) {
+	const reached = site.hold(index);
+	const listeners = process.listeners('SIGINT');
+	const running = downloadMedia(media, provider, options, { from: null, to: null });
+	await reached;
+	await new Promise((resolve) => setTimeout(resolve, 100));
+	pressCtrlC(listeners);
+	const result = await running;
+	site.release(index);
+	return result;
+}
+
+test('--split: a second VOD with the same name gets its own parts and register', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const first = vod(site.base);
+		const second = { ...vod(site.base), id: 'v2' };
+		assert.equal((await downloadMedia(first, provider, site.options('--split', '20s'), { from: null, to: null })).code, 0);
+		const firstRegister = readFileSync(join(site.dir, `${SAME_NAME}.parts.json`), 'utf8');
+
+		const result = await downloadMedia(second, provider, site.options('--split', '20s'), { from: null, to: null });
+		assert.equal(result.code, 0);
+		assert.equal(result.file, join(site.dir, `${SAME_NAME} [v2].mp4`));
+		assert.equal(readFileSync(join(site.dir, `${SAME_NAME}.parts.json`), 'utf8'), firstRegister, 'the first register is untouched');
+		const register = readJsonFile(join(site.dir, `${SAME_NAME} [v2].parts.json`));
+		assert.equal(register.item, 'test:vod:v2');
+		assert.ok(register.complete);
+		assert.deepEqual(
+			register.parts.map((part) => part.file),
+			[1, 2, 3].map((n) => `${SAME_NAME} [v2] - part 0${n}.mp4`)
+		);
+		for (const n of [1, 2, 3]) assert.ok(existsSync(join(site.dir, `${SAME_NAME} - part 0${n}.mp4`)));
+
+		// Re-runs of either find their own register and fetch nothing.
+		site.requests.length = 0;
+		for (const media of [first, second]) {
+			const again = await downloadMedia(media, provider, site.options('--split', '20s'), { from: null, to: null });
+			assert.equal(again.code, 0);
+		}
+		assert.deepEqual(site.segmentRequests(), []);
+	});
+});
+
+test('--split: a second VOD with the same name resumes under its own name', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const first = vod(site.base);
+		const second = { ...vod(site.base), id: 'v2' };
+		assert.equal((await downloadMedia(first, provider, site.options('--split', '20s'), { from: null, to: null })).code, 0);
+		const firstRegister = readFileSync(join(site.dir, `${SAME_NAME}.parts.json`), 'utf8');
+
+		assert.equal((await stopAtSegment(site, second, site.options('--split', '20s'), 3)).code, 130);
+		site.requests.length = 0;
+		const resumed = await downloadMedia(second, provider, site.options('--split', '20s'), { from: null, to: null });
+		assert.equal(resumed.code, 0);
+		assert.deepEqual(site.segmentRequests(), ['/3.ts', '/4.ts', '/5.ts'], 'only what the stopped run had not fetched');
+		assert.ok(readJsonFile(join(site.dir, `${SAME_NAME} [v2].parts.json`)).complete);
+		assert.equal(readFileSync(join(site.dir, `${SAME_NAME}.parts.json`), 'utf8'), firstRegister);
+	});
+});
+
+test('--split: the first VOD resumes under its name after a second one with the same name ran', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const first = vod(site.base);
+		const second = { ...vod(site.base), id: 'v2' };
+		assert.equal((await stopAtSegment(site, first, site.options('--split', '20s'), 3)).code, 130);
+		const firstRegister = readFileSync(join(site.dir, `${SAME_NAME}.parts.json`), 'utf8');
+
+		const other = await downloadMedia(second, provider, site.options('--split', '20s'), { from: null, to: null });
+		assert.equal(other.code, 0);
+		assert.equal(readFileSync(join(site.dir, `${SAME_NAME}.parts.json`), 'utf8'), firstRegister);
+		assert.ok(existsSync(join(site.dir, `${SAME_NAME} - part 02.mp4.part`)), 'the unfinished part is kept');
+
+		site.requests.length = 0;
+		const resumed = await downloadMedia(first, provider, site.options('--split', '20s'), { from: null, to: null });
+		assert.equal(resumed.code, 0);
+		assert.deepEqual(site.segmentRequests(), ['/3.ts', '/4.ts', '/5.ts'], 'only what the first run had not fetched');
+		const register = readJsonFile(join(site.dir, `${SAME_NAME}.parts.json`));
+		assert.ok(register.complete);
+		assert.match(register.signature, /^test:v1:/);
+	});
+});
+
+test('a second VOD with the same name leaves the first one\'s unfinished download alone', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const first = vod(site.base);
+		const second = { ...vod(site.base), id: 'v2' };
+		assert.equal((await stopAtSegment(site, first, site.options(), 3)).code, 130);
+		assert.equal(readJsonFile(join(site.dir, `${OUTPUT}.part.state`)).item, 'test:vod:v1');
+
+		const other = await downloadMedia(second, provider, site.options(), { from: null, to: null });
+		assert.equal(other.code, 0);
+		assert.equal(other.file, join(site.dir, `${SAME_NAME} [v2].mp4`));
+		assert.deepEqual(readJsonFile(join(site.dir, `${OUTPUT}.part.state`)).offsets, [64, 128, 192]);
+
+		site.requests.length = 0;
+		const resumed = await downloadMedia(first, provider, site.options(), { from: null, to: null });
+		assert.equal(resumed.code, 0);
+		assert.equal(resumed.file, join(site.dir, OUTPUT));
+		assert.deepEqual(site.segmentRequests(), ['/3.ts', '/4.ts', '/5.ts']);
+		assert.deepEqual(site.files(), [`${SAME_NAME} [v2].mp4`, OUTPUT]);
+	});
+});

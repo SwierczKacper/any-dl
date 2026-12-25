@@ -371,6 +371,7 @@ export async function downloadSegments({
 	concurrency = DEFAULT_CONCURRENCY,
 	totalSeconds = null,
 	resume = true,
+	owner = null,
 	onProgress,
 	signal,
 }) {
@@ -463,6 +464,9 @@ export async function downloadSegments({
 	const saveState = async () => {
 		const record = { version: STATE_VERSION, signature, format, offsets };
 		if (header) record.headerBytes = header.length;
+		// The item the partial belongs to, so a different item that happens to
+		// have the same name goes elsewhere rather than discarding it.
+		if (owner) record.item = owner;
 		await writeFile(stateFile, JSON.stringify(record));
 	};
 
