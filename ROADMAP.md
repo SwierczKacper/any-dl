@@ -70,11 +70,8 @@ Want one that is not listed? Ask — the order is not fixed.
 - **What a batch still cannot tell from what is on disk.** A saved file is
   recognised by name or by the link in its metadata, but only within the
   output directory and a folder or so below it: one moved further away is
-  fetched again. A run with `--chapter` or a template using `{quality}` looks by
-  name only. The quality could be written into a file the way the stretch it
-  holds now is, which would settle the second; for the first, that stretch
-  could be compared with the chapters picked. A run without `--split` does not
-  take parts for the one file it wants, not even a single part holding all of it.
+  fetched again. A run with `--split` finds a video saved as one file under its
+  own name only, not once that file has been renamed.
 - **Reaching content that needs an account**, such as a subscriber-only VOD.
   Currently no site is given credentials at all, which is the reason nothing
   gated is downloadable; whether that should change is a decision, not an
@@ -85,6 +82,13 @@ Want one that is not listed? Ask — the order is not fixed.
 Kept because the answer was not what this list assumed, and the next person to
 wonder should not have to measure it again.
 
+- **A batch has no `--chapter` to compare files with.** This list used to say
+  that such a run looks by name only, but `--all` and `--batch` have refused
+  `--chapter` since it was added: each video has its own chapters. Should that
+  change, the stretch in a file can be compared with the range the chapter
+  gives. The cost is in `--all`: a listing has no chapters, so every VOD would
+  have to be looked up, the saved ones included, where passing one by now costs
+  no request at all. A link in `--batch` is looked up anyway.
 - **Facebook has no H.264 above its finished MP4s.** Of 14 public videos and
   reels from 2015 to 2026, half had a picture larger than their H.264 file, four
   of them above 720p, and it was always VP9 or AV1: three as picture and sound

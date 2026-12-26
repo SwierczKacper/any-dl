@@ -89,6 +89,22 @@ export function parseStretch(description) {
 	return { from, to, end: Boolean(match[3] ?? match[5]), soFar: Boolean(match[4] ?? match[6]), total: secondsOf(match[7]) };
 }
 
+/**
+ * The quality a file was saved in, by the name it has in --quality and in a
+ * {quality} template: "Quality: 1080p60". It is a tag of its own (the keywords)
+ * rather than more words in the description, because versions 4.17 and 4.18 take
+ * a description with anything added for a damaged one, and would fetch again
+ * every file that had it.
+ */
+export function formatQuality(name) {
+	return `Quality: ${name}`;
+}
+
+/** The quality in a keywords tag, or null when it is not one written here. */
+export function parseQuality(keywords) {
+	return /^Quality: ([^\s,;]{1,64})$/.exec(String(keywords ?? ''))?.[1] ?? null;
+}
+
 /** Whether the video is still as long as when the file was saved. */
 function sameLength(stretch, itemSec) {
 	if (!(itemSec > 0)) return true;

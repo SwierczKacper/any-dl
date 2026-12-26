@@ -3,7 +3,7 @@ import { basename, dirname, join } from 'node:path';
 
 import { readMp4Tags } from './mp4tags.js';
 import { numberedRegisters, planParts, registerCovers, registryPath } from './parts.js';
-import { chainStretches, parseStretch, stretchCovers, stretchSeconds } from './stretch.js';
+import { chainStretches, parseQuality, parseStretch, stretchCovers, stretchSeconds } from './stretch.js';
 import { parseTimestamp, UserFacingError } from './util.js';
 
 /**
@@ -306,15 +306,30 @@ export function fileHolds({ stretch, durationSec }, wanted) {
 }
 
 /**
+ * Whether a file is certain to be in another quality than the one `wanted`,
+ * which is given only when the names carry it: otherwise any quality counts.
+ */
+function inOtherQuality(file, wanted) {
+	return wanted.quality != null && file.quality != null && file.quality !== wanted.quality;
+}
+
+/** Whether it is certain to be in that quality, or in any when none is given. */
+function inQuality(file, wanted) {
+	return wanted.quality == null || file.quality === wanted.quality;
+}
+
+/**
  * The file to take for an item whose name is already on disk at `path`, or null
  * when what is there does not hold what this run wants: all of the item, or its
- * `from`-`to`.
+ * `from`-`to`, in the `quality` its name says when there is one in it.
  *
  * Only a file tagged with this very item can be called a cut: one that says
  * nothing about itself (saved before 4.3.0, or by something else) is trusted by
  * its name, as it always was. One that has the link but not the stretch it holds
  * (saved before that was written) is judged by its length when `byLength`, which
- * only a run after whole items can do, and trusted otherwise.
+ * only a run after whole items can do, and trusted otherwise. A file that does
+ * not say its quality has the one in its name. A --split part that says its
+ * stretch is judged like any other cut; one that does not is trusted.
  *
  * The new download then goes to "<name> (2).mp4", so the numbered copies are
  * looked at as well. Any of them that is this item, and does not say it is
@@ -325,28 +340,31 @@ export function fileHolds({ stretch, durationSec }, wanted) {
 export function copyByName(path, key, wanted, { byLength = true, providers, readTags = readMp4Tags, exists = existsSync } = {}) {
 	const tagsOf = (file) => {
 		const tags = readTags(file);
-		if (!tags?.comment || isPartTitle(tags.title) || keyFromUrl(tags.comment, providers) !== key) return null;
-		return { durationSec: tags.durationSec, stretch: parseStretch(tags.description) };
+		if (!tags?.comment || keyFromUrl(tags.comment, providers) !== key) return null;
+		const stretch = parseStretch(tags.description);
+		if (!stretch && isPartTitle(tags.title)) return null;
+		return { durationSec: tags.durationSec, stretch, quality: parseQuality(tags.keywords) };
 	};
 	const file = key ? tagsOf(path) : null;
 	if (!file) return path;
-	if (file.stretch ? fileHolds(file, wanted) : !byLength || holdsWholeItem(file.durationSec, wanted.itemSec)) return path;
+	if (!inOtherQuality(file, wanted) && (file.stretch ? fileHolds(file, wanted) : !byLength || holdsWholeItem(file.durationSec, wanted.itemSec))) return path;
 	const stem = path.replace(/\.mp4$/i, '');
 	for (let n = 2; exists(`${stem} (${n}).mp4`); n++) {
 		const copy = tagsOf(`${stem} (${n}).mp4`);
 		// Without its stretch, a numbered copy is no answer to a run after a range.
-		if (copy && (copy.stretch ? stretchCovers(copy.stretch, wanted) : byLength)) return `${stem} (${n}).mp4`;
+		if (copy && !inOtherQuality(copy, wanted) && (copy.stretch ? stretchCovers(copy.stretch, wanted) : byLength)) return `${stem} (${n}).mp4`;
 	}
 	return null;
 }
 
 /**
  * The MP4s under `root`, down to `depth` folders below it, by the id in their
- * tags: `{ found: Map key → [{ path, durationSec, stretch }], parts, stats }`. Hidden
- * folders and symlinks are not followed; files without a source link (made
- * before the tags were written, or by something else) are left out. --split
- * parts are kept apart, in `parts`: Map key → [{ path, title, durationSec,
- * stretch, mtimeMs }]. `stretch` is null for files that do not say what they hold.
+ * tags: `{ found: Map key → [{ path, durationSec, stretch, quality }], parts,
+ * stats }`. Hidden folders and symlinks are not followed; files without a source
+ * link (made before the tags were written, or by something else) are left out.
+ * --split parts are kept apart, in `parts`: Map key → [{ path, title,
+ * durationSec, stretch, quality, mtimeMs }]. `stretch` and `quality` are null for
+ * files that do not say them.
  */
 export function scanForIds(root, { depth = 1, readTags = readMp4Tags, listDir = listDirSafe, mtime = mtimeSafe, providers } = {}) {
 	const found = new Map();
@@ -366,15 +384,15 @@ export function scanForIds(root, { depth = 1, readTags = readMp4Tags, listDir = 
 			if (!tags?.comment) continue;
 			const key = keyFromUrl(tags.comment, providers);
 			if (!key) continue;
-			const stretch = parseStretch(tags.description);
+			const about = { durationSec: tags.durationSec ?? null, stretch: parseStretch(tags.description), quality: parseQuality(tags.keywords) };
 			if (isPartTitle(tags.title)) {
 				if (!parts.has(key)) parts.set(key, []);
-				parts.get(key).push({ path, title: tags.title, durationSec: tags.durationSec ?? null, stretch, mtimeMs: mtime(path) });
+				parts.get(key).push({ path, title: tags.title, ...about, mtimeMs: mtime(path) });
 				continue;
 			}
 			stats.tagged++;
 			if (!found.has(key)) found.set(key, []);
-			found.get(key).push({ path, durationSec: tags.durationSec ?? null, stretch });
+			found.get(key).push({ path, ...about });
 		}
 	};
 	walk(root, 0);
@@ -407,8 +425,8 @@ function isUnfinished(base, { readRegister, exists }) {
 
 /**
  * --split parts that together hold what is `wanted` (`{ from, to, openEnd }`, as
- * registerCovers takes it), going by the stretch each says it holds: `{ files,
- * base }` as from findPartSet, or null.
+ * registerCovers takes it, and `quality` as copyByName does), going by the
+ * stretch each says it holds: `{ files, base }` as from findPartSet, or null.
  *
  * However they were cut: at another --split, re-cut with --replan, carried on
  * once the video had grown, or as a wider range than the one wanted. Like a
@@ -422,7 +440,7 @@ function isUnfinished(base, { readRegister, exists }) {
 export function findPartsHolding(candidates, wanted, { readRegister = readJson, exists = existsSync } = {}) {
 	const groups = new Map();
 	for (const entry of candidates ?? []) {
-		if (!entry.stretch) continue;
+		if (!entry.stretch || !inQuality(entry, wanted)) continue;
 		const base = partBase(entry.path);
 		const group = base ?? dirname(entry.path) + '\0';
 		if (!groups.has(group)) groups.set(group, { base, entries: [] });
@@ -553,13 +571,18 @@ export function createIdIndex(scanOptions = {}) {
 		/**
 		 * A file holding what is `wanted`, as copyByName takes it. For a range only
 		 * one that says which stretch it holds will do; a length proves nothing.
+		 * Nor does it for a --split part, which may be one chapter that is nearly
+		 * all of the video; one that says it holds everything wanted is as good as
+		 * any file. For a `quality`, only one that says it is in it.
 		 */
 		find(root, depth, key, wanted) {
 			if (!key) return null;
 			const whole = !(wanted.from > 0) && wanted.to == null;
-			const entries = scan(root, depth).found.get(key) ?? [];
+			const { found, parts } = scan(root, depth);
 			const holds = (entry) => (entry.stretch ? fileHolds(entry, wanted) : whole && holdsWholeItem(entry.durationSec, wanted.itemSec));
-			return entries.find(holds)?.path ?? null;
+			const usable = (entry) => inQuality(entry, wanted) && holds(entry);
+			const part = (entry) => entry.stretch && usable(entry);
+			return (found.get(key)?.find(usable) ?? parts.get(key)?.find(part))?.path ?? null;
 		},
 		/** The same for a --split run: see findPartsHolding. */
 		findPartsHolding(root, depth, key, wanted) {
