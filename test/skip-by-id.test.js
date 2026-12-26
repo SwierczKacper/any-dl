@@ -509,7 +509,7 @@ test('findPartSet refuses anything that may not be the whole item', () => {
 		'a range of whole parts': partsOf([HOUR, HOUR, HOUR]),
 		'a chapter split': partsOf(wholeSet, { chapters: ['A', 'B', 'C', 'D'] }),
 		'a re-cut plan, numbered against two totals': [...partsOf([HOUR, HOUR], { total: 4 }), ...partsOf([HOUR, HOUR / 2], { from: 3, total: 5 })],
-		'the same part twice': [...whole, { ...whole[1], path: '/v/copy.mp4' }],
+		'the same part twice': [...whole, { ...whole[1], path: join('/v', 'copy.mp4') }],
 		'parts in different folders': [...whole.slice(0, 2), ...partsOf(wholeSet, { dir: '/w' }).slice(2)],
 		'a longer video by now': partsOf([HOUR, HOUR, HOUR, HOUR / 4]),
 	};
