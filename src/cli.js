@@ -1730,7 +1730,7 @@ async function waitForLive(provider, channel, options) {
  * the way — it is carried on, which is what running the command again after a
  * crash or a lost connection should do. Any other partial is left alone.
  */
-async function liveOutputPath(path, media, variant) {
+async function liveOutputPath(path, media, variant, fromStart) {
 	const ext = extname(path);
 	const stem = path.slice(0, path.length - ext.length);
 	for (let counter = 1; ; counter += 1) {
@@ -1738,8 +1738,42 @@ async function liveOutputPath(path, media, variant) {
 		if (existsSync(candidate)) continue;
 		const partial = `${candidate}.part`;
 		if (!existsSync(partial)) return { path: candidate, append: false };
-		if (await partialBelongs(partial, { broadcast: media.id, quality: variant.name })) return { path: candidate, append: true };
+		if (await partialBelongs(partial, { broadcast: media.id, quality: variant.name, fromStart })) return { path: candidate, append: true };
 	}
+}
+
+// A broadcast this young may simply have no recording yet: Twitch's was seen to
+// appear about fifteen seconds in, and --wait can notice a start sooner.
+const ARCHIVE_EXPECTED_WITHIN_SECONDS = 120;
+const ARCHIVE_RETRY_SECONDS = 10;
+const ARCHIVE_ATTEMPTS = 3;
+
+/**
+ * --from-start: the qualities of the recording the site is making of this
+ * broadcast, or null when there is none to read. That is not an error. The
+ * broadcast is passing meanwhile, so recording it from now on, and saying so,
+ * serves better than a refusal, above all with --wait and nobody watching.
+ * Exported for tests.
+ */
+export async function findLiveArchive(provider, media, { wait = sleep } = {}) {
+	let why = '';
+	for (let attempt = 1; ; attempt += 1) {
+		let worthAsking = (Date.now() - Date.parse(media.startTime ?? '')) / 1000 < ARCHIVE_EXPECTED_WITHIN_SECONDS;
+		try {
+			const masterUrl = await provider.getLiveArchive?.(media);
+			if (masterUrl) return await getVariants(masterUrl);
+			why = 'the site offers none, as when a channel keeps no VODs';
+		} catch (err) {
+			if (!(err instanceof UserFacingError)) throw err;
+			why = err.message.replace(/\.$/, '');
+			if (![403, 404].includes(err.status)) worthAsking ||= attempt < ARCHIVE_ATTEMPTS;
+		}
+		if (!worthAsking) break;
+		await wait(ARCHIVE_RETRY_SECONDS * 1000);
+	}
+	warn(`No recording of this broadcast to start from (${why}).`);
+	info('Recording from now on instead.');
+	return null;
 }
 
 /** The variant of a fresh master playlist that matches the one being recorded. */
@@ -1788,6 +1822,7 @@ function makeLiveReporter(mode) {
 				? `A piece of ${event.seconds.toFixed(1)} s could not be fetched and is missing from the recording.`
 				: `${formatDuration(event.seconds)} of the broadcast passed before it could be fetched and is missing from the recording.`;
 		}
+		if (event.type === 'caught-up') return `Caught up with the broadcast at ${formatDuration(event.seconds)}; recording on as it goes.`;
 		if (event.type === 'reopened') return 'The playlist stopped answering; picked the stream up again.';
 		return null;
 	};
@@ -1877,7 +1912,8 @@ async function runLive(target, provider, options) {
 	}
 	rememberChannel(provider.key, media.channel);
 
-	const variants = await getVariants(media.masterUrl);
+	const archive = options.fromStart ? await findLiveArchive(provider, media) : null;
+	const variants = archive ?? (await getVariants(media.masterUrl));
 
 	if (options.qualities) {
 		for (const choice of qualityChoices(variants, 0)) process.stdout.write(`${choice.name}\n`);
@@ -1928,9 +1964,10 @@ async function runLive(target, provider, options) {
 	const requestedName = nameOf(media, provider, options, variant);
 	const placed = placeOutput(outputDir, requestedName);
 	mkdirSync(placed.dir, { recursive: true });
-	const { path: outputPath, append } = await liveOutputPath(placed.path, media, variant);
+	const { path: outputPath, append } = await liveOutputPath(placed.path, media, variant, Boolean(archive));
 	info(`File:    ${outputPath}`);
 	if (append) info('A partial recording of this broadcast is there already; carrying it on.');
+	if (archive) describeBacklog(media, variant, placed.dir);
 
 	if (!unattended && !pickedFromList) {
 		const proceed = await confirm({ message: 'Start recording?', defaultValue: true });
@@ -1950,7 +1987,7 @@ async function runLive(target, provider, options) {
 	process.on('SIGINT', stop);
 	process.on('SIGTERM', stop);
 	try {
-		return await recordAndSave({ media, provider, options, variant, outputPath, append, signal: interrupt.signal });
+		return await recordAndSave({ media, provider, options, variant, outputPath, append, fromStart: Boolean(archive), signal: interrupt.signal });
 	} finally {
 		process.off('SIGINT', stop);
 		process.off('SIGTERM', stop);
@@ -1958,7 +1995,20 @@ async function runLive(target, provider, options) {
 	}
 }
 
-async function recordAndSave({ media, provider, options, variant, outputPath, append, signal }) {
+/** What --from-start is about to fetch before it is level with the broadcast. */
+function describeBacklog(media, variant, dir) {
+	const elapsed = (Date.now() - Date.parse(media.startTime ?? '')) / 1000;
+	if (!(elapsed > 0)) return;
+	const bytes = estimateBytes(variant, elapsed);
+	info(`From the start: ${formatDuration(elapsed)} broadcast so far${bytes ? `, about ${formatBytes(bytes)}` : ''}`);
+	const free = freeSpaceBytes(dir);
+	// The pieces and the MP4 made from them are on the disk together at the end.
+	if (bytes && free != null && free < bytes * 2) {
+		warn(`That needs about ${formatBytes(bytes * 2)} while it is combined, and ${formatBytes(free)} is free. Recording stops, and saves, before the disk fills up.`);
+	}
+}
+
+async function recordAndSave({ media, provider, options, variant, outputPath, append, fromStart, signal }) {
 	const partPath = `${outputPath}.part`;
 	info('Recording — Ctrl+C stops it and saves what has been recorded.');
 	process.stderr.write('\n');
@@ -1972,12 +2022,17 @@ async function recordAndSave({ media, provider, options, variant, outputPath, ap
 			reopen: async () => {
 				const again = await provider.getLive(media.channel);
 				if (!again || String(again.id) !== String(media.id)) return null;
+				if (fromStart) {
+					const masterUrl = await provider.getLiveArchive(again);
+					return masterUrl ? sameVariant(await getVariants(masterUrl), variant).url : variant.url;
+				}
 				return sameVariant(await getVariants(again.masterUrl), variant).url;
 			},
 			target: partPath,
 			broadcast: media.id,
 			quality: variant.name,
 			append,
+			fromStart,
 			concurrency: options.connections,
 			signal,
 			onProgress: reporter.onProgress,
@@ -1992,11 +2047,15 @@ async function recordAndSave({ media, provider, options, variant, outputPath, ap
 		ended: 'The stream has ended.',
 		interrupted: 'Stopped.',
 		stalled: 'Nothing has arrived for five minutes although the channel still shows as live; stopping.',
-		unreachable: 'Neither the stream nor the site has answered for fifteen minutes; stopping and saving what was recorded. Running the same command while the stream is still live records the rest.',
+		unreachable: `Neither the stream nor the site has answered for fifteen minutes; stopping and saving what was recorded. ${fromStart ? 'The VOD should hold the rest once the network is back.' : 'Running the same command while the stream is still live records the rest.'}`,
 		disk: 'The disk is nearly full; stopping while there is still room to write the MP4.',
-		format: 'The stream changed format part way through, which one file cannot hold. What came before is saved; run the same command again to record the rest into a second file.',
+		format: `The stream changed format part way through, which one file cannot hold. What came before is saved; run the same command again${fromStart ? ' without --from-start' : ''} to record the rest into a second file.`,
 	}[result.reason];
 	(result.reason === 'ended' || result.reason === 'interrupted' ? info : warn)(why);
+
+	if (result.behindSeconds >= 60) {
+		warn(`This was still catching up: about ${formatDuration(result.behindSeconds)} already broadcast is not in the recording.`);
+	}
 
 	if (result.seconds < MINIMUM_USEFUL_SECONDS) {
 		await discardLivePartial(partPath);

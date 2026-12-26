@@ -32,6 +32,14 @@ import { UserFacingError } from './util.js';
  * date range whose value is not `live`. Any one of them is enough to leave a
  * segment out. Kick's IVS playlist carries the same `live` titles and a
  * `live-video-net-stream-source` range, and no adverts have been seen in it.
+ *
+ * With --from-start the playlist is a different one: the recording the site
+ * itself is making, which both publish while the broadcast runs. That is a list
+ * that only grows (`#EXT-X-PLAYLIST-TYPE:EVENT`), numbered from 0 and holding
+ * everything since the first second, so nothing passes by unseen and there is
+ * no live edge to join: following it to its end is the whole job. It is a
+ * little behind the broadcast (new pieces every ten seconds) and carries no
+ * adverts. Kick's lists two-second pieces as byte ranges of ten-second files.
  */
 
 const LIVE_SEQUENCE_TAGS = ['#EXT-X-TWITCH-LIVE-SEQUENCE:', '#EXT-X-NET-LIVE-VIDEO-LIVE-SEQUENCE:'];
@@ -46,6 +54,19 @@ function parseExtinf(line) {
 		seconds: Number.isFinite(seconds) && seconds >= 0 ? seconds : null,
 		title: comma === -1 ? '' : body.slice(comma + 1).trim(),
 	};
+}
+
+/**
+ * `#EXT-X-BYTERANGE:<length>[@<offset>]`. Without an offset the range starts
+ * where the one before it ended.
+ */
+function parseByteRange(line, previous) {
+	const match = line.match(/^#EXT-X-BYTERANGE:(\d+)(?:@(\d+))?$/);
+	if (!match || Number(match[1]) === 0) {
+		throw new UserFacingError(`The playlist gives an unreadable byte range (${line}).`, 'Please report the channel.');
+	}
+	const offset = match[2] != null ? Number(match[2]) : previous ? previous.offset + previous.length : 0;
+	return { offset, length: Number(match[1]) };
 }
 
 function timeOf(value) {
@@ -83,7 +104,7 @@ export function isAdvert(segment, { ranges = [], sources = [] } = {}) {
  * milliseconds, and `init` the `#EXT-X-MAP` in force, if any. An empty playlist
  * is not an error here: a stream that has only just started can serve one.
  */
-export function parseLivePlaylist(text, playlistUrl) {
+export function parseLivePlaylist(text, playlistUrl, { byteRanges = false } = {}) {
 	const segments = [];
 	const ranges = [];
 	const sources = [];
@@ -92,6 +113,7 @@ export function parseLivePlaylist(text, playlistUrl) {
 	let ended = false;
 
 	let pending = null;
+	let range = null;
 	let pdt = null;
 	let discontinuity = false;
 	let liveSeqTag = null;
@@ -115,7 +137,9 @@ export function parseLivePlaylist(text, playlistUrl) {
 				discontinuity,
 				init,
 				advert: false,
+				...(range && { byteRange: range }),
 			});
+			range = null;
 			pending = null;
 			pdt = null;
 			discontinuity = false;
@@ -159,6 +183,8 @@ export function parseLivePlaylist(text, playlistUrl) {
 					'Please report the channel — no supported site has served an encrypted playlist before.'
 				);
 			}
+		} else if (byteRanges && line.startsWith('#EXT-X-BYTERANGE:')) {
+			range = parseByteRange(line, segments.at(-1)?.byteRange);
 		} else if (line.startsWith('#EXT-X-BYTERANGE:')) {
 			throw new UserFacingError(
 				'This live stream packs several segments into one file, which is not supported.',
@@ -293,6 +319,94 @@ export function createLiveTracker({ lastLiveSeq = null, lastPdt = null } = {}) {
 	};
 }
 
+// How much video one request may cover when neighbouring byte ranges are joined.
+// Kick's files are ten seconds long, so in practice a file is one request.
+const JOIN_SECONDS = 15;
+
+/**
+ * Where a --from-start recording has got to in the site's own recording.
+ *
+ * That list is never renumbered, so the position is simply the number of the
+ * next segment. It moves only once a piece has been written (`done`), never on
+ * having seen it: unlike a live window, what failed now can be asked for again.
+ *
+ * The number belongs to one recording, named by its path. Should the site ever
+ * hand out another for the same broadcast, the date the last piece ended at
+ * says where to carry on in the new one.
+ */
+export function createArchiveReader({ next = 0, source = null, lastPdt = null } = {}) {
+	let moved = false;
+
+	return {
+		/** The playlist about to be read, at the start of a run and after every reopen. */
+		open(url) {
+			const path = new URL(url).pathname;
+			if (source != null && path !== source) moved = true;
+			source = path;
+		},
+
+		/**
+		 * The next `limit` pieces to fetch, in order, each `{ url, byteRange,
+		 * seconds, init, end, pdtEnd }`. Neighbouring ranges of one file are one
+		 * piece: five requests for what one can bring would be wasteful.
+		 */
+		pending(playlist, limit) {
+			if (moved) {
+				const found = playlist.segments.find((s) => s.pdt != null && lastPdt != null && s.pdt + s.seconds * 500 > lastPdt);
+				next = found?.seq ?? playlist.mediaSequence + playlist.segments.length;
+				moved = false;
+			}
+
+			const pieces = [];
+			for (let i = Math.max(0, next - playlist.mediaSequence); i < playlist.segments.length; i += 1) {
+				const segment = playlist.segments[i];
+				const pdtEnd = segment.pdt == null ? null : segment.pdt + segment.seconds * 1000;
+				const last = pieces.at(-1);
+				if (
+					last?.byteRange &&
+					segment.byteRange &&
+					last.url === segment.url &&
+					last.init === segment.init &&
+					last.byteRange.offset + last.byteRange.length === segment.byteRange.offset &&
+					last.seconds + segment.seconds <= JOIN_SECONDS
+				) {
+					last.byteRange.length += segment.byteRange.length;
+					last.seconds += segment.seconds;
+					last.end = segment.seq + 1;
+					last.pdtEnd = pdtEnd;
+					continue;
+				}
+				if (pieces.length === limit) break;
+				pieces.push({
+					url: segment.url,
+					byteRange: segment.byteRange ? { ...segment.byteRange } : null,
+					seconds: segment.seconds,
+					init: segment.init,
+					end: segment.seq + 1,
+					pdtEnd,
+				});
+			}
+			return pieces;
+		},
+
+		/** This piece is dealt with: written, or given up on. */
+		done(piece) {
+			next = piece.end;
+			if (piece.pdtEnd != null) lastPdt = piece.pdtEnd;
+		},
+
+		/** Seconds the playlist lists beyond the position. */
+		behind(playlist) {
+			return playlist.segments.reduce((total, s) => (s.seq >= next ? total + s.seconds : total), 0);
+		},
+
+		/** What a later run needs to carry on. */
+		snapshot() {
+			return { fromStart: true, next, source, lastPdt };
+		},
+	};
+}
+
 /**
  * How long to wait before reading the playlist again, in seconds: the target
  * duration after a change, half of it when nothing was new — what the HLS
@@ -325,11 +439,17 @@ export async function readLiveState(target) {
 /**
  * Whether a partial recording at `target` belongs to this broadcast at this
  * quality, so it can be carried on. Anything else — another broadcast, another
- * quality, no record at all — is left alone.
+ * quality, no record at all — is left alone. So is a recording that began part
+ * way through when this one is to begin at the start, and the other way round.
  */
-export async function partialBelongs(target, { broadcast, quality }) {
+export async function partialBelongs(target, { broadcast, quality, fromStart = false }) {
 	const state = await readLiveState(target);
-	return Boolean(state && String(state.broadcast) === String(broadcast) && state.quality === (quality ?? null));
+	return Boolean(
+		state &&
+			String(state.broadcast) === String(broadcast) &&
+			state.quality === (quality ?? null) &&
+			Boolean(state.fromStart) === fromStart
+	);
 }
 
 export async function discardLivePartial(target) {
@@ -346,6 +466,10 @@ const MAX_UNREACHABLE_SECONDS = 900;
 // The longest a Retry-After on the playlist is honoured for; a live playlist
 // asking for more would be past the window by the time it was asked again.
 const MAX_RETRY_AFTER_SECONDS = 60;
+// With --from-start, how many looks in a row a piece may fail (each one already
+// several attempts, and only counted while the playlist itself answers) before
+// it is given up on: more than a passing fault lasts.
+const PIECE_ROUNDS = 6;
 // Kept free so the MP4 can still be written beside the pieces once recording stops.
 const DISK_MARGIN_BYTES = 256 * 1024 * 1024;
 
@@ -404,8 +528,14 @@ async function startsWith(file, expected) {
  * moment it is a playable MPEG-TS (or init segment plus fragments) that ffmpeg
  * can remux — whether this returns normally or the process is killed.
  *
- * Resolves `{ bytes, seconds, segments, advertSeconds, missedSeconds, reason }`,
- * `reason` being ended, interrupted, stalled, unreachable, disk or format.
+ * With `fromStart`, `playlistUrl` is the site's own recording of the broadcast
+ * instead, which reaches back to its first second and keeps growing. What is
+ * already there is fetched as fast as it comes, and from then on each new piece.
+ *
+ * Resolves `{ bytes, seconds, segments, advertSeconds, missedSeconds, reason,
+ * behindSeconds }`, `reason` being ended, interrupted, stalled, unreachable,
+ * disk or format, and `behindSeconds` how much a recording from the start still
+ * had to fetch when it stopped (0 for one that began at the live edge).
  */
 export async function recordLive({
 	playlistUrl,
@@ -414,6 +544,7 @@ export async function recordLive({
 	broadcast,
 	quality = null,
 	append = false,
+	fromStart = false,
 	concurrency = 4,
 	signal,
 	onProgress,
@@ -438,7 +569,9 @@ export async function recordLive({
 		await rm(target, { force: true });
 	}
 
-	const tracker = createLiveTracker(previous ?? {});
+	const archive = fromStart ? createArchiveReader(previous ?? {}) : null;
+	archive?.open(playlistUrl);
+	const tracker = archive ?? createLiveTracker(previous ?? {});
 	let seconds = previous?.seconds ?? 0;
 	let segments = previous?.segments ?? 0;
 	let advertSeconds = previous?.advertSeconds ?? 0;
@@ -537,6 +670,14 @@ export async function recordLive({
 	let failures = 0;
 	let askAfter = null;
 	let reason = 'ended';
+	let behindSeconds = 0;
+	let caughtUp = false;
+	const stubborn = { end: null, rounds: 0 };
+
+	const diskFull = () => {
+		const free = freeBytes();
+		return free != null && free < bytes + DISK_MARGIN_BYTES;
+	};
 
 	const heartbeat = setInterval(report, 500);
 	heartbeat.unref?.();
@@ -567,10 +708,34 @@ export async function recordLive({
 
 			// Parsed outside the try: a playlist this cannot read (encrypted, say)
 			// will not become readable by asking again.
-			const playlist = text == null ? null : parseLivePlaylist(text, url);
+			const playlist = text == null ? null : parseLivePlaylist(text, url, { byteRanges: fromStart });
 			let changed = false;
+			const readAt = now();
 
-			if (playlist) {
+			if (playlist && archive) {
+				const outcome = await writeArchive(playlist);
+				changed = outcome.changed;
+				if (changed) {
+					quietSince = now();
+					reopenedToNothing = false;
+				}
+				if (outcome.stop) {
+					reason = outcome.stop;
+					break;
+				}
+				if (behindSeconds === 0) {
+					if (playlist.ended) {
+						reason = 'ended';
+						break;
+					}
+					// Level with the broadcast only if getting here took no longer than
+					// the site takes to publish more; otherwise there is more already.
+					if (!caughtUp && now() - readAt < pollDelaySeconds(playlist, true) * 1000) {
+						caughtUp = true;
+						onEvent?.({ type: 'caught-up', seconds });
+					}
+				}
+			} else if (playlist) {
 				const taken = tracker.take(playlist);
 				changed = taken.changed;
 				if (changed) {
@@ -603,15 +768,16 @@ export async function recordLive({
 				}
 			}
 
-			const free = freeBytes();
-			if (free != null && free < bytes + DISK_MARGIN_BYTES) {
+			if (diskFull()) {
 				reason = 'disk';
 				break;
 			}
 
 			const quiet = (now() - quietSince) / 1000;
 			const sinceReopen = (now() - lastReopen) / 1000;
-			if ((gone && sinceReopen > 10) || (quiet > STALL_SECONDS && sinceReopen > STALL_SECONDS)) {
+			// Pieces listed but not fetched yet are not a playlist that stopped moving.
+			const stuck = quiet > STALL_SECONDS && !(playlist && behindSeconds > 0);
+			if ((gone && sinceReopen > 10) || (stuck && sinceReopen > STALL_SECONDS)) {
 				lastReopen = now();
 				let next;
 				try {
@@ -626,6 +792,9 @@ export async function recordLive({
 						break;
 					}
 				}
+				// The site's own recording outlives the broadcast, so when it could not
+				// be read just now, its last pieces are still worth coming back for.
+				if (next === null && archive && !gone && !playlist && quiet <= MAX_UNREACHABLE_SECONDS) next = undefined;
 				if (next === null) {
 					reason = 'ended';
 					break;
@@ -640,14 +809,18 @@ export async function recordLive({
 					}
 					reopenedToNothing = true;
 					url = next;
-					tracker.newSession();
+					if (archive) archive.open(url);
+					else tracker.newSession();
 					onEvent?.({ type: 'reopened' });
 					continue;
 				}
 			}
 
 			const delay = playlist ? pollDelaySeconds(playlist, changed) : Math.max(Math.min(2 * failures, 10), askAfter ?? 0);
-			await wait(delay * 1000, signal);
+			// Catching up on hours of broadcast takes a while and the list grows in the
+			// meantime, so that time counts towards the wait.
+			const spent = archive ? now() - readAt : 0;
+			await wait(Math.max(delay * 1000 - spent, 0), signal);
 		}
 		if (signal?.aborted) reason = 'interrupted';
 	} finally {
@@ -657,7 +830,60 @@ export async function recordLive({
 
 	if (segments > 0 || previous) await saveState();
 	report();
-	return { bytes, seconds, segments, advertSeconds, missedSeconds, reason };
+	return { bytes, seconds, segments, advertSeconds, missedSeconds, reason, behindSeconds };
+
+	/**
+	 * Write everything the site's recording holds past the position, a few pieces
+	 * at a time so that hours of backlog never sit in memory. Answers `changed`,
+	 * and `stop` with a reason when recording has to end. A piece that fails is
+	 * asked for again on the next look instead of being skipped.
+	 */
+	async function writeArchive(playlist) {
+		let changed = false;
+		for (;;) {
+			const pieces = archive.pending(playlist, concurrency);
+			behindSeconds = archive.behind(playlist);
+			if (pieces.length === 0) return { changed };
+
+			const results = await fetchAll(pieces, concurrency, (piece) => fetchSegment(piece.url, signal, null, piece.byteRange));
+			if (signal?.aborted) return { changed, stop: 'interrupted' };
+
+			for (const [index, piece] of pieces.entries()) {
+				const ready = results[index].error ? 'missing' : await prepareFor(piece);
+				if (signal?.aborted || ready === 'format') {
+					behindSeconds = archive.behind(playlist);
+					await saveState();
+					return { changed, stop: ready === 'format' ? 'format' : 'interrupted' };
+				}
+				if (ready === 'missing') {
+					stubborn.rounds = stubborn.end === piece.end ? stubborn.rounds + 1 : 1;
+					stubborn.end = piece.end;
+					if (stubborn.rounds < PIECE_ROUNDS) {
+						behindSeconds = archive.behind(playlist);
+						await saveState();
+						return { changed };
+					}
+					missed(piece.seconds, 'failed');
+				} else {
+					try {
+						await handle.write(results[index].buffer);
+					} catch (error) {
+						throw writeFailure(error);
+					}
+					bytes += results[index].buffer.length;
+					seconds += piece.seconds;
+					segments += 1;
+				}
+				archive.done(piece);
+				changed = true;
+			}
+
+			await saveState();
+			report();
+			behindSeconds = archive.behind(playlist);
+			if (behindSeconds > 0 && diskFull()) return { changed, stop: 'disk' };
+		}
+	}
 
 	/**
 	 * Fetch the new segments (a few at once) and append them in order. Returns

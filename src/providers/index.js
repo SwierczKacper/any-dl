@@ -14,7 +14,9 @@ import * as facebook from './facebook.js';
  * `getChannelClips`, called when the site leaves part of a listing out of
  * reach, so --all can say so rather than lose items without a word. And
  * `getLive(channel)`, for --live: the channel's current broadcast as an item
- * with `kind: 'live'` and a `masterUrl`, or null when it is not live. And
+ * with `kind: 'live'` and a `masterUrl`, or null when it is not live. With it,
+ * `getLiveArchive(media)`, for --from-start: the master playlist of the
+ * recording the site is making of that broadcast, or null when it has none. And
  * `channels: false` for a site with no channel listings, which is then not
  * offered for a bare channel name.
  */

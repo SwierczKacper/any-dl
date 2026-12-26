@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Record a running broadcast from its beginning** with `--live --from-start`.
+  What was already shown is fetched first, then recording carries on until the
+  stream ends or Ctrl+C. It reads the recording Kick and Twitch themselves make
+  while a broadcast runs, so it holds no adverts, and what passes during a lost
+  connection is fetched afterwards rather than missing. A channel that keeps no
+  VODs, or keeps them for subscribers, has nothing to read: recording then
+  begins now, with a warning. Without the option `--live` works as before.
+
 ## 4.13.1
 
 - **`--split` no longer writes over parts of another download.** All parts of

@@ -182,7 +182,8 @@ This one:
   one broken link does not stop the rest
 - **Records a channel while it is live** with `--live`, Twitch adverts left
   out, saving an MP4 when the stream ends or you press Ctrl+C; `--wait` starts
-  it as soon as the channel goes live
+  it as soon as the channel goes live, and `--from-start` begins with the first
+  second of a broadcast that is already running
 - **Takes a stream bigger than your disk in parts** with `--split`, and when
   the free space changes halfway, `--replan` re-cuts only the parts still to
   come
@@ -439,6 +440,7 @@ export ANY_DL_PROVIDER=twitch
 | `-a, --batch <file>` | download every link in a file, one per line; blank lines and `#` comments are skipped, `-` reads stdin |
 | `--live` | record what the channel is broadcasting now, until the stream ends or Ctrl+C; either way the MP4 is saved — see [Recording a live stream](#recording-a-live-stream) |
 | `--wait` | with `--live`, check every minute until the channel goes live, then record; asks nothing, so it can be left running |
+| `--from-start` | with `--live`, begin with the start of the broadcast instead of now: what was already shown is fetched first, then recording goes on — see [From the start of the broadcast](#from-the-start-of-the-broadcast) |
 | `--faststart` | move the MP4 index to the front — nicer for streaming, slow on huge files |
 | `--connections <n>` | how many pieces to fetch at once, 1–16 (default: 8) |
 | `--split <size>` | save as several files: `2h`, `10GB`, `auto` to fit the free disk, or `chapters` for one file per game played (Twitch) |
@@ -498,6 +500,9 @@ any-dl kick somechannel --live -q 720p60 -d ~/Videos
 
 # Leave it running: start recording as soon as the channel goes live
 any-dl twitch somechannel --live --wait -d ~/Videos
+
+# Tuned in late? Record it from its first second, then carry on live
+any-dl kick somechannel --live --from-start -d ~/Videos
 
 # Grab the direct stream URL for your own tooling
 any-dl <url> --json | jq -r .sourceUrl
@@ -765,6 +770,53 @@ under way. `--from`, `--to`, `--length`, `--chapter`, `--split`, `--clips`,
 `--list`, `--all` and `--batch` need a finished video and cannot be combined
 with `--live`; once the broadcast is over, its VOD can be downloaded with all
 of them.
+
+#### From the start of the broadcast
+
+`--live` begins where the broadcast is now. With `--from-start` it begins where
+the broadcast began: everything shown so far is fetched first, as fast as your
+connection allows, and recording then carries on until the stream ends or you
+press Ctrl+C.
+
+```bash
+any-dl kick catalinapaz24 --live --from-start -q 480p30 -y -d ~/Videos
+```
+
+```
+› Checking whether catalinapaz24 is live on Kick…
+
+› CASINITO EN BETWINNER CON VISTA AL MAR
+› live since 2026-12-26 01:44 · Slots & Casino · 43 watching
+
+› Quality: 480p30 (852x480, 1.49 Mbps)
+› File:    ~/Videos/catalinapaz24 - 2026-12-26 - CASINITO EN BETWINNER CON VISTA AL MAR.mp4
+› From the start: 00:05:45 broadcast so far, about 61.6 MB
+› Recording — Ctrl+C stops it and saves what has been recorded.
+
+› Caught up with the broadcast at 00:05:50; recording on as it goes.
+  ● REC   00:06:20   64.4 MB   189.5 KB/s
+```
+
+It reads the recording the site itself is making, the one that becomes the VOD,
+which both Kick and Twitch publish while the broadcast runs. That has a few
+consequences:
+
+- **There are no adverts in it**, so on Twitch nothing has to be left out.
+- **It runs ten to twenty seconds behind.** New pieces appear every ten
+  seconds, so stopping with Ctrl+C leaves out the last few moments. When the
+  broadcast ends by itself, the recording goes to its very end.
+- **A lost connection costs nothing.** What passed in the meantime is still
+  there and is fetched once the network is back, also when the process was
+  killed and the same command is run again.
+- **Ctrl+C while catching up saves what has been fetched**, which then ends
+  well before now; a message says how much is not in it.
+- **Not every broadcast has one.** Twitch channels can keep no VODs, or keep
+  them for subscribers. Recording then begins now, as without the option, and a
+  warning says so.
+
+With `--wait`, it makes sure the first moments before the start was noticed are
+in the file too. A long broadcast is a lot of video: the size so far is shown
+before it begins, and the disk needs room for about twice that.
 
 ### Facebook
 
@@ -1330,7 +1382,8 @@ src/browser.js          Chrome detection + reading the Cloudflare-protected API
 src/hls.js              master playlist parsing and quality selection
 src/segments.js         media playlist parsing and range selection
 src/downloader.js       fetching segments, in order, with resume and retry
-src/live.js             --live: polling a live playlist, leaving adverts out
+src/live.js             --live: polling a live playlist, leaving adverts out, and
+                        --from-start: following the site's own recording
 src/parts.js            --split planning, --replan and the parts register
 src/lock.js             one run per output file, so two cannot corrupt each other
 src/ffmpeg.js           ffmpeg detection, remux, progress parsing
@@ -1420,7 +1473,8 @@ for its current link.
 
 **Does this work on live streams?**
 Yes, with `--live`: it records from the moment you run it until the stream ends
-or you press Ctrl+C, and `--wait` starts it when the channel goes live. See
+or you press Ctrl+C, `--wait` starts it when the channel goes live, and
+`--from-start` includes what was broadcast before you ran it. See
 [Recording a live stream](#recording-a-live-stream). Once the broadcast is
 over, its VOD downloads like any other.
 
