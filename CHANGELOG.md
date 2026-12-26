@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.20.1
+
+- **A cut of a Facebook size with its sound in a second file, killed while the
+  two were being joined, no longer fetches the picture again.** The next run took
+  what was there for another video and started over.
+
 ## 4.20.0
 
 - **A Facebook video whose H.264 file is tiny now says so when there is more.** A

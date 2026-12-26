@@ -509,6 +509,31 @@ for (const [what, files] of [
 	});
 }
 
+test('a cut killed while it was being joined does not fetch anything again', T, async () => {
+	await withDownload(async ({ start, site, output, files, said }) => {
+		delete process.env.FAKE_FFMPEG_SECONDS;
+		const cut = () => start(undefined, { from: 12, to: 21 });
+		// A join that fails leaves both files as well; a killed one leaves their
+		// indexes hidden on top of that.
+		process.env.FAKE_FFMPEG_MODE = 'fail';
+		try {
+			await assert.rejects(cut());
+		} finally {
+			delete process.env.FAKE_FFMPEG_MODE;
+		}
+		for (const end of ['.part', '.sound.part']) assert.ok(hideFragmentIndex(output + end, { always: true }));
+
+		const before = site.log.length;
+		assert.equal((await cut()).status, 'saved');
+		assert.doesNotMatch(said(), /starting over/);
+		const asked = site.log.slice(before).map(({ path, range }) => `${path} ${range}`);
+		assert.ok(!asked.includes(`/v.mp4 bytes=${PICTURE_HEAD + 80_000}-${PICTURE_HEAD + 199_999}`), asked.join(', '));
+		assert.ok(!asked.includes(`/v.mp4 bytes=0-${PICTURE_HEAD - 1}`), asked.join(', '));
+		assert.ok(!asked.includes(`/a.mp4 bytes=0-${SOUND_HEAD - 1}`), asked.join(', '));
+		assert.deepEqual(files(), [OUTPUT]);
+	}, CUTTABLE);
+});
+
 test('a cut that comes out short in either track is not kept', T, async () => {
 	for (const tracks of ['30,20', '20,30', '20,20']) {
 		await withDownload(async ({ start, files }) => {
