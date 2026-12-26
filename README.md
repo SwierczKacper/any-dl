@@ -888,15 +888,15 @@ What there is and what there is not:
   the H.264 file is 224p and the VP9 one 1080p. When the best H.264 file is under
   480p, a run without the list says so at the end and names the larger size. Many of these sizes have their
   sound in a second file. Both are fetched, each resuming on its own, and joined
-  without re-encoding. `--from`, `--to` and `--length` work on them and fetch only
-  the pieces around the cut; `--split` does not. A size named in full that the video does not have is replaced by the
+  without re-encoding. `--from`, `--to`, `--length` and `--split` work on them and
+  fetch only the pieces around each cut. A size named in full that the video does not have is replaced by the
   next smaller H.264 one, with a message saying so.
 - **Videos and reels of any length**, uploaded last week or years ago, two-hour
   documentaries included. A whole video is fetched in pieces and
   [resumes](#how-it-works) when interrupted, like a stream. `--from`, `--to`,
   `--length` and `--split` work too, but there ffmpeg seeks in the file on
-  Facebook's side, so an interrupted range or part starts again. (A range of a
-  size with its sound in a second file does resume.)
+  Facebook's side, so an interrupted range or part starts again. (One of a size
+  with its sound in a second file does resume.)
 - **No listings.** Facebook does not show a page's videos to a visitor who is
   not logged in, so `--list`, `--all` and `--clips` say so instead of listing.
   A page link, or `any-dl facebook <name>`, is refused the same way.
@@ -1397,8 +1397,8 @@ enough for that; it misplaces the sound of such files by a tenth of a second, an
 the download works around it.
 
 Both files consist of short fragments, five seconds of picture or two of sound,
-with an index of them at the start. For `--from` and `--to` only that index and the
-fragments that hold the range are fetched. Each fragment of the picture begins with
+with an index of them at the start. For `--from` and `--to`, and for each `--split` part,
+only that index and the fragments that hold the range are fetched. Each fragment of the picture begins with
 a keyframe, so the MP4 holds up to five seconds more before the start of the range,
 with a note telling the player to begin at the exact place; the sound begins at the
 same keyframe, so a player that ignores the note is early but still in sync. An
@@ -1805,7 +1805,7 @@ Yes. Ctrl+C leaves a `.part` file beside the output and tells you so; run the
 same command again and it continues from the last piece it finished, re-fetching
 at most what arrived in the last couple of seconds. The exceptions are clips,
 and a range or a `--split` part of a Facebook video, which start again (unless it
-is a range of a size with its sound in a second file, such as `1080p-vp9`). Running
+is of a size with its sound in a second file, such as `1080p-vp9`). Running
 out of disk is the same story: free some space and run it again. Change the quality or the `--from` / `--to` range
 and it starts again, because that is a different set of pieces.
 

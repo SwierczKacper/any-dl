@@ -330,7 +330,7 @@ function hasPartFiles(file, entries) {
 	const prefix = comparable(`${file.replace(/\.mp4$/i, '')} - part `);
 	return entries.some((entry) => {
 		const name = comparable(entry);
-		return name.startsWith(prefix) && /^\d{2,}(?: - .*)?\.mp4(?:\.part(?:\.state)?)?$/i.test(name.slice(prefix.length));
+		return name.startsWith(prefix) && /^\d{2,}(?: - .*)?\.mp4(?:(?:\.sound)?\.part(?:\.state)?)?$/i.test(name.slice(prefix.length));
 	});
 }
 
@@ -589,10 +589,14 @@ export function partFilename(baseName, index, total, title = null, minWidth = 0)
 	return `${numbered}${label ? ` - ${label}` : ''}.mp4`;
 }
 
-/** Whether there is room for one more part, given what it is expected to weigh. */
-export function hasRoomFor(estimatedBytes, freeBytes) {
+/**
+ * Whether there is room for one more part, given what it is expected to weigh.
+ * `fetchedBytes` of it are on the disk already, left by a run that was stopped, and
+ * need no room again. Without that, a part planned to fit could not be resumed.
+ */
+export function hasRoomFor(estimatedBytes, freeBytes, fetchedBytes = 0) {
 	if (estimatedBytes == null || freeBytes == null) return true;
-	return freeBytes * FREE_SPACE_MARGIN >= estimatedBytes * PEAK_MULTIPLIER;
+	return freeBytes * FREE_SPACE_MARGIN >= estimatedBytes * PEAK_MULTIPLIER - fetchedBytes;
 }
 
 /**

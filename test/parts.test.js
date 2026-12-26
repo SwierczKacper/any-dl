@@ -139,6 +139,15 @@ test('hasRoomFor demands space for the part and the MP4 at once', () => {
 	assert.equal(hasRoomFor(null, 1000), true);
 });
 
+test('a part --split auto planned can be resumed, however much of it is there', () => {
+	const free = 100 * 1024 ** 3;
+	const part = parseSplit('auto', { bytesPerSecond: 1024 ** 2, freeBytes: free }) * 1024 ** 2;
+	for (const share of [0, 0.1, 0.3, 0.5, 0.9, 1]) {
+		assert.equal(hasRoomFor(part, free - part * share, part * share), true, `${share * 100}% fetched`);
+	}
+	assert.equal(hasRoomFor(part, part * 0.5, part * 0.9), false, 'and is still refused where the rest does not fit');
+});
+
 test('registryPath sits beside the output, without doubling the extension', () => {
 	assert.equal(registryPath('/videos/stream.mp4'), '/videos/stream.parts.json');
 });
@@ -730,6 +739,8 @@ test('claimPartsName never takes a name with another plan or stray parts under i
 		['s - part 02 - Exodus.mp4', 'x', /without their \.parts\.json/],
 		['s - part 01.mp4.part', 'x', /without their \.parts\.json/],
 		['s - part 01.mp4.part.state', 'x', /without their \.parts\.json/],
+		['s - part 01.mp4.sound.part', 'x', /without their \.parts\.json/],
+		['s - part 01.mp4.sound.part.state', 'x', /without their \.parts\.json/],
 	];
 	for (const [name, content, why] of cases) {
 		await withFolder({ [name]: content }, async (dir) => {
@@ -833,6 +844,7 @@ test('claimPartsName keeps the name of a plan that anything was, or may be, save
 		'a part not marked done but with its file noted': { 's.parts.json': parts([{ file: 's - part 01.mp4' }]) },
 		'a finished part on disk': { 's.parts.json': plan, 's - part 01.mp4': 'x' },
 		'pieces of a part': { 's.parts.json': plan, 's - part 01.mp4.part': 'x' },
+		'the sound of a part': { 's.parts.json': plan, 's - part 01.mp4.sound.part': 'x' },
 		'the record of its pieces': { 's.parts.json': plan, 's - part 01.mp4.part.state': 'x' },
 		'a re-cut made after a finished part': { 's.parts.json': unusedPlan(other, { replans: [{ afterPart: 1 }] }) },
 		'another video': { 's.parts.json': unusedPlan('twitch:43:1080p60:0:7200') },
