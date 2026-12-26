@@ -186,17 +186,16 @@ before it becomes anything more than a line in this section.
 - **Completion accepts short options with the value attached, any-dl does not.**
   The bash, zsh and fish scripts complete `-q72` or `-dDIR`, which the tool then
   refuses as an unknown option. Either side could give way.
-- **A `--split` run writes over parts whose register it does not follow.** The
-  parts of one video always get the same names, and only the `.parts.json` says
-  which are finished. Once that is gone, or belongs to another range or quality,
-  a new run starts from "part 01" and replaces the files of that name; parts
-  numbered past the new total stay behind. Moving to a free name, as a single
-  download does with ` (2)`, would have to keep resuming intact.
-- **A finished `--split` of a range passes for the whole VOD in a bulk run.** A
-  `.parts.json` marked complete is taken as "saved" without looking at the range
-  it covers, so after `--split 1h --from 0 --to 2h` a `--split` batch skips
-  that VOD. Downloading instead would, as things stand, write over the parts of
-  the range (see above), so the two need solving together.
+- **A `--split` plan keeps its name even when nothing was saved from it.** A run
+  that stops before its first part, for lack of disk space say, leaves a
+  `.parts.json` with no part finished. Repeated in another quality, it is saved
+  as `… (2)` although nothing stands in the way. Taking over a plan with no
+  parts and no pieces would be safe on disk, but the first command, run again,
+  would then find its plan gone.
+- **A VOD split while the stream is still running starts over once it has
+  grown.** The longer video is another range, so its parts go to `… (2)` and the
+  first minutes are downloaded again. Nothing is lost; carrying on from the last
+  finished part would save the time.
 - **A cut of a Kick clip can pass for the whole when it misses only the end.**
   Kick's clips run up to four seconds longer than the site lists them (a clip
   listed as 46 s is 50 s as a file), and a file is compared with the listed

@@ -10,7 +10,9 @@ import {
 	parseSince,
 	readBatchList,
 	selectChannelItems,
+	savedInParts,
 	summarizeBatch,
+	unfinishedInParts,
 } from '../src/batch.js';
 import { run } from '../src/cli.js';
 
@@ -107,21 +109,29 @@ test('alreadySaved: the finished file counts, a .part file does not', () => {
 	}
 });
 
-test('alreadySaved with --split goes by the register, not by the parts on disk', () => {
+const WANTED = { provider: 'twitch', id: '1', from: 0, to: 120, openEnd: true };
+
+test('savedInParts goes by the register, not by the parts on disk', () => {
 	const dir = mkdtempSync(join(tmpdir(), 'any-dl-batch-'));
 	try {
 		const finished = join(dir, 'finished.mp4');
 		const halfway = join(dir, 'halfway.mp4');
-		writeFileSync(join(dir, 'finished.parts.json'), JSON.stringify({ complete: true, parts: [] }));
-		writeFileSync(join(dir, 'halfway.parts.json'), JSON.stringify({ parts: [{ done: true }, { done: false }] }));
-		assert.equal(alreadySaved(finished, { split: true }), true);
-		assert.equal(alreadySaved(halfway, { split: true }), false);
+		writeFileSync(join(dir, 'finished.parts.json'), JSON.stringify({ signature: 'twitch:1:720p:0:120', complete: true, parts: [] }));
+		writeFileSync(join(dir, 'halfway.parts.json'), JSON.stringify({ signature: 'twitch:1:720p:0:120', parts: [{ done: true }, { done: false }] }));
+		assert.equal(savedInParts(finished, WANTED), finished);
+		assert.equal(savedInParts(finished, { ...WANTED, to: 240 }), null);
+		assert.equal(savedInParts(halfway, WANTED), null);
+		assert.equal(unfinishedInParts(halfway, WANTED), true);
+		assert.equal(unfinishedInParts(finished, WANTED), false);
 		// Without --split a register is not a file anyone asked for.
 		assert.equal(alreadySaved(finished), false);
 		// A register cut short mid-write proves nothing: the item is resumed, not skipped.
 		const torn = join(dir, 'torn.mp4');
 		writeFileSync(join(dir, 'torn.parts.json'), '{"complete": tr');
-		assert.equal(alreadySaved(torn, { split: true }), false);
+		assert.equal(savedInParts(torn, WANTED), null);
+		// Another plan had the plain name: the finished one is under a number.
+		writeFileSync(join(dir, 'halfway (2).parts.json'), JSON.stringify({ signature: 'twitch:1:720p:0:119', complete: true, parts: [] }));
+		assert.equal(savedInParts(halfway, WANTED), join(dir, 'halfway (2).mp4'));
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -223,21 +233,21 @@ test('a batch with --progress json writes one item line per link on stdout', asy
 	assert.match(lines[0].reason, /example\.com/);
 });
 
-test('alreadySaved recognises a re-planned register once it is complete', async () => {
+test('savedInParts recognises a re-planned register once it is complete', async () => {
 	const { replanRemaining, planParts, saveRegistry } = await import('../src/parts.js');
 	const dir = mkdtempSync(join(tmpdir(), 'any-dl-batch-'));
 	try {
 		const path = join(dir, 'stream.mp4');
 		const parts = planParts({ from: 0, to: 120, splitSeconds: 30 }).map((part, i) => ({ ...part, done: i < 2 }));
-		const replanned = replanRemaining({ version: 1, signature: 's', parts }, { splitSeconds: 20 }).registry;
+		const replanned = replanRemaining({ version: 1, signature: 'twitch:1:720p:0:120', parts }, { splitSeconds: 20 }).registry;
 
 		await saveRegistry(join(dir, 'stream.parts.json'), replanned);
-		assert.equal(alreadySaved(path, { split: true }), false, 'parts still to come');
+		assert.equal(savedInParts(path, WANTED), null, 'parts still to come');
 
 		// What downloadInParts writes after the last part.
 		for (const part of replanned.parts) part.done = true;
 		await saveRegistry(join(dir, 'stream.parts.json'), { ...replanned, complete: true });
-		assert.equal(alreadySaved(path, { split: true }), true);
+		assert.equal(savedInParts(path, WANTED), path);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

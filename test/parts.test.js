@@ -17,6 +17,9 @@ import {
 	planSeconds,
 	registryComplete,
 	registryPartFilename,
+	claimPartsName,
+	parseSignature,
+	registerCovers,
 	registryPath,
 	registrySignature,
 	renameOver,
@@ -24,7 +27,7 @@ import {
 	replanRemaining,
 	saveRegistry,
 } from '../src/parts.js';
-import { UserFacingError } from '../src/util.js';
+import { NAME_MAX_BYTES, sanitizeFilename, UserFacingError } from '../src/util.js';
 
 // 1080p60 at ~9.1 Mbps, the shape this was written for.
 const BYTES_PER_SECOND = 9_110_000 / 8;
@@ -535,12 +538,12 @@ test('keptPlanNotice speaks up only when --split no longer matches the plan', ()
 	assert.equal(keptPlanNotice({ registry, requestedSeconds: 600, split: '10m', registryFile }), null);
 	assert.equal(
 		keptPlanNotice({ registry, requestedSeconds: 30, split: '30s', registryFile }),
-		'Kept the earlier plan of 6 x 00:10:00 (--split 30s now means 00:00:30); add --replan to re-cut the parts still to come, or delete /v/stream.parts.json to start over.'
+		'Kept the earlier plan of 6 x 00:10:00 (--split 30s now means 00:00:30); add --replan to re-cut the parts still to come, or delete /v/stream.parts.json and its parts to start over.'
 	);
 	// auto on a disk that has filled up since: the plan still stands.
 	assert.equal(
 		keptPlanNotice({ registry, requestedSeconds: null, split: 'auto', registryFile }),
-		'Kept the earlier plan of 6 x 00:10:00; add --replan to re-cut the parts still to come, or delete /v/stream.parts.json to start over.'
+		'Kept the earlier plan of 6 x 00:10:00; add --replan to re-cut the parts still to come, or delete /v/stream.parts.json and its parts to start over.'
 	);
 });
 
@@ -650,4 +653,128 @@ test('a rename is given up on in the end, and at once where waiting cannot help'
 	const denied = flakyRename('EPERM');
 	await assert.rejects(renameOver('a', 'b', { platform: 'linux', ...denied }), { code: 'EPERM' });
 	assert.equal(denied.calls(), 1);
+});
+
+// --- which name the parts are numbered from -------------------------------------
+
+const WANTED = 'twitch:42:1080p60:0:7200';
+const registerFor = (signature, extra = {}) =>
+	JSON.stringify({ version: 1, signature, parts: [{ index: 1, from: 0, to: 7200, done: true }], ...extra });
+
+/** A folder holding `files` (name → content), handed to `check`. */
+async function withFolder(files, check) {
+	const dir = await mkdtemp(join(tmpdir(), 'any-dl-claim-'));
+	try {
+		for (const [name, content] of Object.entries(files)) await writeFile(join(dir, name), content);
+		await check(dir);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+}
+
+const claimIn = (dir, options = {}) => claimPartsName({ dir, file: 's.mp4', signature: WANTED, ...options });
+
+test('parseSignature reads every form a register has been written with', () => {
+	const base = { provider: 'kick', id: '019fdd44-f600', quality: '1080p60', from: 0, to: 60 };
+	assert.deepEqual(parseSignature('kick:019fdd44-f600:1080p60:0:60'), { ...base, mode: null });
+	assert.deepEqual(parseSignature('kick:019fdd44-f600:1080p60:0:60:chapters'), { ...base, mode: 'chapters' });
+	assert.equal(parseSignature('kick:019fdd44-f600:1080p60:0:60:chapters=a:1:2|b').mode, 'chapters=a:1:2|b');
+	for (const bad of ['s', '', null, undefined, 'a:b:c', 7]) assert.equal(parseSignature(bad), null);
+	const made = registrySignature({ provider: 'twitch', id: '1', quality: null, from: null, to: 59.6, mode: 'chapters' });
+	assert.deepEqual(parseSignature(made), { provider: 'twitch', id: '1', quality: 'default', from: 0, to: 60, mode: 'chapters' });
+});
+
+test('registerCovers compares the stretch of the video, not the quality or the cut', () => {
+	const covers = (signature, wanted) => registerCovers({ signature }, { provider: 'twitch', id: '42', from: 0, to: 7200, ...wanted });
+	assert.ok(covers(WANTED));
+	assert.ok(covers('twitch:42:360p30:0:7200:chapters'));
+	assert.ok(covers(WANTED, { from: 60, to: 120 }), 'a range inside it');
+	assert.ok(covers(WANTED, { to: null }), 'nothing to compare the end with');
+	assert.ok(covers('twitch:42:1080p60:0:7198', { openEnd: true }), 'a listing that moved by two seconds');
+	assert.equal(covers('twitch:42:1080p60:0:7198'), false, 'an end asked for by name is not rounded');
+	assert.equal(covers('twitch:42:1080p60:0:7190', { openEnd: true }), false);
+	assert.equal(covers('twitch:42:1080p60:0:3600', { openEnd: true }), false);
+	assert.equal(covers('twitch:42:1080p60:60:7200', { openEnd: true }), false);
+	assert.equal(covers('twitch:42:1080p60:0:7200:chapters=exodus'), false, 'only some of the games');
+	assert.equal(covers('twitch:43:1080p60:0:7200'), false);
+	assert.equal(covers('nonsense'), false);
+});
+
+test('claimPartsName keeps the plain name when nothing is in the way', async () => {
+	const free = { file: 's.mp4', registry: null, why: null };
+	await withFolder({}, async (dir) => {
+		assert.deepEqual(await claimIn(dir), free);
+		assert.deepEqual(await claimIn(join(dir, 'not made yet')), free);
+	});
+	// None of these is a part of "s" or a register of it.
+	const harmless = ['s.mp4', 's.mp4.lock', 's.mp4.part', 's (2).mp4', 's - part 2.mp4', 's - part two.mp4', 's - part 02.txt', 'other - part 01.mp4', 'sx.parts.json', 's (02).parts.json', 's (1).parts.json'];
+	await withFolder(Object.fromEntries(harmless.map((name) => [name, 'x'])), async (dir) => {
+		assert.deepEqual(await claimIn(dir), free);
+	});
+});
+
+test('claimPartsName never takes a name with another plan or stray parts under it', async () => {
+	const cases = [
+		['s.parts.json', registerFor('twitch:42:1080p60:0:3600'), /another download of this video \(range 00:00:00 → 01:00:00\)/],
+		['s.parts.json', registerFor('twitch:42:720p60:0:7200'), /\(quality 720p60\)/],
+		['s.parts.json', registerFor(`${WANTED}:chapters`), /\(cut by chapter\)/],
+		['s.parts.json', registerFor(`${WANTED}:chapters=exodus|just chat`), /only the chapters exodus, just chat/],
+		['s.parts.json', registerFor('twitch:43:1080p60:0:7200'), /another video/],
+		['s.parts.json', '{"version": 1, "sig', /cannot be read/],
+		['s.parts.json', JSON.stringify({ version: 1, signature: WANTED, parts: [] }), /cannot be read/],
+		['s - part 01.mp4', 'x', /without their \.parts\.json/],
+		['s - part 07.mp4', 'x', /without their \.parts\.json/],
+		['s - part 02 - Exodus.mp4', 'x', /without their \.parts\.json/],
+		['s - part 01.mp4.part', 'x', /without their \.parts\.json/],
+		['s - part 01.mp4.part.state', 'x', /without their \.parts\.json/],
+	];
+	for (const [name, content, why] of cases) {
+		await withFolder({ [name]: content }, async (dir) => {
+			const claimed = await claimIn(dir);
+			assert.equal(claimed.file, 's (2).mp4', name);
+			assert.equal(claimed.registry, null);
+			assert.match(claimed.why, why);
+		});
+	}
+	await withFolder({ 's.parts.json': registerFor('twitch:42:1080p60:0:60'), 's (2) - part 01.mp4': 'x', 's (3).parts.json': 'torn' }, async (dir) => {
+		assert.equal((await claimIn(dir)).file, 's (4).mp4');
+	});
+});
+
+test('claimPartsName finds the register of this very download under any number', async () => {
+	await withFolder({ 's.parts.json': registerFor(WANTED), 's - part 01.mp4': 'x' }, async (dir) => {
+		const claimed = await claimIn(dir);
+		assert.equal(claimed.file, 's.mp4');
+		assert.equal(claimed.registry.signature, WANTED);
+		assert.equal(claimed.why, null);
+	});
+	await withFolder({ 's.parts.json': registerFor('twitch:42:1080p60:0:60'), 's (12).parts.json': registerFor(WANTED) }, async (dir) => {
+		const claimed = await claimIn(dir);
+		assert.equal(claimed.file, 's (12).mp4');
+		assert.equal(claimed.registry.signature, WANTED);
+		assert.match(claimed.why, /range/);
+	});
+	// The plain name has become free since: the download stays where it is.
+	await withFolder({ 's (2).parts.json': registerFor(WANTED) }, async (dir) => {
+		const claimed = await claimIn(dir);
+		assert.equal(claimed.file, 's (2).mp4');
+		assert.equal(claimed.why, null);
+	});
+});
+
+test('claimPartsName follows an end of the video that moved by a second or two', async () => {
+	await withFolder({ 's.parts.json': registerFor('twitch:42:1080p60:0:7201') }, async (dir) => {
+		assert.equal((await claimIn(dir, { openEnd: true })).registry.signature, 'twitch:42:1080p60:0:7201');
+		assert.equal((await claimIn(dir)).file, 's (2).mp4', 'an end asked for with --to is taken at its word');
+	});
+	await withFolder({ 's.parts.json': registerFor('twitch:42:1080p60:0:7210') }, async (dir) => {
+		assert.equal((await claimIn(dir, { openEnd: true })).file, 's (2).mp4');
+	});
+});
+
+test('the longest name still fits with a number, a chapter and the pieces of a part', () => {
+	const stem = 'ż'.repeat(300);
+	const name = sanitizeFilename(stem);
+	const part = partFilename(`${name} (99).mp4`, 3, 9, 'A chapter with a rather long title of its own');
+	assert.ok(Buffer.byteLength(`${part}.part.state`) <= NAME_MAX_BYTES);
 });

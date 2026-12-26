@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- **`--split` no longer writes over parts of another download.** All parts of
+  one video share a name, so splitting another range of it, another quality or
+  other chapters, or running again after the `.parts.json` was lost, started
+  from "part 01" over the files already there and replaced their register. Such
+  a download is now numbered from `… (2)`, says why, and is resumed there.
+  Without a clash the names are what they were, and unfinished downloads carry
+  on under theirs. A finished file that happens to have the name of a part still
+  to come is moved aside as `… - part 02 (2).mp4`.
+- **A finished `--split` of a range no longer passes for the whole VOD in a bulk
+  run.** A complete `.parts.json` counts as saved only when its range covers what
+  the run asks for. A `--from` / `--to` cut saved as one file under the default
+  name does not pass for the whole in a `--split` run either.
+- **"To download them again" now says to delete the parts as well**, not only
+  the `.parts.json`: with the parts still there, a new download goes to `… (2)`.
+
 ## 4.13.0
 
 - **`--split` parts are recognised in a bulk run without their `.parts.json`.**
