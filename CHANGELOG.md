@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A crash or a full disk while the resume record is being written no longer
+  loses the download.** The record was overwritten in place, so being stopped at
+  that moment could leave it empty and the next run started from zero. This
+  applies to every site.
 - **Tab completion no longer collects Facebook page names.** Facebook has no
   channel listings, so there was nothing to complete them for.
 

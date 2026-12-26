@@ -764,3 +764,26 @@ test('discardPartial removes the pieces and their record, and minds neither bein
 		await rm(directory, { recursive: true, force: true });
 	}
 });
+
+test('a disk too full for the resume record keeps the previous one', { skip: process.platform !== 'linux' && 'needs /dev/full' }, async () => {
+	const { rm, symlink } = await import('node:fs/promises');
+	await withServer(plainServer, async ({ base, directory }) => {
+		const target = join(directory, 'out.ts');
+		const segments = makeSegments(base, 5);
+		await writeFile(target, Buffer.concat([0, 1].map(bodyFor)));
+		const record = JSON.stringify({ version: 2, signature: '5:50:/0.ts', offsets: [64, 128] });
+		await writeFile(`${target}.state`, record);
+		// Every write of the new record fails with a real ENOSPC.
+		await symlink('/dev/full', `${target}.tmp`);
+		await assert.rejects(downloadSegments({ segments, target, concurrency: 1 }), (error) => {
+			assert.equal(error.name, 'UserFacingError');
+			assert.match(error.message, /disk is full/);
+			return true;
+		});
+		assert.equal(await readFile(`${target}.state`, 'utf8'), record);
+
+		await rm(`${target}.tmp`);
+		assert.equal((await downloadSegments({ segments, target })).resumedFrom, 2);
+		assert.deepEqual(await readFile(target), Buffer.concat([0, 1, 2, 3, 4].map(bodyFor)));
+	});
+});

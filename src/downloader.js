@@ -1,6 +1,7 @@
 import { createWriteStream } from 'node:fs';
 import { open, rm, stat, writeFile, readFile, truncate } from 'node:fs/promises';
 import { bodyLimit, declaredLength, oversizeMessage, USER_AGENT } from './http.js';
+import { renameOver } from './parts.js';
 import { UserFacingError } from './util.js';
 
 /**
@@ -502,7 +503,12 @@ export async function downloadSegments({
 		// The item the partial belongs to, so a different item that happens to
 		// have the same name goes elsewhere rather than discarding it.
 		if (owner) record.item = owner;
-		await writeFile(stateFile, JSON.stringify(record));
+		// Renamed into place, so a crash or a full disk while it is written leaves
+		// the previous record rather than an empty file, which would throw away
+		// everything fetched. The name is no longer than the record's own, whose
+		// length is what file names are cut to leave room for.
+		await writeFile(`${target}.tmp`, JSON.stringify(record));
+		await renameOver(`${target}.tmp`, stateFile);
 	};
 
 	const worker = async () => {
@@ -557,7 +563,12 @@ export async function downloadSegments({
 			const now = Date.now();
 			if (now - lastStateAt > STATE_INTERVAL_MS) {
 				lastStateAt = now;
-				await saveState();
+				try {
+					await saveState();
+				} catch (error) {
+					failure ??= writeFailure(error);
+					return;
+				}
 			}
 		}
 	};
@@ -570,7 +581,12 @@ export async function downloadSegments({
 	// follows can be stopped or come out short, and the record is what lets the
 	// next run go straight back to combining instead of fetching it all again.
 	// The caller drops it with discardPartial once the MP4 is written.
-	await saveState();
+	try {
+		await saveState();
+	} catch (error) {
+		// The record from before still stands, and names less than there is.
+		failure ??= writeFailure(error);
+	}
 
 	if (failure) throw failure;
 
@@ -579,5 +595,5 @@ export async function downloadSegments({
 
 /** Remove a partial download and its state — used once the remux has succeeded. */
 export async function discardPartial(target) {
-	await Promise.all([rm(target, { force: true }), rm(`${target}.state`, { force: true })]);
+	await Promise.all([target, `${target}.state`, `${target}.tmp`].map((path) => rm(path, { force: true })));
 }
