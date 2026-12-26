@@ -13,6 +13,7 @@ import {
 	mediaKey,
 	scanForIds,
 	summarizeBatch,
+	wholeCopyByName,
 } from '../src/batch.js';
 import { downloadMedia } from '../src/cli.js';
 import { parseMvhd, readMp4Tags } from '../src/mp4tags.js';
@@ -395,3 +396,56 @@ test('isPartTitle answers a crafted megabyte title at once', () => {
 	assert.equal(isPartTitle('Stream (part 1/2: a)\n'), true);
 	assert.equal(isPartTitle('a\nStream (part 1/2)'), true);
 });
+
+// --- a cut under the whole item's own name --------------------------------------
+
+test('wholeCopyByName tells a cut from the whole, and trusts files that say nothing', () => {
+	const files = {
+		'/v/cut.mp4': { title: 't', comment: SOURCE, durationSec: 60 },
+		'/v/whole.mp4': { title: 't', comment: SOURCE, durationSec: 3599 },
+		'/v/old.mp4': { title: null, comment: null, durationSec: 60 },
+		'/v/broken.mp4': null,
+		'/v/twice.mp4': { title: 't', comment: SOURCE, durationSec: 60 },
+		'/v/twice (2).mp4': { title: 'x', comment: 'https://www.twitch.tv/videos/1', durationSec: 3600 },
+		'/v/twice (3).mp4': { title: 't', comment: SOURCE, durationSec: 3600 },
+		'/v/short.mp4': { title: 't', comment: SOURCE, durationSec: 60 },
+		'/v/short (2).mp4': { title: 't', comment: SOURCE, durationSec: 3000 },
+	};
+	const at = (name, sec = 3600, key = 'twitch:vod:2345678901') =>
+		wholeCopyByName(`/v/${name}.mp4`, key, sec, { providers: PROVIDERS, readTags: (path) => files[path] ?? null, exists: (path) => path in files });
+
+	assert.equal(at('cut'), null);
+	assert.equal(at('whole'), '/v/whole.mp4');
+	assert.equal(at('old'), '/v/old.mp4');
+	assert.equal(at('broken'), '/v/broken.mp4');
+	assert.equal(at('cut', null), '/v/cut.mp4', 'nothing to compare the length with');
+	assert.equal(at('cut', 3600, null), '/v/cut.mp4', 'no id to compare the link with');
+	assert.equal(at('twice'), '/v/twice (3).mp4', 'another video in between is stepped over');
+	assert.equal(at('short'), '/v/short (2).mp4', 'fetched once more, not on every run');
+});
+
+test(
+	'a batch downloads the whole VOD when its name holds only a cut, and skips it from then on',
+	quietly(async () => {
+		const dir = tempDir();
+		try {
+			// The fixture is two seconds long; this VOD is an hour.
+			const long = { ...vod, durationSec: 3600 };
+			copyFileSync(fixture('faststart.mp4'), join(dir, `${SHARED_NAME}.mp4`));
+			const options = { dir, yes: true, progress: 'none', split: null };
+			const batch = { index: 1, shouldStop: () => false, idIndex: createIdIndex({ providers: PROVIDERS }) };
+			await assert.rejects(downloadMedia(long, offline, options, { from: null, to: null, batch }), /looked up/);
+
+			// A run with a range of its own asks for no whole, and goes by the name.
+			const ranged = await downloadMedia(long, offline, options, { from: 0, to: 2, batch: { ...batch, idIndex: null } });
+			assert.equal(ranged.status, 'skipped');
+
+			copyFileSync(fixture('faststart.mp4'), join(dir, `${SHARED_NAME} (2).mp4`));
+			const again = await downloadMedia(long, offline, options, { from: null, to: null, batch });
+			assert.equal(again.status, 'skipped');
+			assert.equal(again.file, join(dir, `${SHARED_NAME} (2).mp4`));
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	})
+);

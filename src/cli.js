@@ -14,6 +14,7 @@ import {
 	selectChannelItems,
 	selectClips,
 	summarizeBatch,
+	wholeCopyByName,
 } from './batch.js';
 import { completionScript } from './completion.js';
 import { chapterRange, chaptersInRange } from './chapters.js';
@@ -1062,6 +1063,10 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 		info(`Range:   ${formatDuration(from ?? 0)} → ${to != null ? formatDuration(to) : 'end'}${game}`);
 	}
 	if (outputPath) info(`File:    ${outputPath}`);
+	// A name that is taken and still not skipped: savedPath found only a cut there.
+	if (batch?.idIndex && outputPath && outputPath !== placeOutput(outputDir, requestedName).path) {
+		info(`         (the file already under that name holds only a part of this ${media.kind === 'clip' ? 'clip' : 'video'})`);
+	}
 	process.stderr.write('\n');
 
 	// How much video is actually being fetched — what the size estimates describe.
@@ -1287,10 +1292,15 @@ function nameOf(media, provider, options, variant) {
  */
 function savedPath(media, provider, options, variant, batch = null) {
 	const { path, dir } = placeOutput(outputDirFor(media, options), nameOf(media, provider, options, variant));
-	if (alreadySaved(path, { split: Boolean(options.split) })) return { path, by: 'name' };
+	const key = mediaKey(provider, media);
+	if (alreadySaved(path, { split: Boolean(options.split) })) {
+		// The index is there exactly when this run wants whole items, which is
+		// when a --from/--to cut saved under the same name must not pass for one.
+		const file = batch?.idIndex ? wholeCopyByName(path, key, media.durationSec ?? null, { providers: PROVIDERS }) : path;
+		if (file) return { path: file, by: 'name' };
+	}
 
 	if (!batch?.idIndex) return null;
-	const key = mediaKey(provider, media);
 	if (!key) return null;
 	// Searched from the output directory the user chose, before --channel-dir
 	// adds the channel's folder, and as deep as this item's own folder is — at
