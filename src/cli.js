@@ -32,6 +32,8 @@ import { getSegments, selectSegmentRange } from './segments.js';
 import {
 	hasRoomFor,
 	claimPartsName,
+	extendNotice,
+	extendPlan,
 	chapterSplitMode,
 	isChapterSplit,
 	parseSplit,
@@ -177,8 +179,8 @@ const LISTED = Symbol('listed');
  * Resolve the CLI target into a single VOD/clip, prompting when needed.
  * Returns LISTED after --list, and null when the picker was cancelled.
  */
-async function resolveMedia(target, provider, options) {
-	if (target.type === 'video') return provider.getVideo(target.id, { channel: target.channel });
+async function resolveMedia(target, provider, options, signal = null) {
+	if (target.type === 'video') return provider.getVideo(target.id, { channel: target.channel, signal, onWait: info });
 	if (target.type === 'clip') return provider.getClip(target.id);
 
 	// The picker can swap between a channel's VODs and its clips, which means
@@ -562,7 +564,8 @@ async function downloadStream({
 	await discardPartial(partPath);
 	// What ffmpeg wrote, never what was fetched: falling back to the fetched length
 	// here used to hide an empty remux from the check in fetchRange.
-	return result;
+	const last = wanted.at(-1);
+	return { ...result, endsAt: Math.min(last.start + last.seconds, to ?? Infinity) };
 }
 
 /**
@@ -733,7 +736,7 @@ async function downloadInParts({ outputDir, outputName: requested, from, to, med
 		mode: isChapterSplit(options.split) ? chapterSplitMode(options.chapters) : null,
 	});
 	const openEnd = reachesEnd(media, to);
-	const claim = () => claimPartsName({ dir: outputDir, file: requested, signature, openEnd });
+	const claim = () => claimPartsName({ dir: outputDir, file: requested, signature, openEnd, grows: to == null });
 
 	let claimed = await claim();
 	let lock = null;
@@ -757,13 +760,18 @@ async function downloadInParts({ outputDir, outputName: requested, from, to, med
 			const why = claimed.why ? `the plain name already has ${claimed.why}` : 'that is where this download was started';
 			info(`Parts:   ${claimed.registry ? 'carrying on' : 'saved'} as "${stem} - part NN.mp4"; ${why}.`);
 		}
+		if (claimed.replaces != null) {
+			info(`Parts:   an earlier plan under this name${claimed.replaces ? ` (${claimed.replaces})` : ''} had nothing saved from it, so this one takes its place.`);
+		}
 		const code = await downloadPlan({
 			...rest,
 			outputDir,
 			outputName: claimed.file,
 			registry: claimed.registry,
+			grown: claimed.grown ?? false,
 			signature,
 			from,
+			openEnd: to == null,
 			rangeTo,
 			media,
 			options,
@@ -797,7 +805,7 @@ function keepExistingFile(path) {
 }
 
 /** The downloading itself, once it is settled which name the parts go under. */
-async function downloadPlan({ isStream = true, sourceUrl, outputDir, outputName, registry, signature, from, rangeTo, media, options, variant, provider, signal = null }) {
+async function downloadPlan({ isStream = true, sourceUrl, outputDir, outputName, registry, grown = false, signature, from, openEnd = false, rangeTo, media, options, variant, provider, signal = null }) {
 	const byChapter = isChapterSplit(options.split);
 	const bytesPerSecond = variant?.bandwidth ? variant.bandwidth / 8 : null;
 	// Worked out only when a plan by time is actually made or checked: a resumed
@@ -819,12 +827,29 @@ async function downloadPlan({ isStream = true, sourceUrl, outputDir, outputName,
 	// written before the field existed the next time it is saved.
 	const item = mediaKey(provider, media);
 	if (registry && item && !registry.item) registry.item = item;
+	if (registry && grown) {
+		const before = registry;
+		registry = extendPlan(before, { signature, to: rangeTo });
+		info(extendNotice(before, registry));
+		// The register first, as in a re-plan below; then the pieces of a part that
+		// no longer has that name and range, which nothing would resume.
+		await saveRegistry(registryFile, registry);
+		for (const [i, part] of before.parts.entries()) {
+			const name = registryPartFilename(outputName, before, part);
+			const now = registry.parts[i];
+			if (part.done || (now.to === part.to && registryPartFilename(outputName, registry, now) === name)) continue;
+			await discardPartial(join(outputDir, `${name}.part`));
+		}
+	}
 	if (!registry) {
 		const splitSeconds = byChapter ? null : parseRequested();
 		registry = {
 			version: 1,
 			signature,
 			...(item && { item }),
+			// Up to wherever the video ends, rather than to an end that was asked
+			// for: what lets it be carried on once the video has grown.
+			...(openEnd && { openEnd }),
 			quality: variant?.name ?? null,
 			...(!byChapter && { split: options.split, splitSeconds }),
 			parts: (byChapter
@@ -954,6 +979,9 @@ async function downloadPlan({ isStream = true, sourceUrl, outputDir, outputName,
 		part.done = true;
 		part.file = name;
 		part.bytes = result.size;
+		// A running stream lists itself a few seconds longer than the pieces it
+		// has. Where this part really ends is where the next one has to start.
+		if (registry.openEnd && result.endsAt < part.to) part.savedTo = result.endsAt;
 		await saveRegistry(registryFile, registry);
 
 		success(`Part ${part.index}/${total}: ${c.bold(name)} (${formatBytes(result.size)})`);
@@ -1056,7 +1084,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	// A listing entry may not carry a stream URL: on some sites getting one means
 	// a signed request per entry, which is too much work to draw a menu. Filling
 	// it in here means only the item actually picked is paid for.
-	const media = provider.resolvePlayable ? await provider.resolvePlayable(chosen) : chosen;
+	const media = provider.resolvePlayable ? await provider.resolvePlayable(chosen, { signal: batch?.signal ?? null, onWait: info }) : chosen;
 
 	// In a batch, every progress line says which item it belongs to.
 	if (batch && options.progress === 'json') {
@@ -1585,8 +1613,11 @@ async function runBatch(options) {
 	if (options.quality == null) info('No --quality given, so each item is taken in the best quality it has.');
 
 	let stopping = false;
+	// For what an item may be waiting for before its download has begun.
+	const interrupt = new AbortController();
 	const onSigint = () => {
 		stopping = true;
+		interrupt.abort();
 	};
 	process.on('SIGINT', onSigint);
 
@@ -1608,12 +1639,12 @@ async function runBatch(options) {
 						env: process.env.ANY_DL_PROVIDER,
 						chooseSite: null,
 					});
-					media = await resolveMedia(provider.parseTarget(item.target), provider, { ...itemOptions, batch: true });
+					media = await resolveMedia(provider.parseTarget(item.target), provider, { ...itemOptions, batch: true }, interrupt.signal);
 				}
 				const result = await downloadMedia(media, provider, itemOptions, {
 					from,
 					to,
-					batch: { index: index + 1, shouldStop: () => stopping, idIndex, partIndex },
+					batch: { index: index + 1, shouldStop: () => stopping, signal: interrupt.signal, idIndex, partIndex },
 				});
 
 				if (result.status === 'stopped' || result.status === 'cancelled') {
@@ -1625,12 +1656,16 @@ async function runBatch(options) {
 					outcome = { label: item.label, status: result.status, file: result.file, id: result.id, skippedBy: result.skippedBy ?? null };
 				}
 			} catch (err) {
-				const reason = err?.name === 'UserFacingError' ? err.message : String(err?.message ?? err);
-				error(reason);
-				if (err?.name === 'UserFacingError') {
+				const interrupted = interrupt.signal.aborted && err?.name === 'AbortError';
+				const reason = interrupted ? null : err?.name === 'UserFacingError' ? err.message : String(err?.message ?? err);
+				if (interrupted) {
+					warn('Stopped before the download began.');
+				} else if (err?.name === 'UserFacingError') {
+					error(reason);
 					if (err.hint) process.stderr.write(`  ${c.gray(err.hint)}\n`);
 				} else {
 					// Not a message meant for the user: a bug, so the stack is worth seeing.
+					error(reason);
 					process.stderr.write(`${err?.stack ?? ''}\n`);
 				}
 				outcome = { label: item.label, status: stopping ? 'stopped' : 'failed', reason, id: item.media?.id ?? null };
@@ -1770,7 +1805,7 @@ export async function findLiveArchive(provider, media, { wait = sleep } = {}) {
 	for (let attempt = 1; ; attempt += 1) {
 		let worthAsking = (Date.now() - Date.parse(media.startTime ?? '')) / 1000 < ARCHIVE_EXPECTED_WITHIN_SECONDS;
 		try {
-			const masterUrl = await provider.getLiveArchive?.(media);
+			const masterUrl = await provider.getLiveArchive?.(media, { onWait: info });
 			if (masterUrl) return await getVariants(masterUrl);
 			why = 'the site offers none, as when a channel keeps no VODs';
 		} catch (err) {

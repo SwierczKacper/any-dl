@@ -416,6 +416,9 @@ export ANY_DL_PROVIDER=twitch
 
 ### Options
 
+A short option can be followed directly by its value (`-q720`, `-dvideos`), and
+ones without a value can be joined (`-ly`).
+
 | Option | Description |
 | --- | --- |
 | `-q, --quality <q>` | `best`, `worst`, or an exact variant: `1080p60`, `720p60`, `720`, … Omit it to pick from a list |
@@ -1409,6 +1412,14 @@ Too many requests in a short time, most often. Wait a minute and run the command
 again, or install any Chromium-based browser (or set `CHROME_PATH` to one) so
 there is something to fall back on. See [Requirements](#requirements).
 
+**`Kick keeps refusing the playback request (HTTP 403).`** (or 429)
+Kick at times refuses to hand out VODs for some minutes and then serves the same
+ones again. The run asks again after 5 and then 20 seconds, or after as long as
+Kick asks for if that keeps the whole wait under a minute, before it gives up.
+In a bulk run the item then counts as failed, and the ones after it are asked
+again only once, two seconds later, so a refusal that lasts does not hold up a
+long list. Run the same command later: it fetches what is missing.
+
 **`ffmpeg was not found on your PATH.`**
 Install ffmpeg, or set `FFMPEG_PATH`. Note that some bundled/static ffmpeg builds
 crash under WSL2 — if you hit a segfault, use your distribution's package instead.
@@ -1549,7 +1560,8 @@ Parts already there are never written over. If the name is taken by another
 download of the same video — a different range, quality or choice of chapters,
 or parts whose `.parts.json` is gone — the new one is numbered from `… (2)`,
 with a `.parts.json` of its own, and says so. Run either command again and each
-finds its own parts:
+finds its own parts. Only a plan nothing was ever saved from, left by a run that
+stopped before its first part, gives up its name:
 
 ```
 › Parts:   saved as "moistcr1tikal - 2026-11-25 - Gta 6 (2) - part NN.mp4"; the plain name already has parts of another download of this video (range 00:00:00 → 00:01:00).
@@ -1585,6 +1597,20 @@ script waiting for particular names would not expect. Finished parts keep the
 new parts get it and the finished ones keep theirs, so a file manager that does
 not sort numbers naturally may list them out of order. A `--split chapters` plan
 follows the games and cannot be re-cut.
+
+A Twitch VOD can be split while its stream is still running. Run the same
+command again later and it carries on: finished parts stay as they are, moved
+away or not, and new ones follow from where the last one ended:
+
+```
+› The video has grown since this download was planned, from 19:49:54 to 19:51:49: carrying on to its new end; the 3 finished parts are kept.
+› 6 parts of about 00:00:45, 3 already done.
+```
+
+That needs a split by time with no `--to`; `--split chapters` starts over as
+`… (2)` instead. Each run goes up to the end of the video as it is then, so the
+last part of every run may be a short one. Kick gives a VOD no length until its
+stream is over, so there `--split` asks for `--from` and `--to` until then.
 
 A 22-hour stream at 1080p60 is 87 GB, and assembling it needs twice that at
 once — which is why one file is not always an option.

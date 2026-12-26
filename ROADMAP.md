@@ -196,29 +196,15 @@ before it becomes anything more than a line in this section.
 
 ## Known issues
 
-- **Completion accepts short options with the value attached, any-dl does not.**
-  The bash, zsh and fish scripts complete `-q72` or `-dDIR`, which the tool then
-  refuses as an unknown option. Either side could give way.
-- **A `--split` plan keeps its name even when nothing was saved from it.** A run
-  that stops before its first part, for lack of disk space say, leaves a
-  `.parts.json` with no part finished. Repeated in another quality, it is saved
-  as `… (2)` although nothing stands in the way. Taking over a plan with no
-  parts and no pieces would be safe on disk, but the first command, run again,
-  would then find its plan gone.
-- **A VOD split while the stream is still running starts over once it has
-  grown.** The longer video is another range, so its parts go to `… (2)` and the
-  first minutes are downloaded again. Nothing is lost; carrying on from the last
-  finished part would save the time.
+- **A VOD split by chapter while the stream is still running starts over once it
+  has grown.** A split by time carries on after its last finished part. By
+  chapter, the last game may still have been going when its part was saved, and
+  a second part of the same game would have to follow it, so the longer video
+  goes to `… (2)` and is downloaded from the start. Nothing is lost.
 - **A cut of a Kick clip can pass for the whole when it misses only the end.**
   Kick's clips run up to four seconds longer than the site lists them (a clip
   listed as 46 s is 50 s as a file), and a file is compared with the listed
   length, so a cut that leaves out just those seconds is not told apart.
-- **Kick refused a VOD's playback request for a while.** Seen once, in
-  December 2026: while several channels were being read at the same time, most
-  requests for one channel's VODs got HTTP 403, and minutes later the same VODs
-  were served without a complaint, thirty-odd requests in a row. A batch counts
-  such an item as failed and fetches it on the next run. Whether it is a rate
-  limit, and so worth waiting out as the clip listing does, is not known.
 - **Folding accents also strips emoji variation selectors.** U+FE0F goes, so
   `❤️` in a title is saved as the plain-text `❤`. Harmless, and left alone on
   purpose: keeping it would rename files that resuming and skipping look for.

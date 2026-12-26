@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -87,4 +87,41 @@ test('Ctrl+C while a single download is being looked up stops cleanly and releas
 	assert.equal(code, 130);
 	assert.match(stderr, /Stopped before anything was downloaded\./);
 	assert.deepEqual(files.filter((name) => name.endsWith('.lock')), []);
+});
+
+test('Ctrl+C while a batch waits for Kick to stop refusing ends the batch at once', { timeout: 20_000 }, async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'any-dl-interrupt-'));
+	const list = join(dir, 'links.txt');
+	const id = '01a1fea6-0aa8-70d0-9d93-735aa4f9ee8d';
+	writeFileSync(list, `https://kick.com/chan/videos/${id}\nhttps://kick.com/chan/videos/${id}\n`);
+
+	const { run } = await import('../src/cli.js');
+	const originalFetch = globalThis.fetch;
+	const originalErr = process.stderr.write;
+	let requests = 0;
+	let stderr = '';
+	globalThis.fetch = async () => {
+		requests += 1;
+		return new Response('{}', { status: 403 });
+	};
+	process.stderr.write = (text) => {
+		stderr += text;
+		// Said just before the wait begins; the listeners are the batch's own.
+		if (/asking again in 5 s/.test(text)) setTimeout(() => process.emit('SIGINT'), 20);
+		return true;
+	};
+	let code;
+	const started = Date.now();
+	try {
+		code = await run(['--batch', list, '--dir', dir]);
+	} finally {
+		globalThis.fetch = originalFetch;
+		process.stderr.write = originalErr;
+		rmSync(dir, { recursive: true, force: true });
+	}
+	assert.equal(code, 130);
+	assert.equal(requests, 1);
+	assert.ok(Date.now() - started < 4_000, 'the wait was cut short');
+	assert.match(stderr, /Stopped before the download began/);
+	assert.match(stderr, /0 failed, 1 stopped, 1 not started/);
 });

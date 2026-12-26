@@ -3,6 +3,7 @@ import { readFile, rename, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { chaptersInRange, keepChapterParts } from './chapters.js';
+import { lockedByAnother } from './lock.js';
 import { formatDuration } from './ui.js';
 import { NAME_MAX_BYTES, parseUnitDuration, sanitizeFilename, UserFacingError } from './util.js';
 
@@ -320,6 +321,42 @@ function hasPartFiles(file, entries) {
 }
 
 /**
+ * Whether a register is this very download from when the video was shorter: a
+ * VOD split while its stream was still running, asked for again since.
+ *
+ * Only a register that says it ran to the end of the video as it then was
+ * (`openEnd`) qualifies. The same range asked for with --to is finished when it
+ * is finished, and one written before this was recorded could be either. Nor
+ * does a plan by chapter: the last game may have gone on, and its part would
+ * be followed by another of the same name.
+ */
+function grownSince(register, wanted) {
+	const has = parseSignature(register?.signature);
+	const wants = parseSignature(wanted);
+	if (register?.openEnd !== true || !has || !wants || has.mode != null) return false;
+	const same = ['provider', 'id', 'quality', 'from', 'mode'].every((field) => has[field] === wants[field]);
+	return same && wants.to > has.to + END_TOLERANCE_SECONDS;
+}
+
+/**
+ * Whether a register is a plan of this item that nothing was ever saved from,
+ * so that its name can go to another download of the same item.
+ *
+ * Parts moved away since are marked done, and one done part is enough to keep
+ * the plan. A register that was edited and disagrees with itself (a finished
+ * part's file or size still noted, a re-cut made after finished parts) is not
+ * taken for empty, and neither is one that could not be loaded as it is.
+ */
+export function isUnusedPlan(register, wanted) {
+	const has = parseSignature(register?.signature);
+	const wants = parseSignature(wanted);
+	if (!has || !wants || has.provider !== wants.provider || has.id !== wants.id) return false;
+	if (register.complete || !wellFormedRegister(register)) return false;
+	if (register.parts.some((part) => part.done || part.file != null || part.bytes != null)) return false;
+	return register.replans == null || (Array.isArray(register.replans) && register.replans.every((replan) => replan?.afterPart === 0));
+}
+
+/**
  * Which name a --split download's parts are numbered from.
  *
  * `file` itself, unless something that is not this download is there already:
@@ -328,18 +365,26 @@ function hasPartFiles(file, entries) {
  * over them, so the download moves on to "<name> (2)", "(3)" and so on.
  *
  * A register of this very download always wins, whatever its number, so a
- * resumed run finds its own. Only then is a free name taken: one with no
- * register, not even an unreadable one, and no file named like its parts.
+ * resumed run finds its own. With `grows` (no --to was given), so does the
+ * register of this download from when the video was shorter, see grownSince.
+ * Only then is a free name taken: one with no
+ * register, not even an unreadable one, and no file named like its parts. A
+ * plan of this item that nothing was saved from (isUnusedPlan) leaves its name
+ * free too, unless another run holds the lock on it.
  *
  * Resolves `{ file, registry, why }`: registry is null for a new plan, and why
- * says what is under the plain name when another had to be used.
+ * says what is under the plain name when another had to be used. `grown` is
+ * there, and true, when the registry has yet to be extended (extendPlan) to the
+ * length the video has now. `replaces`
+ * is there only when the new plan takes the place of an unused one, and says
+ * how that one differed.
  */
-export async function claimPartsName({ dir, file, signature, openEnd = false }) {
+export async function claimPartsName({ dir, file, signature, openEnd = false, grows = false }) {
 	const entries = listNames(dir);
 	const registers = numberedRegisters(dir, file, { entries });
 	const first = registers.find((entry) => entry.n === 1);
 	const whyNot = () => {
-		if (first) return describeRegister(first.register, signature);
+		if (first) return describeRegister(first.register, signature, grows);
 		return hasPartFiles(file, entries) ? 'parts without their .parts.json' : null;
 	};
 
@@ -349,23 +394,50 @@ export async function claimPartsName({ dir, file, signature, openEnd = false }) 
 		if (registry) return { file: entry.file, registry, why: entry.n === 1 ? null : whyNot() };
 	}
 
-	const taken = new Set(registers.map((entry) => entry.n));
-	let n = 1;
-	while (taken.has(n) || hasPartFiles(numberedName(file, n), entries)) n += 1;
-	return { file: numberedName(file, n), registry: null, why: n === 1 ? null : whyNot() };
+	// The longest of them, should there be several: it has the most to keep.
+	const shorter = grows ? registers.filter((entry) => grownSince(entry.register, signature)) : [];
+	shorter.sort((a, b) => parseSignature(b.register.signature).to - parseSignature(a.register.signature).to);
+	for (const entry of shorter) {
+		const registry = await loadRegistry(registryPath(join(dir, entry.file)), entry.register.signature);
+		if (registry && planSeconds(registry) > 0) return { file: entry.file, registry, why: entry.n === 1 ? null : whyNot(), grown: true };
+	}
+
+	const taken = new Map(registers.map((entry) => [entry.n, entry.register]));
+	for (let n = 1; ; n += 1) {
+		const name = numberedName(file, n);
+		if (hasPartFiles(name, entries)) continue;
+		if (taken.has(n) && (!isUnusedPlan(taken.get(n), signature) || (await lockedByAnother(join(dir, name))))) continue;
+		return {
+			file: name,
+			registry: null,
+			why: n === 1 ? null : whyNot(),
+			...(taken.has(n) && { replaces: differences(taken.get(n).signature, signature).join(', ') }),
+		};
+	}
 }
 
-/** What sets the download a register describes apart from the one wanted. */
-function describeRegister(register, wanted) {
-	const has = parseSignature(register?.signature);
+/** How one download of an item differs from the one wanted, in words. */
+function differences(signature, wanted) {
+	const has = parseSignature(signature);
 	const wants = parseSignature(wanted);
-	if (!has || !wants) return 'a .parts.json that cannot be read';
-	if (has.provider !== wants.provider || has.id !== wants.id) return 'parts of another video';
 	const differs = [];
 	if (has.from !== wants.from || has.to !== wants.to) differs.push(`range ${formatDuration(has.from)} → ${formatDuration(has.to)}`);
 	if (has.quality !== wants.quality) differs.push(`quality ${has.quality}`);
 	if (has.mode !== wants.mode) {
 		differs.push(has.mode == null ? 'cut by time' : has.mode === 'chapters' ? 'cut by chapter' : `only the chapters ${has.mode.slice('chapters='.length).split('|').join(', ')}`);
+	}
+	return differs;
+}
+
+/** What sets the download a register describes apart from the one wanted. */
+function describeRegister(register, wanted, grows = false) {
+	const has = parseSignature(register?.signature);
+	const wants = parseSignature(wanted);
+	if (!has || !wants) return 'a .parts.json that cannot be read';
+	if (has.provider !== wants.provider || has.id !== wants.id) return 'parts of another video';
+	const differs = differences(register.signature, wanted);
+	if (grows && register.openEnd === true && differs.length === 1 && has.from === wants.from && has.to < wants.to) {
+		return `parts of this video from when it was shorter (${formatDuration(has.to)})`;
 	}
 	return differs.length > 0 ? `parts of another download of this video (${differs.join(', ')})` : 'a .parts.json that cannot be read';
 }
@@ -396,12 +468,6 @@ export function registryPath(outputPath) {
 	return `${outputPath.replace(/\.mp4$/i, '')}.parts.json`;
 }
 
-/**
- * Read the register, if it describes this same download.
- *
- * A mismatch is not an error: it means the register belongs to a different
- * quality or range, and this download goes under another name (claimPartsName).
- */
 function wellFormedPart(part) {
 	return (
 		part != null &&
@@ -414,6 +480,23 @@ function wellFormedPart(part) {
 	);
 }
 
+/** Whether a register has the shape this version writes and can go by. */
+function wellFormedRegister(registry) {
+	if (registry?.version !== REGISTRY_VERSION) return false;
+	if (!Array.isArray(registry.parts) || registry.parts.length === 0) return false;
+	// Part file names are built from these fields, so a register edited by hand
+	// — or planted in a shared folder — must not be able to name a file outside
+	// the output directory: an index of "/../../x" would do exactly that.
+	if (!registry.parts.every(wellFormedPart)) return false;
+	return registry.nameWidth == null || (Number.isInteger(registry.nameWidth) && registry.nameWidth >= 0 && registry.nameWidth <= 6);
+}
+
+/**
+ * Read the register, if it describes this same download.
+ *
+ * A mismatch is not an error: it means the register belongs to a different
+ * quality or range, and this download goes under another name (claimPartsName).
+ */
 export async function loadRegistry(path, signature) {
 	let registry;
 	try {
@@ -422,15 +505,7 @@ export async function loadRegistry(path, signature) {
 		return null;
 	}
 
-	if (registry?.version !== REGISTRY_VERSION || registry.signature !== signature) return null;
-	if (!Array.isArray(registry.parts) || registry.parts.length === 0) return null;
-	// Part file names are built from these fields, so a register edited by hand
-	// — or planted in a shared folder — must not be able to name a file outside
-	// the output directory: an index of "/../../x" would do exactly that.
-	if (!registry.parts.every(wellFormedPart)) return null;
-	if (registry.nameWidth != null && !(Number.isInteger(registry.nameWidth) && registry.nameWidth >= 0 && registry.nameWidth <= 6)) return null;
-
-	return registry;
+	return registry?.signature === signature && wellFormedRegister(registry) ? registry : null;
 }
 
 // Windows refuses to rename over a file another program has open, a virus
@@ -599,6 +674,49 @@ export function replanRemaining(registry, { splitSeconds, split = null, at = new
 			],
 		},
 	};
+}
+
+// The least an extension fetches. Below the gap between keyframes ffmpeg would
+// write nothing, and while a stream runs its listed length is a few seconds
+// ahead of the pieces there are, so a shorter part might not exist yet.
+const SHORTEST_ADDED_PART = 15;
+
+/**
+ * Carry a plan on to the length the video has now (see grownSince).
+ *
+ * Pure, like replanRemaining. Every finished part stays exactly as it is, and
+ * so does every other but the last. That one was cut where the video ended at
+ * the time: not yet saved, it is planned again from where it starts; saved, the
+ * new parts follow it. They follow where it really ended (`savedTo`), which on a
+ * running stream is some seconds before the length then listed.
+ *
+ * `signature` is that of the longer download. From here on the register stands
+ * for it, and is no longer complete until the new parts are saved.
+ */
+export function extendPlan(registry, { signature, to, at = new Date().toISOString() }) {
+	const last = registry.parts.at(-1);
+	const kept = last.done ? registry.parts : registry.parts.slice(0, -1);
+	const from = last.done ? Math.max(last.from, Math.min(last.savedTo ?? last.to, to - SHORTEST_ADDED_PART)) : last.from;
+	const added = planParts({ from, to, splitSeconds: planSeconds(registry) }).map((part) => ({
+		...part,
+		index: last.index - (last.done ? 0 : 1) + part.index,
+		done: false,
+	}));
+	const { complete, ...rest } = registry;
+	return {
+		...rest,
+		signature,
+		parts: [...kept, ...added],
+		extensions: [...(registry.extensions ?? []), { at, from, to, previous: { to: last.to, parts: registry.parts.length } }],
+	};
+}
+
+/** What an extension did, in one line. */
+export function extendNotice(before, after) {
+	const last = before.parts.at(-1);
+	const finished = after.parts.filter((part) => part.done).length;
+	const kept = finished === 0 ? 'no part was finished yet' : finished === 1 ? 'the finished part is kept' : `the ${finished} finished parts are kept`;
+	return `The video has grown since this download was planned, from ${formatDuration(last.to)} to ${formatDuration(after.parts.at(-1).to)}: carrying on to its new end; ${kept}.`;
 }
 
 /**

@@ -37,12 +37,12 @@ const bodyFor = (index) => Buffer.alloc(64, String(index % 10));
 const wholeVideo = () => Buffer.concat(Array.from({ length: SEGMENTS }, (_, i) => bodyFor(i)));
 
 const MASTER = ['#EXTM3U', '#EXT-X-STREAM-INF:BANDWIDTH=51200,RESOLUTION=640x360,FRAME-RATE=30.000', 'media.m3u8', ''].join('\n');
-const MEDIA = [
+const mediaPlaylist = (length) => [
 	'#EXTM3U',
 	'#EXT-X-VERSION:3',
 	'#EXT-X-TARGETDURATION:10',
 	'#EXT-X-MEDIA-SEQUENCE:0',
-	...Array.from({ length: SEGMENTS }, (_, i) => `#EXTINF:10.000,\n${i}.ts`),
+	...Array.from({ length }, (_, i) => `#EXTINF:10.000,\n${i}.ts`),
 	'#EXT-X-ENDLIST',
 	'',
 ].join('\n');
@@ -77,7 +77,7 @@ async function withSite(run) {
 	const server = createServer((request, response) => {
 		requests.push(request.url);
 		if (request.url === '/master.m3u8') return response.end(MASTER);
-		if (request.url === '/media.m3u8') return response.end(MEDIA);
+		if (request.url === '/media.m3u8') return response.end(mediaPlaylist(site.length));
 		if (request.url === '/clip.mp4') return response.end('clip');
 		const index = Number(/^\/(\d+)\.ts$/.exec(request.url)?.[1]);
 		if (!Number.isInteger(index)) {
@@ -100,6 +100,8 @@ async function withSite(run) {
 	const site = {
 		base,
 		dir,
+		// How many segments the playlist lists; a test can let the VOD grow.
+		length: SEGMENTS,
 		requests,
 		segmentRequests: () => requests.filter((url) => url.endsWith('.ts')).sort(),
 		ffmpegCalls: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []),
@@ -776,5 +778,94 @@ test('a --split batch skips a finished register only when it covers what is aske
 		writeFileSync(file, JSON.stringify(old));
 		for (const n of [1, 2, 3]) rmSync(join(site.dir, `${STEM} (2) - part 0${n}.mp4`));
 		assert.equal((await run(whole)).status, 'skipped');
+	});
+});
+
+test('a --split plan that nothing was saved from gives its name to the next one', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const options = site.options('--split', '20s');
+		const run = (range) => downloadMedia(vod(site.base), provider, options, range);
+		const register = join(site.dir, `${STEM}.parts.json`);
+
+		// What a run stopped by a full disk leaves: the plan, and no part.
+		assert.equal((await run({ from: null, to: null })).code, 0);
+		const { complete, ...plan } = readJsonFile(register);
+		assert.equal(complete, true);
+		for (const name of site.files()) rmSync(join(site.dir, name));
+		const signature = plan.signature.replace(':360p30:', ':1080p60:');
+		assert.notEqual(signature, plan.signature);
+		writeFileSync(register, JSON.stringify({ ...plan, signature, parts: plan.parts.map(({ index, from, to }) => ({ index, from, to, done: false })) }));
+
+		const result = await run({ from: null, to: null });
+		assert.equal(result.file, join(site.dir, `${STEM}.mp4`));
+		assert.equal(readJsonFile(register).signature, plan.signature);
+		assert.deepEqual(site.files(), [1, 2, 3].map((n) => `${STEM} - part 0${n}.mp4`).concat(`${STEM}.parts.json`));
+
+		// Its parts moved away, it is a finished download and keeps the name.
+		for (const n of [1, 2, 3]) rmSync(join(site.dir, `${STEM} - part 0${n}.mp4`));
+		assert.equal((await run({ from: 0, to: 40 })).file, join(site.dir, `${STEM} (2).mp4`));
+	});
+});
+
+test('a VOD split while its stream was running carries on once it has grown', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const register = join(site.dir, `${STEM}.parts.json`);
+		const run = (durationSec, { from = null, to = null, listed = durationSec, extra = [] } = {}) => {
+			site.length = durationSec / 10;
+			return downloadMedia({ ...vod(site.base), durationSec: listed }, provider, site.options('--split', '20s', ...extra), { from, to });
+		};
+
+		// Listed at 37 s while the playlist reaches 30, as a running stream is.
+		assert.equal((await run(30, { listed: 37 })).code, 0);
+		const first = readJsonFile(register);
+		assert.equal(first.openEnd, true);
+		assert.deepEqual(first.parts.map((part) => [part.from, part.to, part.savedTo]), [[0, 20, undefined], [20, 37, 30]]);
+		const finished = snapshot(site);
+		delete finished[`${STEM}.parts.json`];
+
+		site.requests.length = 0;
+		const second = await run(60);
+		assert.equal(second.file, join(site.dir, `${STEM}.mp4`));
+		assert.deepEqual(site.segmentRequests(), ['/3.ts', '/4.ts', '/5.ts'], 'nothing twice, nothing missing');
+		assertKept(site, finished);
+		const grown = readJsonFile(register);
+		assert.ok(grown.complete);
+		assert.deepEqual(grown.parts.map((part) => [part.from, part.to]), [[0, 20], [20, 37], [30, 50], [50, 60]]);
+		assert.ok(!site.files().some((name) => name.includes('(2)')));
+
+		site.requests.length = 0;
+		assert.equal((await run(60)).code, 0);
+		assert.deepEqual(site.segmentRequests(), []);
+	});
+});
+
+test('a grown VOD whose last part was interrupted keeps the parts before it', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		site.length = 5;
+		const shorter = { ...vod(site.base), durationSec: 50 };
+		assert.equal((await stopAtSegment(site, shorter, site.options('--split', '30s'), 4)).code, 130);
+		assert.ok(existsSync(join(site.dir, `${STEM} - part 02.mp4.part`)));
+
+		site.length = 6;
+		site.requests.length = 0;
+		assert.equal((await downloadMedia(vod(site.base), provider, site.options('--split', '30s'), { from: null, to: null })).code, 0);
+		assert.deepEqual(site.segmentRequests(), ['/3.ts', '/4.ts', '/5.ts']);
+		assert.deepEqual(site.files(), [`${STEM} - part 01.mp4`, `${STEM} - part 02.mp4`, `${STEM}.parts.json`]);
+		assert.equal(readFileSync(join(site.dir, `${STEM} - part 02.mp4`)).length, 192);
+	});
+});
+
+test('a range asked for with --to stays finished when the video grows', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		site.length = 4;
+		const options = site.options('--split', '20s');
+		assert.equal((await downloadMedia({ ...vod(site.base), durationSec: 40 }, provider, options, { from: null, to: 40 })).code, 0);
+		const before = snapshot(site);
+		site.length = 6;
+		assert.equal((await downloadMedia(vod(site.base), provider, options, { from: null, to: null })).file, join(site.dir, `${STEM} (2).mp4`));
+		assertKept(site, before);
+		site.requests.length = 0;
+		assert.equal((await downloadMedia(vod(site.base), provider, options, { from: null, to: 40 })).file, join(site.dir, `${STEM}.mp4`));
+		assert.deepEqual(site.segmentRequests(), []);
 	});
 });

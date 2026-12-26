@@ -1,5 +1,35 @@
 # Changelog
 
+## 4.15.0
+
+- **Kick VODs that begin with an advert download again.** Kick stopped naming
+  the plain recording in its answers, so it is found through the playlist it
+  gives the player instead, and there only the first piece was looked at. When
+  that was an advert the download failed with `web.kick.com returned HTTP 403`
+  (4 of 15 VODs tried). The adverts are still not in the file.
+- **A `--split` plan nothing was saved from no longer keeps its name.** A run
+  that stopped before its first part, on a full disk say, left a `.parts.json`
+  behind, and the same video in another quality was then numbered from `… (2)`
+  with nothing in the way. Such a plan is now replaced, and the run says so. One
+  with a finished part, even one moved away since, or with pieces of a part on
+  disk is left alone as before.
+- **A Twitch VOD split while its stream is still running carries on when it has
+  grown.** Running the same command later took the longer video for another
+  download and fetched it from the start as `… (2)`. Now the finished parts stay
+  as they are and new ones follow, from exactly where the last one ended. This
+  is for a split by time without `--to`, begun with this version; one by chapter
+  still starts over.
+- **Short options can be written together with their value**, as in `-q720` or
+  `-dvideos`, and those without one joined, as in `-ly`. Tab completion already
+  offered the first form, which was then refused as an unknown option. A long
+  option typed with one dash (`-dir`) is still refused, now with a hint.
+- **A VOD Kick refuses to play for a moment is asked for again.** Kick has
+  answered such requests with HTTP 403 for a while and then served the same VODs,
+  and in a bulk run each of them failed at once. It is now asked twice more,
+  after 5 and 20 seconds, or after as long as Kick says if that is under a minute
+  in all. When that does not help, the message says what to do, and the items
+  after it wait two seconds rather than going through all of it again.
+
 ## 4.14.1
 
 - **Ctrl+C during `--split` of a Facebook video no longer leaves an extra

@@ -19,6 +19,8 @@ import {
 	registryComplete,
 	registryPartFilename,
 	claimPartsName,
+	extendNotice,
+	extendPlan,
 	parseSignature,
 	registerCovers,
 	registryPath,
@@ -795,4 +797,150 @@ test('a folder that cannot be listed is a message, not a stack trace', { skip: p
 		chmodSync(dir, 0o700);
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+// --- a plan nothing was saved from ------------------------------------------------
+
+const unusedPlan = (signature, extra = {}) =>
+	JSON.stringify({ version: 1, signature, parts: [{ index: 1, from: 0, to: 3600, done: false }, { index: 2, from: 3600, to: 7200, done: false }], ...extra });
+
+test('claimPartsName gives the name of a plan nothing was saved from to the next one', async () => {
+	await withFolder({ 's.parts.json': unusedPlan('twitch:42:1080p60:0:7200') }, async (dir) => {
+		const claimed = await claimPartsName({ dir, file: 's.mp4', signature: 'twitch:42:480p30:0:7200' });
+		assert.deepEqual(claimed, { file: 's.mp4', registry: null, why: null, replaces: 'quality 1080p60' });
+		assert.ok((await claimIn(dir)).registry, 'the same download still finds its plan');
+	});
+	// A plan re-cut before anything was saved is no more used than it was.
+	const recut = unusedPlan('twitch:42:720p60:0:7200', { replans: [{ afterPart: 0 }], nameWidth: 2 });
+	await withFolder({ 's.parts.json': recut }, async (dir) => {
+		assert.equal((await claimIn(dir)).file, 's.mp4');
+	});
+	// Under a number: with the plain name taken for good, "(2)" is used again.
+	await withFolder({ 's.parts.json': registerFor('twitch:42:360p30:0:7200'), 's (2).parts.json': unusedPlan('twitch:42:720p60:0:7200') }, async (dir) => {
+		const claimed = await claimIn(dir);
+		assert.equal(claimed.file, 's (2).mp4');
+		assert.equal(claimed.replaces, 'quality 720p60');
+		assert.match(claimed.why, /quality 360p30/);
+	});
+});
+
+test('claimPartsName keeps the name of a plan that anything was, or may be, saved from', async () => {
+	const other = 'twitch:42:720p60:0:7200';
+	const plan = unusedPlan(other);
+	const parts = (change) => JSON.stringify({ ...JSON.parse(plan), parts: JSON.parse(plan).parts.map((part, i) => ({ ...part, ...change[i] })) });
+	const cases = {
+		'a finished part that was moved away': { 's.parts.json': parts([{ done: true }]) },
+		'a part not marked done but with its file noted': { 's.parts.json': parts([{ file: 's - part 01.mp4' }]) },
+		'a finished part on disk': { 's.parts.json': plan, 's - part 01.mp4': 'x' },
+		'pieces of a part': { 's.parts.json': plan, 's - part 01.mp4.part': 'x' },
+		'the record of its pieces': { 's.parts.json': plan, 's - part 01.mp4.part.state': 'x' },
+		'a re-cut made after a finished part': { 's.parts.json': unusedPlan(other, { replans: [{ afterPart: 1 }] }) },
+		'another video': { 's.parts.json': unusedPlan('twitch:43:1080p60:0:7200') },
+		'a version not known here': { 's.parts.json': unusedPlan(other, { version: 2 }) },
+		'a run in progress': { 's.parts.json': plan, 's.mp4.lock': JSON.stringify({ pid: process.ppid }) },
+	};
+	for (const [name, files] of Object.entries(cases)) {
+		await withFolder(files, async (dir) => {
+			const claimed = await claimIn(dir);
+			assert.equal(claimed.file, 's (2).mp4', name);
+			assert.equal(claimed.replaces, undefined, name);
+		});
+	}
+	// This run holds the lock on the plain name itself by then.
+	await withFolder({ 's.parts.json': plan, 's.mp4.lock': JSON.stringify({ pid: process.pid }) }, async (dir) => {
+		assert.equal((await claimIn(dir)).file, 's.mp4');
+	});
+});
+
+// --- a video that has grown since it was split ------------------------------------
+
+const grownPlan = (extra = {}) => ({
+	version: 1,
+	signature: 'twitch:42:1080p60:0:5000',
+	openEnd: true,
+	splitSeconds: 1800,
+	parts: [
+		{ index: 1, from: 0, to: 1800, done: true },
+		{ index: 2, from: 1800, to: 3600, done: true },
+		{ index: 3, from: 3600, to: 5000, done: true, savedTo: 4990 },
+	],
+	complete: true,
+	...extra,
+});
+
+test('claimPartsName finds this download from when the video was shorter', async () => {
+	const claimGrown = (dir, options = {}) => claimIn(dir, { openEnd: true, grows: true, ...options });
+	await withFolder({ 's.parts.json': JSON.stringify(grownPlan()) }, async (dir) => {
+		const claimed = await claimGrown(dir);
+		assert.equal(claimed.file, 's.mp4');
+		assert.equal(claimed.grown, true);
+		assert.equal(claimed.registry.signature, 'twitch:42:1080p60:0:5000');
+		assert.equal((await claimIn(dir)).file, 's (2).mp4', 'an end asked for with --to is another download');
+	});
+	// The one that already has this length wins over the one it grew from.
+	await withFolder({ 's.parts.json': JSON.stringify(grownPlan()), 's (2).parts.json': registerFor(WANTED) }, async (dir) => {
+		const claimed = await claimGrown(dir);
+		assert.equal(claimed.file, 's (2).mp4');
+		assert.equal(claimed.grown, undefined);
+	});
+	const not = {
+		'an end that was asked for, or an older version': { openEnd: undefined },
+		'another quality': { signature: 'twitch:42:720p60:0:5000' },
+		'another start': { signature: 'twitch:42:1080p60:60:5000' },
+		'a longer video': { signature: 'twitch:42:1080p60:0:9000' },
+		'a plan by chapter': { signature: 'twitch:42:1080p60:0:5000:chapters' },
+	};
+	for (const [name, extra] of Object.entries(not)) {
+		await withFolder({ 's.parts.json': JSON.stringify(grownPlan(extra)) }, async (dir) => {
+			assert.equal((await claimGrown(dir)).file, 's (2).mp4', name);
+		});
+	}
+	const chapters = grownPlan({ signature: 'twitch:42:1080p60:0:5000:chapters' });
+	await withFolder({ 's.parts.json': JSON.stringify(chapters) }, async (dir) => {
+		const claimed = await claimGrown(dir, { signature: `${WANTED}:chapters` });
+		assert.equal(claimed.file, 's (2).mp4');
+		assert.equal(claimed.why, 'parts of this video from when it was shorter (01:23:20)');
+	});
+});
+
+test('extendPlan keeps finished parts and follows on from where the last one ended', () => {
+	const before = grownPlan();
+	const copy = structuredClone(before);
+	const after = extendPlan(before, { signature: 'twitch:42:1080p60:0:9000', to: 9000, at: 'now' });
+	assert.deepEqual(before, copy, 'the register given is not touched');
+	assert.deepEqual(after.parts.slice(0, 3), before.parts);
+	assert.deepEqual(after.parts.slice(3), [
+		{ index: 4, from: 4990, to: 6790, done: false },
+		{ index: 5, from: 6790, to: 8590, done: false },
+		{ index: 6, from: 8590, to: 9000, done: false },
+	]);
+	assert.equal(after.complete, undefined);
+	assert.equal(registryComplete(after), false);
+	assert.equal(after.signature, 'twitch:42:1080p60:0:9000');
+	assert.deepEqual(after.extensions, [{ at: 'now', from: 4990, to: 9000, previous: { to: 5000, parts: 3 } }]);
+	assert.equal(
+		extendNotice(before, after),
+		'The video has grown since this download was planned, from 01:23:20 to 02:30:00: carrying on to its new end; the 3 finished parts are kept.'
+	);
+	// Again, once those are saved.
+	const saved = { ...after, parts: after.parts.map((part) => ({ ...part, done: true })) };
+	const twice = extendPlan(saved, { signature: 'twitch:42:1080p60:0:9100', to: 9100 });
+	assert.deepEqual(twice.parts.at(-1), { index: 7, from: 9000, to: 9100, done: false });
+	assert.equal(twice.extensions.length, 2);
+});
+
+test('extendPlan plans an unfinished last part again and leaves the others before it', () => {
+	const parts = grownPlan().parts.map(({ savedTo, ...part }) => ({ ...part, done: part.index === 1 }));
+	const after = extendPlan(grownPlan({ parts, complete: undefined }), { signature: 'x', to: 6000 });
+	assert.deepEqual(after.parts, [
+		{ index: 1, from: 0, to: 1800, done: true },
+		{ index: 2, from: 1800, to: 3600, done: false },
+		{ index: 3, from: 3600, to: 5400, done: false },
+		{ index: 4, from: 5400, to: 6000, done: false },
+	]);
+});
+
+test('extendPlan never adds a part too short to hold a picture', () => {
+	const after = extendPlan(grownPlan(), { signature: 'x', to: 5003 });
+	assert.deepEqual(after.parts.at(-1), { index: 4, from: 4988, to: 5003, done: false });
 });

@@ -17,6 +17,9 @@ import * as facebook from './facebook.js';
  * with `kind: 'live'` and a `masterUrl`, or null when it is not live. With it,
  * `getLiveArchive(media)`, for --from-start: the master playlist of the
  * recording the site is making of that broadcast, or null when it has none. And
+ * `getVideo`, `resolvePlayable` and `getLiveArchive` also take, last, an
+ * `onWait(message)` to call before waiting out a refusal, and a `signal` that
+ * ends the wait; a site that never waits can ignore both.
  * `channels: false` for a site with no channel listings, which is then not
  * offered for a bare channel name.
  */

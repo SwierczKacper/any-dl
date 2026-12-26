@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
+import { getText } from '../src/http.js';
 import * as kick from '../src/providers/kick.js';
 import * as twitch from '../src/providers/twitch.js';
 
@@ -396,6 +397,31 @@ test('a Kick VOD without a thumbnail is traced through the ad proxy to the plain
 	);
 });
 
+test('adverts at the start of a Kick VOD do not hide the recording behind them', async () => {
+	const advert = '#EXTINF:6,\n../../../../segment/abc/production-kick-vod/def/0/0\n';
+	await withFetch(
+		(call) => {
+			if (call.url.endsWith('/playback')) return { playback_url: { thumbnail: '', vod: 'https://web.kick.com/api/v1/stream/manifest.m3u8?init=x' } };
+			if (call.url.startsWith('https://web.kick.com/api/v1/stream/manifest.m3u8')) return '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://proxy.example/v1/manifest/abc/production-kick-vod/def/0.m3u8\n';
+			if (call.url.endsWith('/0.m3u8')) return `#EXTM3U\n${advert.repeat(4)}#EXT-X-DISCONTINUITY\n#EXTINF:10,\n${IVS}/hls/1080p60/0.ts\n`;
+			return undefined;
+		},
+		async () => assert.equal((await kick.resolvePlayable({ kind: 'vod', id: KICK_ID, channel: 'chan' })).masterUrl, `${IVS}/hls/master.m3u8`)
+	);
+});
+
+test('web.kick.com is never told that Node is Chrome, other hosts still are', async () => {
+	await withFetch(
+		() => 'ok',
+		async (calls) => {
+			await getText('https://web.kick.com/api/v1/stream/manifest.m3u8?init=x');
+			await getText('https://stream.kick.com/master.m3u8');
+			assert.equal(calls[0].headers['user-agent'], 'Mozilla/5.0');
+			assert.match(calls[1].headers['user-agent'], /Chrome/);
+		}
+	);
+});
+
 test('a Kick proxy that cannot be read falls back to the proxy URL itself', async () => {
 	await withFetch(
 		(call) => {
@@ -511,4 +537,86 @@ test("getLiveArchive finds Kick's recording of the running broadcast through the
 	const at = (start_time) => site([{ id: KICK_ID, is_live: true, start_time }], { dvr });
 	await withFetch(at('2026-12-26T00:44:09Z'), async () => assert.equal(await kick.getLiveArchive(dated), dvr));
 	await withFetch(at('2026-12-25T20:10:00Z'), async () => assert.equal(await kick.getLiveArchive(dated), null));
+});
+
+// --- Kick refusing playback for a while ------------------------------------------
+
+const refusal = (status, retryAfter) => new Response('{}', { status, headers: retryAfter == null ? {} : { 'Retry-After': String(retryAfter) } });
+const PLAYABLE = { playback_url: { thumbnail: `${IVS}/thumbnails/t.jpg` }, video_session: {} };
+
+/** resolvePlayable with a clock of its own, against `answers` given in turn. */
+async function askKick(answers, { items = 1, signal = null, onSleep = null } = {}) {
+	const waits = [];
+	const said = [];
+	const results = [];
+	const ask = kick.createRefusalRetry({
+		wait: async (ms) => {
+			waits.push(ms);
+			onSleep?.();
+		},
+	});
+	const queue = [...answers];
+	await withFetch(
+		() => (queue.length > 1 ? queue.shift() : queue[0]).clone?.() ?? PLAYABLE,
+		async (calls) => {
+			for (let i = 0; i < items; i += 1) {
+				const before = calls.length;
+				const waited = waits.length;
+				const outcome = await kick
+					.resolvePlayable({ kind: 'vod', id: KICK_ID, channel: 'chan' }, { ask, signal, onWait: (message) => said.push(message) })
+					.catch((error) => error);
+				results.push({ outcome, requests: calls.length - before, waits: waits.slice(waited) });
+			}
+		}
+	);
+	return { results, said };
+}
+
+test('a playback request Kick refuses is asked again after a wait', async () => {
+	for (const status of [403, 429]) {
+		const { results, said } = await askKick([refusal(status), refusal(status), PLAYABLE]);
+		assert.equal(results[0].outcome.masterUrl, `${IVS}/hls/master.m3u8`);
+		assert.deepEqual(results[0].waits, [5_000, 20_000]);
+		assert.deepEqual(said, [5, 20].map((s) => `Kick refused the playback request (HTTP ${status}); asking again in ${s} s.`));
+	}
+	// Any other answer is one.
+	for (const status of [401, 404, 500]) {
+		const { results } = await askKick([refusal(status)]);
+		assert.ok(results[0].outcome instanceof Error);
+		assert.equal(results[0].requests, 1, String(status));
+	}
+});
+
+test('a refusal that lasts is explained, and later items hardly wait', async () => {
+	const { results } = await askKick([refusal(403)], { items: 3 });
+	assert.deepEqual(results.map((result) => result.waits), [[5_000, 20_000], [2_000], [2_000]]);
+	for (const { outcome } of results) {
+		assert.equal(outcome.name, 'UserFacingError');
+		assert.equal(outcome.message, 'Kick keeps refusing the playback request (HTTP 403).');
+		assert.match(outcome.hint, /run the same command again/);
+		assert.equal(outcome.status, 403);
+	}
+	// Even after one item got through: the next refusal may be as long.
+	const mixed = await askKick([refusal(403), refusal(403), refusal(403), PLAYABLE, refusal(403), PLAYABLE], { items: 3 });
+	assert.deepEqual(mixed.results.map((result) => result.waits), [[5_000, 20_000], [], [2_000]]);
+	assert.ok(mixed.results[2].outcome.masterUrl);
+});
+
+test('Retry-After is honoured within a limit on all the waiting', async () => {
+	const asked = await askKick([refusal(429, 12), refusal(429, 3), PLAYABLE]);
+	assert.deepEqual(asked.results[0].waits, [12_000, 20_000], 'never less than planned');
+
+	const tooLong = await askKick([refusal(429, 600)], { items: 2 });
+	assert.deepEqual(tooLong.results.map((result) => [result.waits, result.requests]), [[[], 1], [[], 1]]);
+	assert.match(tooLong.results[0].outcome.message, /HTTP 429, asking to wait 600 s/);
+
+	const adding = await askKick([refusal(429, 50)], { items: 2 });
+	assert.deepEqual(adding.results.map((result) => result.waits), [[50_000], []], 'a minute in all, then five seconds');
+});
+
+test('Ctrl+C ends the wait for Kick', async () => {
+	const controller = new AbortController();
+	const { results } = await askKick([refusal(403)], { signal: controller.signal, onSleep: () => controller.abort() });
+	assert.equal(results[0].outcome, controller.signal.reason);
+	assert.equal(results[0].requests, 1);
 });
