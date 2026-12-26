@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.21.0
+
+- **`--split` for Facebook's sizes with their sound in a second file**, such as
+  `1080p-vp9`. Each part fetches only its own pieces of both files, and unlike a
+  part of an ordinary Facebook video it resumes when interrupted.
+- **An interrupted `--split` part is no longer refused for lack of space it does
+  not need.** The check before each part asked for room for all of it, although
+  what an earlier run had fetched was already on the disk. With `--split auto`,
+  stopping some way into a part could be enough for the next run to say `Not
+  enough space`. This affected every site.
+
 ## 4.20.1
 
 - **A cut of a Facebook size with its sound in a second file, killed while the

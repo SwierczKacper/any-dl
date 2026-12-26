@@ -396,6 +396,24 @@ test('what an earlier run fetched needs no room again', { skip: SKIP || (freeSpa
 	});
 });
 
+test('what is there of a --split part needs no room again either', { skip: SKIP || (freeSpaceBytes(tmpdir()) == null && 'free space cannot be read here') }, async () => {
+	await withSite(async (site) => {
+		// One part, whose pieces and MP4 together take 1.2 times the free space.
+		const free = freeSpaceBytes(site.dir);
+		const media = { ...vod(site.base), durationSec: Math.round((free * 0.6) / 6400) };
+		const split = () => downloadMedia(media, provider, site.options('--split', '100000h'), { from: null, to: null });
+		assert.equal((await split()).code, 75);
+
+		// Two fifths of it there already. The file is a hole, so it takes no room.
+		const partial = join(site.dir, 'tester - 2026-12-01 - Pipeline - part 01.mp4.part');
+		writeFileSync(partial, '');
+		truncateSync(partial, Math.round(free * 0.4));
+		assert.equal((await split()).code, 75, 'a file that is not ours counts for nothing');
+		writeFileSync(`${partial}.state`, JSON.stringify({ version: 1, item: 'test:vod:v1' }));
+		assert.equal((await split()).code, 0);
+	});
+});
+
 test('--split saves each part, records them, and a re-run fetches nothing', { skip: SKIP }, async () => {
 	await withSite(async (site) => {
 		const result = await downloadMedia(vod(site.base), provider, site.options('--split', '20s'), { from: null, to: null });

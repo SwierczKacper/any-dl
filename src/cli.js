@@ -1017,7 +1017,7 @@ function keepExistingFile(path) {
 }
 
 /** The downloading itself, once it is settled which name the parts go under. */
-async function downloadPlan({ isStream = true, sourceUrl, outputDir, outputName, registry, grown = false, signature, from, openEnd = false, rangeTo, media, options, variant, provider, onFetch = null, signal = null }) {
+async function downloadPlan({ isStream = true, sourceUrl, sound = null, renew = null, outputDir, outputName, registry, grown = false, signature, from, openEnd = false, rangeTo, media, options, variant, provider, onFetch = null, signal = null }) {
 	const byChapter = isChapterSplit(options.split);
 	const bytesPerSecond = variant?.bandwidth ? variant.bandwidth / 8 : null;
 	// Worked out only when a plan by time is actually made or checked: a resumed
@@ -1050,7 +1050,7 @@ async function downloadPlan({ isStream = true, sourceUrl, outputDir, outputName,
 			const name = registryPartFilename(outputName, before, part);
 			const now = registry.parts[i];
 			if (part.done || (now.to === part.to && registryPartFilename(outputName, registry, now) === name)) continue;
-			await discardPartial(join(outputDir, `${name}.part`));
+			await discardWorkingFiles(join(outputDir, name));
 		}
 	}
 	if (!registry) {
@@ -1080,7 +1080,7 @@ async function downloadPlan({ isStream = true, sourceUrl, outputDir, outputName,
 		const nextPath = join(outputDir, registryPartFilename(outputName, registry, next));
 		// The pieces of the part in progress are given back if that part changes,
 		// so --split auto may count them as free.
-		const partialBytes = fileSize(`${nextPath}.part`);
+		const partialBytes = fileSize(`${nextPath}.part`) + fileSize(soundPartOf(nextPath));
 		const replanned = replanRemaining(registry, { splitSeconds: parseRequested(partialBytes), split: options.split });
 
 		if (replanned.changed) {
@@ -1092,7 +1092,7 @@ async function downloadPlan({ isStream = true, sourceUrl, outputDir, outputName,
 			// a part that no longer exists under that name and range are then only
 			// in the way — the same part, unchanged, keeps them and resumes.
 			await saveRegistry(registryFile, registry);
-			if (firstPath !== nextPath || first.to !== next.to) await discardPartial(`${nextPath}.part`);
+			if (firstPath !== nextPath || first.to !== next.to) await discardWorkingFiles(nextPath);
 		} else {
 			info(`Nothing to re-cut: the parts still to come already follow --split ${options.split}.`);
 		}
@@ -1137,14 +1137,23 @@ async function downloadPlan({ isStream = true, sourceUrl, outputDir, outputName,
 		// already says which parts are finished, so there is nothing to save.
 		if (signal?.aborted) return stopped(part);
 
+		// The title comes from the register, so a resumed run names the remaining
+		// parts exactly as the first run planned them.
+		const name = registryPartFilename(outputName, registry, part);
+		const partPath = join(outputDir, name);
+
 		const estimate = estimateBytes(variant, part.to - part.from);
+		const pieces = sound && estimate != null ? estimate + estimateBytes(variant, CUT_MARGIN_SECONDS) : estimate;
 		const freeBytes = freeSpaceBytes(outputDir);
+		const fetchedBytes =
+			((await ownPartialBytes(`${partPath}.part`, item, { anyFormat: isStream })) ?? 0) +
+			(sound ? ((await ownPartialBytes(soundPartOf(partPath), item)) ?? 0) : 0);
 
 		// Checked before each part rather than once at the start: the disk fills
 		// up as parts accumulate, and stopping cleanly here is the whole design.
-		if (!hasRoomFor(estimate, freeBytes)) {
+		if (!hasRoomFor(pieces, freeBytes, fetchedBytes)) {
 			warn(
-				`Not enough space for part ${part.index} of ${total}: it needs about ${formatBytes(estimate * 2)} while it runs, and ${formatBytes(freeBytes)} is free.`
+				`Not enough space for part ${part.index} of ${total}: it needs about ${formatBytes(pieces * 2 - fetchedBytes)}${fetchedBytes > 0 ? ' more' : ''} while it runs, and ${formatBytes(freeBytes)} is free.`
 			);
 			info('Move the finished parts somewhere else, then run the same command again.');
 			if (!byChapter) {
@@ -1154,10 +1163,6 @@ async function downloadPlan({ isStream = true, sourceUrl, outputDir, outputName,
 			return 75;
 		}
 
-		// The title comes from the register, so a resumed run names the remaining
-		// parts exactly as the first run planned them.
-		const name = registryPartFilename(outputName, registry, part);
-		const partPath = join(outputDir, name);
 		keepExistingFile(partPath);
 
 		const game = part.title ? `   ${part.title}` : '';
@@ -1167,6 +1172,11 @@ async function downloadPlan({ isStream = true, sourceUrl, outputDir, outputName,
 			isStream,
 			sourceUrl,
 			outputPath: partPath,
+			// A picture and a sound in two files are cut on disk, so a part of them
+			// resumes. ffmpeg cuts an ordinary file by seeking in it on the site.
+			inPieces: Boolean(sound),
+			sound,
+			renew,
 			from: part.from,
 			to: part.to,
 			media,
@@ -1435,12 +1445,6 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 		info(`Taking ${variant.name}. ${largerSizeNote(instead)}`);
 	}
 	if (variant?.sound) {
-		if (options.split) {
-			throw new UserFacingError(
-				`${variant.name} comes as picture and sound in two files, which --split does not cut.`,
-				`Leave out --split, take one range at a time with --from and --to, or take ${selectVariant(variants, 'best').name}.`
-			);
-		}
 		assertSameLength(variant.name, variant.seconds, variant.sound.seconds);
 	}
 
@@ -1558,6 +1562,8 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	const onSigint = () => interrupt.abort();
 	process.on('SIGINT', onSigint);
 	const larger = largerSizeQuestion(media, provider, options, variant);
+	const sound = variant?.sound ? { ...variant.sound, quality: variant.name } : null;
+	const renew = provider.resolvePlayable ? (which) => freshAddress(media, provider, variant, which) : null;
 	try {
 		// A stream, or a whole video served as one file (Facebook), which ffmpeg
 		// cuts by seeking in it. A clip is never split, as before.
@@ -1565,6 +1571,8 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 			const { code, path } = await downloadInParts({
 				isStream,
 				sourceUrl,
+				sound,
+				renew,
 				outputDir: placed.dir,
 				outputName: placed.file,
 				from,
@@ -1586,8 +1594,8 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 			sourceUrl,
 			outputPath,
 			inPieces,
-			sound: variant?.sound ? { ...variant.sound, quality: variant.name } : null,
-			renew: provider.resolvePlayable ? (which) => freshAddress(media, provider, variant, which) : null,
+			sound,
+			renew,
 			from,
 			to,
 			media,
@@ -1717,6 +1725,11 @@ function namesCodec(quality) {
 /** The working file for the sound, where it is fetched apart from the picture. */
 function soundPartOf(outputPath) {
 	return `${outputPath}.sound.part`;
+}
+
+/** Remove what was fetched for the MP4 at `path`, the sound included. */
+async function discardWorkingFiles(path) {
+	await Promise.all([discardPartial(`${path}.part`), discardPartial(soundPartOf(path))]);
 }
 
 /** Refuse a picture and a sound whose lengths, where known, do not belong together. */

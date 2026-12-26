@@ -25,10 +25,6 @@ cutting a whole video served as one file.
   them; older ones, including two-hour documentaries: five of seven), while
   recorded live broadcasts mostly do not — their page holds nothing about the
   video, exactly like a private or deleted one. What remains:
-  - **`--split` for a size with its sound apart.** `--from`/`--to` work on
-    `1080p-vp9` and the like, by fetching only the fragments the index lists for
-    the range. A part would be cut the same way, but the plan, its register and
-    `--replan` know of one working file a part, not two.
   - **Page listings.** Not shown without logging in; an unauthenticated
     GraphQL query for a page's video tab was not looked for.
   - **Recorded live broadcasts.** Whether the embed player or another
@@ -36,7 +32,7 @@ cutting a whole video served as one file.
     `plugins/video.php` did for the ones tried.
   - **Live streams and `--live`.** Not looked into.
   - **Resuming a range or a `--split` part of an ordinary size.** A whole video
-    resumes, and so does a range of a size with its sound apart. The ordinary
+    resumes, and so does a range or a part of a size with its sound apart. The ordinary
     files are not made of fragments: their one index lists every frame, so a
     range would mean writing a new index for the frames that were fetched, not
     just picking pieces. Today ffmpeg seeks in the file on the site's side and

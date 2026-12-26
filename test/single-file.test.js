@@ -286,13 +286,16 @@ test('a piece cut short, dropped, answered whole or from the wrong place is fetc
 			{ short: 50_000 },
 			{ closeAfter: 1 },
 			{ status: 206, body: VIDEO.subarray(0, PIECE), headers: { 'Content-Range': `bytes 1-${PIECE}/${VIDEO.length}` } },
+			{},
 			{ ignoreRange: true },
 			{ status: 503 },
-			{ body: '', status: 206, headers: { 'Content-Range': `bytes 0-${PIECE - 1}/${VIDEO.length}` } },
+			{ body: '', status: 206, headers: { 'Content-Range': `bytes ${PIECE}-${2 * PIECE - 1}/${VIDEO.length}` } },
 			{}
 		);
 		const seen = [];
-		await fetchIt({ concurrency: 2, onProgress: ({ bytes }) => seen.push(bytes) });
+		// One connection, so that each of two pieces fails three times: with more, one
+		// piece can draw four of these in a row, which is where a piece is given up.
+		await fetchIt({ concurrency: 1, onProgress: ({ bytes }) => seen.push(bytes) });
 		assert.deepEqual(readFileSync(target), VIDEO);
 		assert.equal(seen.at(-1), VIDEO.length, 'bytes of abandoned attempts are not counted');
 	});

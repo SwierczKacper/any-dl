@@ -386,13 +386,6 @@ test('a join ffmpeg gives no position for is judged by the file it wrote', T, as
 	});
 });
 
-test('--split is refused with a way forward', T, async () => {
-	await withDownload(async ({ start, site }) => {
-		await assert.rejects(start(['-q', '1080p-vp9', '--split', '30s']), (error) => /--split does not cut/.test(error.message) && /Leave out --split/.test(error.hint));
-		assert.equal(site.log.length, 0);
-	});
-});
-
 // --- a cut -------------------------------------------------------------------
 
 const CUTTABLE = { picture: inFragments({ size: 40_000 }), sound: inFragments({ fragments: 50, skip: 100 }) };
@@ -482,6 +475,102 @@ test('a stopped cut resumes; another range starts over', T, async () => {
 		assert.ok(asked().includes(`/v.mp4 bytes=0-${head - 1}`));
 		assert.deepEqual(files(), [OUTPUT]);
 	}, { picture, sound: CUTTABLE.sound });
+});
+
+// --- several files -----------------------------------------------------------
+
+const STEM = OUTPUT.replace(/\.mp4$/, '');
+const partName = (n) => `${STEM} - part 0${n}.mp4`;
+const WORKING = ['.part', '.part.state', '.sound.part', '.sound.part.state'];
+
+test('--split cuts both files for each part, and a re-run fetches nothing', T, async () => {
+	await withDownload(async ({ start, site, dir, files, inputs }) => {
+		delete process.env.FAKE_FFMPEG_SECONDS;
+		// The part's own length, which its two tracks are checked against.
+		process.env.FAKE_FFMPEG_TRACKS = '30,30';
+		const split = () => start(['-q', '1080p-vp9', '--split', '30s'], { to: 90 });
+		assert.equal((await split()).status, 'saved');
+		assert.deepEqual(files(), [partName(1), partName(2), partName(3), `${STEM}.parts.json`]);
+		const register = JSON.parse(readFileSync(join(dir, `${STEM}.parts.json`), 'utf8'));
+		assert.equal(register.complete, true);
+		assert.equal(register.quality, '1080p-vp9');
+		assert.deepEqual(register.parts.map(({ from, to, done }) => [from, to, done]), [[0, 30, true], [30, 60, true], [60, 90, true]]);
+
+		const middle = inputs()[1];
+		assert.match(middle.join(' '), /-itsoffset -30 .*-itsoffset -30 -seek_timestamp 1 -ss 30 .* -t 30 /);
+		assert.ok(middle.includes('keywords=Quality: 1080p-vp9'));
+		assert.ok(middle.some((arg) => arg.includes('00:00:30 to 00:01:00')));
+		// Six fragments of five seconds a part, and none of them twice.
+		const pictures = site.log.filter(({ path, range }) => path === '/v.mp4' && Number(/=(\d+)/.exec(range)[1]) >= PICTURE_HEAD).map(({ range }) => range);
+		assert.deepEqual(pictures, [0, 6, 12].map((n) => `bytes=${PICTURE_HEAD + n * 40_000}-${PICTURE_HEAD + (n + 6) * 40_000 - 1}`));
+
+		const before = site.log.length;
+		assert.equal((await split()).status, 'saved');
+		assert.equal(site.log.length, before);
+	}, CUTTABLE);
+});
+
+/** Run `begin` and press Ctrl+C once `path` was asked for `hits` times. */
+async function stopAt(site, path, hits, begin) {
+	const listeners = process.listeners('SIGINT');
+	const pending = begin();
+	while (site.hits(path) < hits) await new Promise((resolve) => setTimeout(resolve, 5));
+	for (const listener of process.listeners('SIGINT')) if (!listeners.includes(listener)) listener();
+	assert.equal((await pending).status, 'stopped');
+}
+
+// Fragments larger than a piece, so that there is something to resume from.
+const LARGE = { picture: inFragments({ size: PIECE_BYTES + 5000 }), sound: CUTTABLE.sound };
+const LARGE_HEAD = fragmentIndex(LARGE.picture).headerBytes;
+
+/** Stop a two-part run in the picture of its second part, one piece in. */
+async function stopInSecondPart({ start, site, files }) {
+	delete process.env.FAKE_FFMPEG_SECONDS;
+	process.env.FAKE_FFMPEG_TRACKS = '10,10';
+	// A part asks twice for the cut and twice for the download, then for the header
+	// and three pieces (two fragments); the second part stalls after the header and one.
+	site.fault('/v.mp4', ...Array.from({ length: 14 }, () => ({})), { stallAfter: 1000 });
+	await stopAt(site, '/v.mp4', 15, () => start(['-q', '1080p-vp9', '--split', '10s', '--connections', '1'], { to: 20 }));
+	site.clear('/v.mp4');
+	assert.deepEqual(files(), [partName(1), ...WORKING.map((end) => partName(2) + end), `${STEM}.parts.json`]);
+}
+
+test('a stopped part resumes, with the finished one moved away', T, async () => {
+	await withDownload(async (context) => {
+		await stopInSecondPart(context);
+		const { start, site, dir, files } = context;
+		const kept = readFileSync(join(dir, `${partName(2)}.part`));
+		assert.ok(kept.length > LARGE_HEAD, 'the second part had begun');
+		rmSync(join(dir, partName(1)));
+
+		const before = site.log.length;
+		assert.equal((await start(['-q', '1080p-vp9', '--split', '10s'], { to: 20 })).status, 'saved');
+		const asked = site.log.slice(before).map(({ path, range }) => `${path} ${range}`);
+		const second = LARGE_HEAD + 2 * (PIECE_BYTES + 5000);
+		assert.ok(!asked.includes(`/v.mp4 bytes=${second}-${second + PIECE_BYTES - 1}`), 'its first piece is not fetched again');
+		assert.ok(asked.includes(`/v.mp4 bytes=${second + PIECE_BYTES}-${second + 2 * PIECE_BYTES - 1}`), asked.join(', '));
+		assert.deepEqual(files(), [partName(2), `${STEM}.parts.json`]);
+	}, LARGE);
+});
+
+test('--replan clears both working files of a part that is cut anew', T, async () => {
+	await withDownload(async (context) => {
+		await stopInSecondPart(context);
+		process.env.FAKE_FFMPEG_TRACKS = '5,5';
+		assert.equal((await context.start(['-q', '1080p-vp9', '--split', '5s', '--replan'], { to: 20 })).status, 'saved');
+		assert.deepEqual(context.files(), [partName(1), partName(2), partName(3), `${STEM}.parts.json`]);
+	}, LARGE);
+});
+
+test('an address that expires between two parts is looked up again', T, async () => {
+	await withDownload(async ({ start, site, files }) => {
+		delete process.env.FAKE_FFMPEG_SECONDS;
+		process.env.FAKE_FFMPEG_TRACKS = '50,50';
+		// Six requests for the first part; the seventh opens the second one.
+		site.fault('/v.mp4', {}, {}, {}, {}, {}, {}, { status: 403 }, {});
+		assert.equal((await start(['-q', '1080p-vp9', '--split', '50s'])).status, 'saved');
+		assert.deepEqual(files(), [partName(1), partName(2), `${STEM}.parts.json`]);
+	}, CUTTABLE);
 });
 
 test('an index too long for the first look is read to its end', T, async () => {
