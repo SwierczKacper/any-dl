@@ -71,6 +71,10 @@ export function completionScript(shell, { options = OPTIONS, providers = PROVIDE
 	}
 }
 
+/** Files or folders for bash, a line each: a name may have spaces, or a star, in it. */
+const bashPaths = (flag) =>
+	`compopt -o filenames 2>/dev/null; COMPREPLY=(); local path; while IFS= read -r path; do COMPREPLY+=("$path"); done < <(compgen ${flag} -- "\${cur//\\\\/}")`;
+
 function bashScript(options, providers) {
 	const cases = options
 		.filter((option) => option.value)
@@ -78,8 +82,8 @@ function bashScript(options, providers) {
 			const pattern = option.short ? `${option.short}|${option.name}` : option.name;
 			const { words, kind } = valuesFor(option, providers);
 			let body;
-			if (kind === 'file') body = 'compopt -o filenames 2>/dev/null; COMPREPLY=($(compgen -f -- "$cur"))';
-			else if (kind === 'directory') body = 'compopt -o filenames 2>/dev/null; COMPREPLY=($(compgen -d -- "$cur"))';
+			if (kind === 'file') body = bashPaths('-f');
+			else if (kind === 'directory') body = bashPaths('-d');
 			else if (words.length) body = `COMPREPLY=($(compgen -W "${words.join(' ')}" -- "$cur"))`;
 			else body = 'COMPREPLY=()';
 			return `\t\t${pattern})\n\t\t\t${body}\n\t\t\treturn ;;`;

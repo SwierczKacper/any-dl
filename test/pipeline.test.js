@@ -392,7 +392,7 @@ test('what an earlier run fetched needs no room again', { skip: SKIP || (freeSpa
 		writeFileSync(partial, '');
 		truncateSync(partial, Math.round(free * 0.4));
 		await assert.rejects(downloadMedia(media, provider, site.options(), { from: null, to: null }), /Not enough free disk space/, 'a file that is not ours counts for nothing');
-		writeFileSync(`${partial}.state`, JSON.stringify({ version: 1, item: 'test:vod:v1' }));
+		writeFileSync(`${partial}.state`, JSON.stringify({ version: 1, item: 'test:vod:v1', range: 'whole' }));
 		assert.equal((await downloadMedia(media, provider, site.options(), { from: null, to: null })).code, 0);
 	});
 });
@@ -1315,5 +1315,67 @@ test('a clip listed as longer than the site serves it is saved, and a hole in it
 		// The address may be the list of the pieces itself.
 		const direct = { ...clip, title: 'Direct', directUrl: `${site.base}/media.m3u8` };
 		assert.equal((await downloadMedia(direct, provider, site.options(), WHOLE)).code, 0);
+	});
+});
+
+test('a partial that proves to be another download is not counted as room saved', { skip: SKIP || (freeSpaceBytes(tmpdir()) == null && 'free space cannot be read here') }, async () => {
+	await withSite(async (site) => {
+		const free = freeSpaceBytes(site.dir);
+		const media = { ...vod(site.base), durationSec: Math.round((free * 0.6) / 6400) };
+		// Of an earlier version, so whose it is shows only once the pieces are compared.
+		const partial = join(site.dir, `${OUTPUT}.part`);
+		writeFileSync(partial, '');
+		truncateSync(partial, Math.round(free * 0.4));
+		writeFileSync(`${partial}.state`, JSON.stringify({ version: 2, signature: '6:60:/other/0.ts', offsets: [64], item: 'test:vod:v1' }));
+		await assert.rejects(downloadMedia(media, provider, site.options(), WHOLE), /Not enough free disk space/);
+		assert.ok(existsSync(partial));
+		assert.deepEqual(site.segmentRequests(), []);
+	});
+});
+
+test('a --split past the end from before 4.23.0 is taken over with the parts it has', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const register = join(site.dir, `${STEM}.parts.json`);
+		const go = () => downloadMedia(vod(site.base), provider, site.options('--split', '20s'), { from: null, to: 100 });
+		await go();
+		const saved = readJsonFile(register);
+		const planned = [...saved.parts, { index: 4, from: 60, to: 80, done: false }, { index: 5, from: 80, to: 100, done: false }];
+		const { complete, ...rest } = saved;
+		writeFileSync(register, JSON.stringify({ ...rest, openEnd: false, signature: saved.signature.replace(/:60$/, ':100'), parts: planned }));
+		site.requests.length = 0;
+		assert.equal((await go()).file, join(site.dir, OUTPUT));
+		assert.deepEqual(site.segmentRequests(), []);
+		assert.equal(readJsonFile(register).parts.length, 3);
+		assert.equal(readJsonFile(register).signature, saved.signature);
+		assert.equal(readJsonFile(register).complete, true);
+	});
+});
+
+test('Ctrl+C ends --wait also while the start of the broadcast is being looked for', { skip: SKIP }, async () => {
+	const { waitForLive } = await import('../src/cli.js');
+	await withSite(async (site) => {
+		const live = { kind: 'live', id: '9', channel: 'chan', startTime: new Date().toISOString(), masterUrl: `${site.base}/master.m3u8` };
+		let asked = 0;
+		const site2 = { ...provider, getLive: async () => (asked++ ? live : null), getLiveArchive: async () => null };
+		const waits = [];
+		const wait = async (ms) => {
+			waits.push(ms / 1000);
+			if (waits.length === 3) process.emit('SIGINT');
+		};
+		assert.equal(await waitForLive(site2, 'chan', { wait: true, fromStart: true }, { wait }), null);
+		assert.deepEqual(waits, [60, 10, 10]);
+	});
+});
+
+test('a " (2)" that another run is writing under that very name is not shared', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		writeFileSync(join(site.dir, OUTPUT), 'taken');
+		const second = join(site.dir, OUTPUT.replace('.mp4', ' (2).mp4'));
+		writeFileSync(`${second}.lock`, JSON.stringify({ pid: process.ppid }));
+		await assert.rejects(downloadMedia(vod(site.base), provider, site.options(), WHOLE), /already writing to this file/);
+		assert.deepEqual(site.files().filter((name) => name.endsWith('.lock')), [`${OUTPUT.replace('.mp4', ' (2).mp4')}.lock`]);
+		rmSync(`${second}.lock`);
+		assert.equal((await downloadMedia(vod(site.base), provider, site.options(), WHOLE)).file, second);
+		assert.ok(!site.files().some((name) => name.endsWith('.lock')));
 	});
 });

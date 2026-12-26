@@ -1,5 +1,6 @@
 import { rmSync } from 'node:fs';
-import { open, readFile, rm } from 'node:fs/promises';
+import { open, readFile, rm, stat, utimes } from 'node:fs/promises';
+import { hostname } from 'node:os';
 
 import { UserFacingError } from './util.js';
 
@@ -23,9 +24,15 @@ const STALE_RETRY_DELAY_MS = 50;
 // looked at again after this long before it is taken for a leftover.
 const HALF_WRITTEN_DELAY_MS = 250;
 
-// The locks this process holds itself. A container gives every run the same pid,
-// so a lock with our pid that is not among them was left by an earlier run.
+// The locks this process holds itself. A lock from this machine with our pid that
+// is not among them was left by an earlier run that had the same one.
 const held = new Set();
+
+// A pid means nothing on another machine, and every container is one: each gives
+// its runs the same few numbers. A run therefore touches its lock now and then,
+// and one from elsewhere counts for as long as it does.
+const TOUCH_EVERY_MS = 30_000;
+const UNTOUCHED_FOR_MS = 150_000;
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -56,21 +63,29 @@ async function readHolder(path) {
 }
 
 /** Whether the run a lock names is still going, this one included. */
-function isHeld(holder, path) {
-	if (holder?.pid === process.pid) return held.has(path);
-	return holder != null && isRunning(holder.pid);
+async function isHeld(holder, path) {
+	if (holder == null) return false;
+	if (held.has(path)) return true;
+	if (holder.host != null && holder.host !== hostname()) {
+		try {
+			return Date.now() - (await stat(path)).mtimeMs < UNTOUCHED_FOR_MS;
+		} catch {
+			return false;
+		}
+	}
+	return holder.pid !== process.pid && isRunning(holder.pid);
 }
 
 /** Whether another process, still running, holds the lock for this output. */
 export async function lockedByAnother(outputPath) {
-	const holder = await readHolder(lockPathFor(outputPath));
-	return holder != null && holder.pid !== process.pid && isRunning(holder.pid);
+	const path = lockPathFor(outputPath);
+	return !held.has(path) && (await isHeld(await readHolder(path), path));
 }
 
 async function writeLock(path) {
 	const handle = await open(path, 'wx');
 	try {
-		await handle.writeFile(`${JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() })}\n`);
+		await handle.writeFile(`${JSON.stringify({ pid: process.pid, host: hostname(), startedAt: new Date().toISOString() })}\n`);
 	} finally {
 		await handle.close();
 	}
@@ -98,7 +113,7 @@ export async function acquireLock(outputPath) {
 				await pause(HALF_WRITTEN_DELAY_MS);
 				holder = await readHolder(path);
 			}
-			if (isHeld(holder, path)) {
+			if (await isHeld(holder, path)) {
 				throw new UserFacingError(
 					`Another download is already writing to this file (process ${holder.pid}).`,
 					'Wait for it to finish, or use --output to write somewhere else. Two runs on one file corrupt each other.'
@@ -119,10 +134,16 @@ export async function acquireLock(outputPath) {
 	}
 
 	held.add(path);
+	const touching = setInterval(() => {
+		const now = new Date();
+		utimes(path, now, now).catch(() => {});
+	}, TOUCH_EVERY_MS);
+	touching.unref();
 	let released = false;
 	const release = async () => {
 		if (released) return;
 		released = true;
+		clearInterval(touching);
 		held.delete(path);
 		await rm(path, { force: true });
 	};

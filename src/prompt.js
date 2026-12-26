@@ -126,14 +126,17 @@ export function select({ message, choices, pageSize = 8, actions = [] }) {
 	});
 }
 
-/** Free-text question. Returns null when there is no TTY or the answer is empty. */
+/** Free-text question. Returns null when there is no TTY, on Ctrl+C or Ctrl+D, or for an empty answer. */
 export async function input({ message }) {
 	if (!isInteractive()) return null;
 
 	const rl = createInterface({ input: process.stdin, output: process.stderr });
 	try {
-		const answer = await rl.question(`${c.cyan('?')} ${c.bold(message)}: `);
-		return answer.trim() || null;
+		// Ctrl+C and Ctrl+D close the prompt and leave the question unanswered for
+		// ever, which Node ends with an exit code of its own.
+		const closed = new Promise((resolve) => rl.once('close', () => resolve(null)));
+		const answer = await Promise.race([rl.question(`${c.cyan('?')} ${c.bold(message)}: `), closed]);
+		return answer?.trim() || null;
 	} finally {
 		rl.close();
 	}

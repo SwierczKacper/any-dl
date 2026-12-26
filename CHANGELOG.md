@@ -1,5 +1,26 @@
 # Changelog
 
+## 4.23.1
+
+- **A `--split` with a `--to` past the end of the video, begun or finished with an
+  earlier version, is carried on.** 4.23.0 did not recognise it and fetched all of
+  it again beside the parts already saved.
+- **Ctrl+C works again while `--live --wait --from-start` looks for the start of a
+  broadcast.** In 4.23.0 it could be ignored for up to two minutes.
+- **An unfinished download that is kept no longer counts as room for the new
+  one.** With a partial of an earlier version in another quality, 4.23.0 could
+  start a download the disk had no space for.
+- **Runs in separate containers that share a folder keep out of each other's
+  way.** 4.23.0 let the second take over the first one's lock.
+- **Pieces of two qualities can no longer end up in one file.** It took a disk that
+  filled up just as a download started over in another quality, and then a return
+  to the first.
+- **Two runs can no longer write the same ` (2)` file**, when one was given that
+  name with `--output`.
+- **Ctrl+C at the question for a link or a channel exits with 130**, like every
+  other prompt, instead of 13.
+- **Tab in bash completes files and folders with spaces in their names.**
+
 ## 4.23.0
 
 - **`--from`/`--to` no longer throws away an interrupted download of the whole

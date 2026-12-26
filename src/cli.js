@@ -771,6 +771,14 @@ async function fetchRange({
 		if (told || bytes === 0) return;
 		told = true;
 		info(keptNotice({ path, bytes, range: null }));
+		// The space check took what is there for the beginning of this download.
+		const free = freeSpaceBytes(dirname(path));
+		if (estimate != null && free != null && estimate * 2 > free) {
+			throw new UserFacingError(
+				`Not enough free disk space: this needs about ${formatBytes(estimate * 2)} beside it, and ${formatBytes(free)} is free.`,
+				'Delete the unfinished download if you do not need it, or free some space, and run the same command again.'
+			);
+		}
 	};
 	const record = { owner, range, quality: range && quality };
 
@@ -1023,17 +1031,20 @@ async function downloadInParts({ outputDir, outputName: requested, from, to, med
 			'Give the range yourself with --from and --to.'
 		);
 	}
-	const signature = registrySignature({
-		provider: provider.key,
-		id: media.id,
-		quality: variant?.name,
-		from: from ?? 0,
-		to: rangeTo,
-		mode: isChapterSplit(options.split) ? chapterSplitMode(options.chapters) : null,
-	});
+	const signatureTo = (end) =>
+		registrySignature({
+			provider: provider.key,
+			id: media.id,
+			quality: variant?.name,
+			from: from ?? 0,
+			to: end,
+			mode: isChapterSplit(options.split) ? chapterSplitMode(options.chapters) : null,
+		});
+	const signature = signatureTo(rangeTo);
+	const pastEnd = to > rangeTo ? signatureTo(to) : null;
 	// Parts of a stream from when it was shorter are carried on also by a run with
 	// a --to: it may be the same --to, given when the stream had not got there yet.
-	const claim = () => claimPartsName({ dir: outputDir, file: requested, signature, openEnd, grows: true });
+	const claim = () => claimPartsName({ dir: outputDir, file: requested, signature, openEnd, grows: true, pastEnd });
 
 	let claimed = await claim();
 	let lock = null;
@@ -1664,7 +1675,26 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 		await lock.release();
 		requestedName = name;
 	}
-	const freePath = uniquePath(outputDir, requestedName);
+	let freePath = uniquePath(outputDir, requestedName);
+	// A " (2)" can also be asked for by name, with --output, so it takes a lock of
+	// its own. A --split download sees to its names itself.
+	while (!options.split && freePath !== placed.path) {
+		let second;
+		try {
+			second = await acquireLock(freePath);
+		} catch (error) {
+			await lock.release();
+			throw error;
+		}
+		const first = lock;
+		const again = uniquePath(outputDir, requestedName);
+		if (again === freePath) {
+			lock = { release: async () => (await second.release(), await first.release()) };
+			break;
+		}
+		await second.release();
+		freePath = again;
+	}
 	if (freePath !== outputPath) {
 		if (batch) {
 			const existing = savedPath(media, provider, options, variant, batch);
@@ -2279,8 +2309,9 @@ function describeLive(media) {
  * Exported for tests.
  */
 export async function waitForLive(provider, channel, options, { wait = sleep } = {}) {
-	const open = async (media) => {
-		const archive = options.fromStart ? await findLiveArchive(provider, media) : null;
+	const open = async (media, signal = null) => {
+		const archive = options.fromStart ? await findLiveArchive(provider, media, { wait, signal }) : null;
+		if (signal?.aborted) return null;
 		return { media, archive, variants: archive ?? (await getVariants(media.masterUrl)) };
 	};
 	let refused = 0;
@@ -2336,9 +2367,10 @@ export async function waitForLive(provider, channel, options, { wait = sleep } =
 			}
 			if (!live) continue;
 			try {
-				const opened = await open(live);
+				const opened = await open(live, controller.signal);
 				return controller.signal.aborted ? null : opened;
 			} catch (err) {
+				if (controller.signal.aborted) return null;
 				notYet(err);
 			}
 		}
@@ -2380,23 +2412,25 @@ const ARCHIVE_MOST_ATTEMPTS = ARCHIVE_EXPECTED_WITHIN_SECONDS / ARCHIVE_RETRY_SE
  * broadcast, or null when there is none to read. That is not an error. The
  * broadcast is passing meanwhile, so recording it from now on, and saying so,
  * serves better than a refusal, above all with --wait and nobody watching.
- * Exported for tests.
+ * `signal` ends the looking, with null. Exported for tests.
  */
-export async function findLiveArchive(provider, media, { wait = sleep } = {}) {
+export async function findLiveArchive(provider, media, { wait = sleep, signal = null } = {}) {
 	let why = '';
 	for (let attempt = 1; ; attempt += 1) {
 		let worthAsking = (Date.now() - Date.parse(media.startTime ?? '')) / 1000 < ARCHIVE_EXPECTED_WITHIN_SECONDS;
 		try {
-			const masterUrl = await provider.getLiveArchive?.(media, { onWait: info });
+			const masterUrl = await provider.getLiveArchive?.(media, { onWait: info, signal });
 			if (masterUrl) return await getVariants(masterUrl);
 			why = 'the site offers none, as when a channel keeps no VODs';
 		} catch (err) {
+			if (signal?.aborted) return null;
 			if (!(err instanceof UserFacingError)) throw err;
 			why = err.message.replace(/\.$/, '');
 			if (![403, 404].includes(err.status)) worthAsking ||= attempt < ARCHIVE_ATTEMPTS;
 		}
 		if (!worthAsking || attempt >= ARCHIVE_MOST_ATTEMPTS) break;
-		await wait(ARCHIVE_RETRY_SECONDS * 1000);
+		await wait(ARCHIVE_RETRY_SECONDS * 1000, signal);
+		if (signal?.aborted) return null;
 	}
 	warn(`No recording of this broadcast to start from (${why}).`);
 	info('Recording from now on instead.');

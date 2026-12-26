@@ -499,7 +499,12 @@ export async function downloadSegments({
 		target = fallback;
 		stateFile = `${target}.state`;
 	}
-	if (!resumed) await rm(target, { force: true });
+	if (!resumed) {
+		// The record first: left beside pieces of another download, it would make a
+		// later run take them for its own.
+		await rm(stateFile, { force: true });
+		await rm(target, { force: true });
+	}
 
 	const startIndex = resumed?.completed ?? 0;
 	onStart?.({ resumedFrom: startIndex, target });
