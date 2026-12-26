@@ -8,6 +8,12 @@
   with nothing in the way. Such a plan is now replaced, and the run says so. One
   with a finished part, even one moved away since, or with pieces of a part on
   disk is left alone as before.
+- **A Twitch VOD split while its stream is still running carries on when it has
+  grown.** Running the same command later took the longer video for another
+  download and fetched it from the start as `… (2)`. Now the finished parts stay
+  as they are and new ones follow, from exactly where the last one ended. This
+  is for a split by time without `--to`, begun with this version; one by chapter
+  still starts over.
 
 ## 4.14.1
 

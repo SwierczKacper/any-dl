@@ -1587,6 +1587,20 @@ new parts get it and the finished ones keep theirs, so a file manager that does
 not sort numbers naturally may list them out of order. A `--split chapters` plan
 follows the games and cannot be re-cut.
 
+A Twitch VOD can be split while its stream is still running. Run the same
+command again later and it carries on: finished parts stay as they are, moved
+away or not, and new ones follow from where the last one ended:
+
+```
+› The video has grown since this download was planned, from 19:49:54 to 19:51:49: carrying on to its new end; the 3 finished parts are kept.
+› 6 parts of about 00:00:45, 3 already done.
+```
+
+That needs a split by time with no `--to`; `--split chapters` starts over as
+`… (2)` instead. Each run goes up to the end of the video as it is then, so the
+last part of every run may be a short one. Kick gives a VOD no length until its
+stream is over, so there `--split` asks for `--from` and `--to` until then.
+
 A 22-hour stream at 1080p60 is 87 GB, and assembling it needs twice that at
 once — which is why one file is not always an option.
 

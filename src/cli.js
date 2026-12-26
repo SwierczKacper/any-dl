@@ -32,6 +32,8 @@ import { getSegments, selectSegmentRange } from './segments.js';
 import {
 	hasRoomFor,
 	claimPartsName,
+	extendNotice,
+	extendPlan,
 	chapterSplitMode,
 	isChapterSplit,
 	parseSplit,
@@ -562,7 +564,8 @@ async function downloadStream({
 	await discardPartial(partPath);
 	// What ffmpeg wrote, never what was fetched: falling back to the fetched length
 	// here used to hide an empty remux from the check in fetchRange.
-	return result;
+	const last = wanted.at(-1);
+	return { ...result, endsAt: Math.min(last.start + last.seconds, to ?? Infinity) };
 }
 
 /**
@@ -733,7 +736,7 @@ async function downloadInParts({ outputDir, outputName: requested, from, to, med
 		mode: isChapterSplit(options.split) ? chapterSplitMode(options.chapters) : null,
 	});
 	const openEnd = reachesEnd(media, to);
-	const claim = () => claimPartsName({ dir: outputDir, file: requested, signature, openEnd });
+	const claim = () => claimPartsName({ dir: outputDir, file: requested, signature, openEnd, grows: to == null });
 
 	let claimed = await claim();
 	let lock = null;
@@ -765,8 +768,10 @@ async function downloadInParts({ outputDir, outputName: requested, from, to, med
 			outputDir,
 			outputName: claimed.file,
 			registry: claimed.registry,
+			grown: claimed.grown ?? false,
 			signature,
 			from,
+			openEnd: to == null,
 			rangeTo,
 			media,
 			options,
@@ -800,7 +805,7 @@ function keepExistingFile(path) {
 }
 
 /** The downloading itself, once it is settled which name the parts go under. */
-async function downloadPlan({ isStream = true, sourceUrl, outputDir, outputName, registry, signature, from, rangeTo, media, options, variant, provider, signal = null }) {
+async function downloadPlan({ isStream = true, sourceUrl, outputDir, outputName, registry, grown = false, signature, from, openEnd = false, rangeTo, media, options, variant, provider, signal = null }) {
 	const byChapter = isChapterSplit(options.split);
 	const bytesPerSecond = variant?.bandwidth ? variant.bandwidth / 8 : null;
 	// Worked out only when a plan by time is actually made or checked: a resumed
@@ -822,12 +827,29 @@ async function downloadPlan({ isStream = true, sourceUrl, outputDir, outputName,
 	// written before the field existed the next time it is saved.
 	const item = mediaKey(provider, media);
 	if (registry && item && !registry.item) registry.item = item;
+	if (registry && grown) {
+		const before = registry;
+		registry = extendPlan(before, { signature, to: rangeTo });
+		info(extendNotice(before, registry));
+		// The register first, as in a re-plan below; then the pieces of a part that
+		// no longer has that name and range, which nothing would resume.
+		await saveRegistry(registryFile, registry);
+		for (const [i, part] of before.parts.entries()) {
+			const name = registryPartFilename(outputName, before, part);
+			const now = registry.parts[i];
+			if (part.done || (now.to === part.to && registryPartFilename(outputName, registry, now) === name)) continue;
+			await discardPartial(join(outputDir, `${name}.part`));
+		}
+	}
 	if (!registry) {
 		const splitSeconds = byChapter ? null : parseRequested();
 		registry = {
 			version: 1,
 			signature,
 			...(item && { item }),
+			// Up to wherever the video ends, rather than to an end that was asked
+			// for: what lets it be carried on once the video has grown.
+			...(openEnd && { openEnd }),
 			quality: variant?.name ?? null,
 			...(!byChapter && { split: options.split, splitSeconds }),
 			parts: (byChapter
@@ -957,6 +979,9 @@ async function downloadPlan({ isStream = true, sourceUrl, outputDir, outputName,
 		part.done = true;
 		part.file = name;
 		part.bytes = result.size;
+		// A running stream lists itself a few seconds longer than the pieces it
+		// has. Where this part really ends is where the next one has to start.
+		if (registry.openEnd && result.endsAt < part.to) part.savedTo = result.endsAt;
 		await saveRegistry(registryFile, registry);
 
 		success(`Part ${part.index}/${total}: ${c.bold(name)} (${formatBytes(result.size)})`);

@@ -199,10 +199,11 @@ before it becomes anything more than a line in this section.
 - **Completion accepts short options with the value attached, any-dl does not.**
   The bash, zsh and fish scripts complete `-q72` or `-dDIR`, which the tool then
   refuses as an unknown option. Either side could give way.
-- **A VOD split while the stream is still running starts over once it has
-  grown.** The longer video is another range, so its parts go to `… (2)` and the
-  first minutes are downloaded again. Nothing is lost; carrying on from the last
-  finished part would save the time.
+- **A VOD split by chapter while the stream is still running starts over once it
+  has grown.** A split by time carries on after its last finished part. By
+  chapter, the last game may still have been going when its part was saved, and
+  a second part of the same game would have to follow it, so the longer video
+  goes to `… (2)` and is downloaded from the start. Nothing is lost.
 - **A cut of a Kick clip can pass for the whole when it misses only the end.**
   Kick's clips run up to four seconds longer than the site lists them (a clip
   listed as 46 s is 50 s as a file), and a file is compared with the listed
