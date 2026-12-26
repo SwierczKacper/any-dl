@@ -1,8 +1,8 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 import { readMp4Tags } from './mp4tags.js';
-import { registryPath } from './parts.js';
+import { planParts, registryPath } from './parts.js';
 import { parseTimestamp, UserFacingError } from './util.js';
 
 /**
@@ -265,13 +265,17 @@ export function isPartTitle(title) {
 /**
  * Whether a file found by its id holds the whole item. A file cut with
  * --from/--to carries the same link as the whole VOD, and so does one an
- * interrupted remux left short; its length tells them apart. Up to 10 seconds
- * or 2% short is allowed, which listings round by.
+ * interrupted remux left short; its length tells them apart.
+ *
+ * Listings round, but hardly ever up: of 38 clips from both sites none was more
+ * than 0.03 s shorter than listed (Kick's run up to 4 s longer), and of 28 VODs
+ * none more than a second. So a file may be 5% short, though always by a second
+ * and never by more than ten, until 2% is more than that.
  */
 export function holdsWholeItem(fileSec, itemSec) {
 	if (!(itemSec > 0)) return true;
 	if (!(fileSec >= 0)) return false;
-	return fileSec >= itemSec - Math.max(10, itemSec * 0.02);
+	return fileSec >= itemSec - Math.max(1, Math.min(10, itemSec * 0.05), itemSec * 0.02);
 }
 
 /**
@@ -303,13 +307,15 @@ export function wholeCopyByName(path, key, itemSec, { providers, readTags = read
 
 /**
  * The MP4s under `root`, down to `depth` folders below it, by the id in their
- * tags: `{ found: Map key → [{ path, durationSec }], stats }`. Hidden folders
- * and symlinks are not followed; files without a source link (made before the
- * tags were written, or by something else) are left out, and so are --split
- * parts.
+ * tags: `{ found: Map key → [{ path, durationSec }], parts, stats }`. Hidden
+ * folders and symlinks are not followed; files without a source link (made
+ * before the tags were written, or by something else) are left out. --split
+ * parts are kept apart, in `parts`: Map key → [{ path, title, durationSec,
+ * mtimeMs }].
  */
-export function scanForIds(root, { depth = 1, readTags = readMp4Tags, listDir = listDirSafe, providers } = {}) {
+export function scanForIds(root, { depth = 1, readTags = readMp4Tags, listDir = listDirSafe, mtime = mtimeSafe, providers } = {}) {
 	const found = new Map();
+	const parts = new Map();
 	const stats = { files: 0, tagged: 0, bytesRead: 0 };
 	const walk = (dir, level) => {
 		for (const entry of listDir(dir)) {
@@ -322,16 +328,126 @@ export function scanForIds(root, { depth = 1, readTags = readMp4Tags, listDir = 
 			stats.files++;
 			const tags = readTags(path);
 			stats.bytesRead += tags?.bytesRead ?? 0;
-			if (!tags?.comment || isPartTitle(tags.title)) continue;
+			if (!tags?.comment) continue;
 			const key = keyFromUrl(tags.comment, providers);
 			if (!key) continue;
+			if (isPartTitle(tags.title)) {
+				if (!parts.has(key)) parts.set(key, []);
+				parts.get(key).push({ path, title: tags.title, durationSec: tags.durationSec ?? null, mtimeMs: mtime(path) });
+				continue;
+			}
 			stats.tagged++;
 			if (!found.has(key)) found.set(key, []);
 			found.get(key).push({ path, durationSec: tags.durationSec ?? null });
 		}
 	};
 	walk(root, 0);
-	return { found, stats };
+	return { found, parts, stats };
+}
+
+function mtimeSafe(path) {
+	try {
+		return statSync(path).mtimeMs;
+	} catch {
+		return null;
+	}
+}
+
+// How far a part may be from its planned length. Real ones were 0 to 0.2 s over
+// it; the last one follows the end of the video, which listings put up to a
+// second off.
+const PART_TOLERANCE_SECONDS = 2;
+
+const PART_FILE = /^(.*) - part \d{2,}(?: - .*)?\.mp4$/i;
+
+/**
+ * A complete set of --split parts of one item, for a run whose register is
+ * gone: `{ files, base }`, or null when anything about it is in doubt.
+ *
+ * A part's tags say which item it is from and that it is N of M, but not where
+ * in the video it was cut, so "all M are here" proves nothing by itself: the
+ * parts of an hour in the middle look the same. What settles it is `plan`, the
+ * cut this run would make of the whole item. Every part has to be there once,
+ * in one folder, with the length (and the chapter) the plan gives it. A cut of
+ * part of the video, another --split value, or a part that ended early differs
+ * in at least one of them.
+ *
+ * `plan` is null for --split auto, which cuts differently whenever the free
+ * space has changed. The first part then gives the length, and the rest have to
+ * follow from it exactly as planParts() would have cut the whole item.
+ *
+ * Two plans can agree on everything but the offset, and an interrupted run of
+ * the second then leaves its first parts beside the last one of the first.
+ * Parts are saved in order, so one older than the part before it gives that
+ * away. And a register that is there and unfinished always has the last word.
+ *
+ * `base` is the name the parts are numbered from, or the first part's own path
+ * once they were renamed.
+ */
+export function findPartSet(candidates, { plan = null, durationSec, readRegister = readJson, exists = existsSync } = {}) {
+	if (!(durationSec > 0)) return null;
+	const folders = new Map();
+	for (const entry of candidates ?? []) {
+		const dir = dirname(entry.path);
+		if (!folders.has(dir)) folders.set(dir, []);
+		folders.get(dir).push(entry);
+	}
+	for (const entries of folders.values()) {
+		for (const cut of plan ? [plan] : inferPlans(entries, durationSec)) {
+			const files = matchPlan(entries, cut);
+			if (!files) continue;
+			const bases = new Set(files.map((file) => PART_FILE.exec(file)?.[1] ?? null));
+			const unfinished = [...bases].some((base) => {
+				const register = base == null ? null : registryPath(base);
+				return register != null && exists(register) && !readRegister(register)?.complete;
+			});
+			if (unfinished) continue;
+			const [base] = bases;
+			return { files, base: bases.size === 1 && base != null ? `${base}.mp4` : files[0] };
+		}
+	}
+	return null;
+}
+
+/** The plans by time that the first parts in a folder could have come from. */
+function inferPlans(entries, durationSec) {
+	const plans = [];
+	for (const entry of entries) {
+		const total = Number(/\(part 1\/(\d+)\)$/.exec(entry.title.trimEnd())?.[1]);
+		if (!(total >= 1) || total > entries.length) continue;
+		// --split is a whole number of seconds, and a part runs a fraction of one over.
+		const splitSeconds = total === 1 ? durationSec : Math.round(entry.durationSec);
+		if (!(splitSeconds >= 1)) continue;
+		const plan = planParts({ from: 0, to: durationSec, splitSeconds });
+		if (plan.length === total) plans.push(plan);
+	}
+	return plans;
+}
+
+/** The files holding `plan`, in order, or null unless each part is there once. */
+function matchPlan(entries, plan) {
+	if (entries.length < plan.length) return null;
+	const byTitle = new Map(plan.map((part) => [`(part ${part.index}/${plan.length}${part.title ? `: ${part.title}` : ''})`, []]));
+	const suffixes = [...byTitle.keys()];
+	for (const entry of entries) {
+		const title = entry.title.trimEnd();
+		const suffix = suffixes.find((candidate) => title.endsWith(candidate));
+		if (suffix) byTitle.get(suffix).push(entry);
+	}
+	let previous = null;
+	const files = [];
+	for (const [i, part] of plan.entries()) {
+		const matches = byTitle.get(suffixes[i]);
+		if (matches.length !== 1) return null;
+		const [entry] = matches;
+		const planned = part.to - part.from;
+		const tolerance = Math.min(PART_TOLERANCE_SECONDS, Math.max(1, planned * 0.05));
+		if (entry.durationSec == null || Math.abs(entry.durationSec - planned) > tolerance) return null;
+		if (entry.mtimeMs == null || (previous != null && entry.mtimeMs < previous)) return null;
+		previous = entry.mtimeMs;
+		files.push(entry.path);
+	}
+	return files;
 }
 
 function listDirSafe(dir) {
@@ -350,13 +466,21 @@ function listDirSafe(dir) {
  */
 export function createIdIndex(scanOptions = {}) {
 	const scans = new Map();
+	const scan = (root, depth) => {
+		const cacheKey = `${depth}\0${root}`;
+		if (!scans.has(cacheKey)) scans.set(cacheKey, scanForIds(root, { ...scanOptions, depth }));
+		return scans.get(cacheKey);
+	};
 	return {
 		find(root, depth, key, durationSec) {
 			if (!key) return null;
-			const cacheKey = `${depth}\0${root}`;
-			if (!scans.has(cacheKey)) scans.set(cacheKey, scanForIds(root, { ...scanOptions, depth }));
-			const entries = scans.get(cacheKey).found.get(key) ?? [];
+			const entries = scan(root, depth).found.get(key) ?? [];
 			return entries.find((entry) => holdsWholeItem(entry.durationSec, durationSec))?.path ?? null;
+		},
+		/** The same for a --split run: see findPartSet. */
+		findParts(root, depth, key, { plan, durationSec }) {
+			if (!key) return null;
+			return findPartSet(scan(root, depth).parts.get(key), { plan, durationSec });
 		},
 		stats: () => [...scans.values()].map((scan) => scan.stats),
 	};

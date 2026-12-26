@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
 	createIdIndex,
+	findPartSet,
 	holdsWholeItem,
 	isPartTitle,
 	keyFromUrl,
@@ -17,6 +18,7 @@ import {
 } from '../src/batch.js';
 import { downloadMedia } from '../src/cli.js';
 import { parseMvhd, readMp4Tags } from '../src/mp4tags.js';
+import { planParts } from '../src/parts.js';
 import { PROVIDERS } from '../src/providers/index.js';
 import * as twitch from '../src/providers/twitch.js';
 
@@ -156,7 +158,14 @@ test('holdsWholeItem lets listings round, and refuses a range or a short remux',
 	assert.equal(holdsWholeItem(3595, 3600), true);
 	assert.equal(holdsWholeItem(3530, 3600), true); // 2% of an hour
 	assert.equal(holdsWholeItem(1800, 3600), false); // --from/--to, or cut short
-	assert.equal(holdsWholeItem(25, 30), true); // within 10 s on a clip
+	assert.equal(holdsWholeItem(191, 200), true); // 10 s from 200 s up, as ever
+	assert.equal(holdsWholeItem(189, 200), false);
+	assert.equal(holdsWholeItem(50, 46), true); // a Kick clip, longer than listed
+	assert.equal(holdsWholeItem(58, 60), true);
+	assert.equal(holdsWholeItem(25, 30), false); // a cut of a clip
+	assert.equal(holdsWholeItem(5, 10), false);
+	assert.equal(holdsWholeItem(4.2, 5), true); // a second, however short the clip
+	assert.equal(holdsWholeItem(3, 5), false);
 	assert.equal(holdsWholeItem(null, 3600), false);
 	assert.equal(holdsWholeItem(100, null), true); // nothing to compare with
 });
@@ -445,6 +454,211 @@ test(
 			assert.equal(again.status, 'skipped');
 			assert.equal(again.file, join(dir, `${SHARED_NAME} (2).mp4`));
 		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	})
+);
+
+// --- --split parts whose register is gone ------------------------------------------
+
+/** Parts as a scan returns them: lengths in order, saved one after another. */
+function partsOf(lengths, { dir = '/v', stem = 's', total = lengths.length, chapters = [], from = 1, at = 1000 } = {}) {
+	return lengths.map((durationSec, i) => {
+		const number = String(from + i).padStart(2, '0');
+		const chapter = chapters[i] ? `: ${chapters[i]}` : '';
+		return {
+			path: join(dir, `${stem} - part ${number}.mp4`),
+			title: `Stream (part ${from + i}/${total}${chapter})`,
+			durationSec,
+			mtimeMs: at + i,
+		};
+	});
+}
+
+const HOUR = 3600;
+// Three and a half hours: what --split 1h makes of it is 1h, 1h, 1h, 30m.
+const LONG = 3.5 * HOUR;
+const hourly = planParts({ from: 0, to: LONG, splitSeconds: HOUR });
+const wholeSet = [HOUR + 0.03, HOUR, HOUR + 0.21, HOUR / 2 - 0.9];
+const noRegister = { exists: () => false };
+const setIn = (parts, plan = hourly, durationSec = LONG, deps = noRegister) => findPartSet(parts, { plan, durationSec, ...deps });
+
+test('findPartSet takes a complete set cut the way this run would cut it', () => {
+	const set = setIn(partsOf(wholeSet));
+	assert.equal(set.files.length, 4);
+	assert.equal(set.base, join('/v', 's.mp4'), 'the name the parts are numbered from');
+
+	const renamed = partsOf(wholeSet).map((part, i) => ({ ...part, path: join('/v', `gta ${i}.mp4`) }));
+	assert.equal(setIn(renamed).base, join('/v', 'gta 0.mp4'));
+
+	// The order a folder is listed in does not matter.
+	assert.ok(setIn(partsOf(wholeSet).reverse()));
+});
+
+test('findPartSet refuses anything that may not be the whole item', () => {
+	const whole = partsOf(wholeSet);
+	const cases = {
+		'nothing there': [],
+		'a part missing in the middle': [whole[0], whole[1], whole[3]],
+		'the last part missing': whole.slice(0, 3),
+		'a part cut short': partsOf([HOUR, HOUR - 20, HOUR, HOUR / 2]),
+		'the last part cut short': partsOf([HOUR, HOUR, HOUR, HOUR / 2 - 20]),
+		'a part of unknown length': partsOf([HOUR, null, HOUR, HOUR / 2]),
+		'another --split value': partsOf([2 * HOUR, 1.5 * HOUR]),
+		'a range starting later': partsOf([HOUR, HOUR, HOUR, 0.4 * HOUR]),
+		'a range of whole parts': partsOf([HOUR, HOUR, HOUR]),
+		'a chapter split': partsOf(wholeSet, { chapters: ['A', 'B', 'C', 'D'] }),
+		'a re-cut plan, numbered against two totals': [...partsOf([HOUR, HOUR], { total: 4 }), ...partsOf([HOUR, HOUR / 2], { from: 3, total: 5 })],
+		'the same part twice': [...whole, { ...whole[1], path: join('/v', 'copy.mp4') }],
+		'parts in different folders': [...whole.slice(0, 2), ...partsOf(wholeSet, { dir: '/w' }).slice(2)],
+		'a longer video by now': partsOf([HOUR, HOUR, HOUR, HOUR / 4]),
+	};
+	for (const [name, parts] of Object.entries(cases)) {
+		assert.equal(setIn(parts), null, name);
+		// --split auto has no cut of its own, so only the other --split passes there.
+		if (name !== 'another --split value') assert.equal(setIn(parts, null), null, `${name}, --split auto`);
+	}
+	assert.equal(setIn(whole, hourly, null), null, 'an item of unknown length');
+});
+
+test('findPartSet refuses the last part of one plan beside the first ones of another', () => {
+	// The same lengths, cut from a later offset, over a set that was complete:
+	// only the time they were saved tells.
+	const mixed = partsOf(wholeSet, { at: 5000 });
+	mixed[3].mtimeMs = 1000;
+	assert.equal(setIn(mixed), null);
+	assert.equal(setIn(mixed, null), null);
+	// Copied with one time for all of them, there is nothing against it.
+	assert.ok(setIn(partsOf(wholeSet).map((part) => ({ ...part, mtimeMs: 1000 }))));
+});
+
+test('findPartSet leaves an unfinished register beside the parts in charge', () => {
+	const register = join('/v', 's.parts.json');
+	const deps = (complete) => ({ exists: (path) => path === register, readRegister: () => ({ complete }) });
+	assert.equal(setIn(partsOf(wholeSet), hourly, LONG, deps(false)), null);
+	assert.ok(setIn(partsOf(wholeSet), hourly, LONG, deps(true)));
+});
+
+test('findPartSet finds a set beside leftovers of another plan, or in another folder', () => {
+	const leftovers = partsOf([1500, 1500], { from: 7, total: 9, stem: 'old' });
+	assert.ok(setIn([...leftovers, ...partsOf(wholeSet)]));
+	assert.ok(setIn([...partsOf(wholeSet.slice(0, 2), { total: 4, dir: '/w' }), ...partsOf(wholeSet)]));
+});
+
+test('findPartSet with --split auto takes any cut by time of the whole item', () => {
+	const auto = (lengths, options) => setIn(partsOf(lengths, options), null);
+	assert.ok(auto(wholeSet));
+	assert.ok(auto([2 * HOUR, 1.5 * HOUR]));
+	assert.ok(auto([LONG]));
+	assert.equal(auto([LONG - 60]), null, 'one part, a minute short');
+	assert.equal(auto([HOUR, HOUR, HOUR, HOUR / 2 - 60]), null);
+	// A minute short of the whole with every part a little over must not add up.
+	assert.equal(auto([...Array(20).fill(600.4), 540]), null);
+	// A remainder under a tenth of a part is folded into the last one.
+	assert.ok(auto([6100, 6500]));
+	assert.equal(auto([5000, 7600]), null, 'no --split cuts like this');
+	assert.equal(auto([null, HOUR]), null);
+});
+
+test('findPartSet matches a chapter split by the titles and lengths of the chapters', () => {
+	const plan = [
+		{ index: 1, from: 0, to: 340, title: 'SAROS' },
+		{ index: 2, from: 340, to: 510, title: 'Resident Evil 4 (2005)' },
+	];
+	const chapters = plan.map((part) => part.title);
+	assert.ok(setIn(partsOf([340.1, 170.1], { chapters }), plan, 510));
+	assert.equal(setIn(partsOf([340.1, 170.1], { chapters: ['SAROS', 'Exodus'] }), plan, 510), null, 'other chapters');
+	assert.equal(setIn(partsOf([340.1, 170.1]), plan, 510), null, 'cut by time');
+	assert.equal(setIn(partsOf([340.1, 90], { chapters }), plan, 510), null, 'cut short');
+	// One game kept with --chapter is numbered 1/1.
+	assert.equal(setIn(partsOf([340.1], { chapters: ['SAROS'] }), plan, 510), null);
+});
+
+/** The two-second fixture, retitled as part n of m. */
+function partFixture(path, n, m, seconds) {
+	const bytes = readFileSync(fixture('faststart.mp4'));
+	const title = Buffer.from('Zażółć fixture');
+	const retitled = Buffer.from(`Stream (part ${n}/${m})`.padStart(title.length));
+	assert.equal(retitled.length, title.length);
+	retitled.copy(bytes, bytes.indexOf(title));
+	writeFileSync(path, bytes);
+	utimesSync(path, seconds, seconds);
+}
+
+test(
+	'a --split batch skips a complete set of parts without its register, and nothing less',
+	quietly(async () => {
+		const dir = tempDir();
+		try {
+			const item = { ...vod, durationSec: 6 };
+			const name = (n) => join(dir, `${SHARED_NAME} - part 0${n}.mp4`);
+			for (const n of [1, 2, 3]) partFixture(name(n), n, 3, 1000 + n);
+			const attempt = (split, media = item, extra = {}) =>
+				downloadMedia(media, offline, { dir, yes: true, progress: 'none', split, ...extra }, {
+					from: null,
+					to: null,
+					batch: { index: 1, shouldStop: () => false, idIndex: null, partIndex: createIdIndex({ providers: PROVIDERS }) },
+				});
+
+			// Decided from the listing entry: nothing is looked up.
+			for (const split of ['2s', 'auto']) {
+				const result = await attempt(split);
+				assert.equal(result.status, 'skipped', split);
+				assert.equal(result.skippedBy, 'id');
+				assert.equal(result.file, join(dir, `${SHARED_NAME}.mp4`));
+			}
+
+			// Not settled yet, another cut, another item, a longer one: looked up.
+			for (const split of ['3s', 'chapters', '1GB']) await assert.rejects(attempt(split), /looked up/, split);
+			await assert.rejects(attempt('2s', { ...item, id: '999' }), /looked up/);
+			await assert.rejects(attempt('2s', { ...item, durationSec: 60 }), /looked up/);
+
+			// An unfinished register is resumed, not second-guessed.
+			const register = join(dir, `${SHARED_NAME}.parts.json`);
+			writeFileSync(register, JSON.stringify({ version: 1, item: 'twitch:vod:2345678901', parts: [] }));
+			await assert.rejects(attempt('2s'), /looked up/);
+			rmSync(register);
+
+			// Without --split the parts are not the one file asked for.
+			await assert.rejects(
+				downloadMedia(item, offline, { dir, yes: true, progress: 'none', split: null }, {
+					from: null,
+					to: null,
+					batch: { index: 1, shouldStop: () => false, idIndex: createIdIndex({ providers: PROVIDERS }), partIndex: null },
+				}),
+				/looked up/
+			);
+
+			rmSync(name(2));
+			await assert.rejects(attempt('2s'), /looked up/);
+			await assert.rejects(attempt('auto'), /looked up/);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	})
+);
+
+test(
+	'a --split batch by size recognises parts once the item is looked up',
+	quietly(async () => {
+		const dir = tempDir();
+		const playlist = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8000,RESOLUTION=284x160\nlow.m3u8\n';
+		const realFetch = globalThis.fetch;
+		globalThis.fetch = async () => new Response(playlist);
+		try {
+			const media = { ...vod, durationSec: 6, views: 0, masterUrl: 'https://example.com/master.m3u8' };
+			const provider = { ...offline, resolvePlayable: async (chosen) => chosen };
+			for (const n of [1, 2, 3]) partFixture(join(dir, `anything ${n}.mp4`), n, 3, 1000 + n);
+			const batch = { index: 1, shouldStop: () => true, idIndex: null, partIndex: createIdIndex({ providers: PROVIDERS }) };
+			const attempt = (split) =>
+				downloadMedia(media, provider, { dir, yes: true, progress: 'none', split, quality: 'best' }, { from: null, to: null, batch });
+
+			// 8000 bit/s is 1000 bytes a second: 0.002 MB is 2 s, 0.003 MB is 3 s.
+			assert.equal((await attempt('0.002MB')).status, 'skipped');
+			// shouldStop ends the run just before the download it would have made.
+			assert.equal((await attempt('0.003MB')).status, 'stopped');
+		} finally {
+			globalThis.fetch = realFetch;
 			rmSync(dir, { recursive: true, force: true });
 		}
 	})

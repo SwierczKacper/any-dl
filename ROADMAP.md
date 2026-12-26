@@ -72,9 +72,12 @@ Want one that is not listed? Ask — the order is not fixed.
 - **What a batch still cannot tell from what is on disk.** A saved file is
   recognised by name or by the link in its metadata, but only within the
   output directory and a folder or so below it: one moved further away is
-  fetched again. A `--split` download is recognised only by its
-  register, not by the parts' metadata, so parts kept without their
-  `.parts.json` are fetched again.
+  fetched again. `--split` parts kept without their `.parts.json` are recognised
+  only when they are the whole item cut the way the run would cut it. Parts of a
+  `--from` / `--to` range are not, because their metadata does not say where in
+  the video they were cut, and neither is a plan re-cut with `--replan`. Writing
+  the range into each part's metadata would settle both, for files saved from
+  then on.
 - **Reaching content that needs an account**, such as a subscriber-only VOD.
   Currently no site is given credentials at all, which is the reason nothing
   gated is downloadable; whether that should change is a decision, not an
@@ -183,10 +186,21 @@ before it becomes anything more than a line in this section.
 - **Completion accepts short options with the value attached, any-dl does not.**
   The bash, zsh and fish scripts complete `-q72` or `-dDIR`, which the tool then
   refuses as an unknown option. Either side could give way.
-- **A cut of a very short clip still passes for the whole.** A file may be ten
-  seconds shorter than the item before it counts as a cut, so for a clip of ten
-  seconds or less any cut does. A tolerance that shrinks with the length would
-  fix it, once it is known how far clip listings round.
+- **A `--split` run writes over parts whose register it does not follow.** The
+  parts of one video always get the same names, and only the `.parts.json` says
+  which are finished. Once that is gone, or belongs to another range or quality,
+  a new run starts from "part 01" and replaces the files of that name; parts
+  numbered past the new total stay behind. Moving to a free name, as a single
+  download does with ` (2)`, would have to keep resuming intact.
+- **A finished `--split` of a range passes for the whole VOD in a bulk run.** A
+  `.parts.json` marked complete is taken as "saved" without looking at the range
+  it covers, so after `--split 1h --from 0 --to 2h` a `--split` batch skips
+  that VOD. Downloading instead would, as things stand, write over the parts of
+  the range (see above), so the two need solving together.
+- **A cut of a Kick clip can pass for the whole when it misses only the end.**
+  Kick's clips run up to four seconds longer than the site lists them (a clip
+  listed as 46 s is 50 s as a file), and a file is compared with the listed
+  length, so a cut that leaves out just those seconds is not told apart.
 - **Kick refused a VOD's playback request for a while.** Seen once, in
   December 2026: while several channels were being read at the same time, most
   requests for one channel's VODs got HTTP 403, and minutes later the same VODs

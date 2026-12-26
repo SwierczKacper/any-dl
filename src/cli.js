@@ -1115,6 +1115,11 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 		}
 		outputPath = uniquePath(outputDir, requestedName);
 		info(`File:    ${outputPath}`);
+	} else if (batch?.partIndex && variant) {
+		// --split by size is a length only once the bitrate is known, so parts
+		// without their register can be recognised here at the earliest.
+		const existing = savedParts(media, provider, options, variant, batch);
+		if (existing) return skipped(existing, media, options);
 	}
 
 	// Catches the case the picker cannot: an explicit --quality, or a clip whose
@@ -1242,7 +1247,12 @@ function done(code, status, file, media) {
 	return { code, status, file, id: media?.id ?? null };
 }
 
-function skipped({ path, by }, media, options) {
+function skipped({ path, by, parts = null }, media, options) {
+	if (parts) {
+		const count = parts.length === 1 ? '1 part' : `${parts.length} parts`;
+		info(`Already saved in ${count} in ${dirname(parts[0])} (recognised by the links in their metadata)`);
+		return { ...done(0, 'skipped', path, media), skippedBy: by };
+	}
 	// A finished --split download is known by its register, the parts having
 	// perhaps been moved away, so that is the file worth naming.
 	if (options.split && !existsSync(path)) info(`Already saved in parts, as recorded in ${registryPath(path)}`);
@@ -1287,7 +1297,8 @@ function nameOf(media, provider, options, variant) {
  * run wrote.
  *
  * Failing that, a batch looks for a file tagged with this item's link: one
- * renamed or moved since, or saved under a title the site has edited since.
+ * renamed or moved since, or saved under a title the site has edited since; a
+ * --split batch looks for a complete set of parts instead (see savedParts).
  * Resolves `{ path, by }`, by being "name" or "id", or null.
  */
 function savedPath(media, provider, options, variant, batch = null) {
@@ -1300,8 +1311,49 @@ function savedPath(media, provider, options, variant, batch = null) {
 		if (file) return { path: file, by: 'name' };
 	}
 
+	if (batch?.partIndex) return savedParts(media, provider, options, variant, batch);
 	if (!batch?.idIndex) return null;
 	if (!key) return null;
+	const { root, depth } = searchRoot(options, dir);
+	const found = batch.idIndex.find(root, depth, key, media.durationSec ?? null);
+	return found ? { path: found, by: 'id' } : null;
+}
+
+/**
+ * The parts of an earlier --split run whose register is gone, when they are
+ * certain to be the whole item cut the way this run would cut it. Null whenever
+ * that cannot be told, or not yet: chapters are known only once the item has
+ * been looked up, and a size is a length only once the variant is chosen.
+ */
+function savedParts(media, provider, options, variant, batch) {
+	const key = mediaKey(provider, media);
+	if (!key || !(media.durationSec > 0)) return null;
+	const { path, dir } = placeOutput(outputDirFor(media, options), nameOf(media, provider, options, variant));
+	// An unfinished register is resumed, whatever else is lying around.
+	if (existsSync(registryPath(path))) return null;
+
+	let plan = null;
+	if (isChapterSplit(options.split)) {
+		if (!media.chapters?.length) return null;
+		plan = planChapterSplit({ chapters: media.chapters, from: 0, to: media.durationSec });
+	} else if (options.split.trim().toLowerCase() !== 'auto') {
+		let splitSeconds;
+		try {
+			splitSeconds = parseSplit(options.split, { bytesPerSecond: variant?.bandwidth ? variant.bandwidth / 8 : null });
+		} catch (err) {
+			if (err instanceof UserFacingError) return null;
+			throw err;
+		}
+		plan = planParts({ from: 0, to: media.durationSec, splitSeconds });
+	}
+
+	const { root, depth } = searchRoot(options, dir);
+	const set = batch.partIndex.findParts(root, depth, key, { plan, durationSec: media.durationSec });
+	return set ? { path: set.base, by: 'id', parts: set.files } : null;
+}
+
+/** Where a batch looks for files by their tags, and how many folders down. */
+function searchRoot(options, dir) {
 	// Searched from the output directory the user chose, before --channel-dir
 	// adds the channel's folder, and as deep as this item's own folder is — at
 	// least one level, so a file moved into a channel folder, or out of one, is
@@ -1312,20 +1364,20 @@ function savedPath(media, provider, options, variant, batch = null) {
 		root = dir;
 		rel = '';
 	}
-	const depth = Math.max(1, rel.split(sep).filter(Boolean).length);
-	const found = batch.idIndex.find(root, depth, key, media.durationSec ?? null);
-	return found ? { path: found, by: 'id' } : null;
+	return { root, depth: Math.max(1, rel.split(sep).filter(Boolean).length) };
 }
 
 /**
  * Whether a batch may recognise files by the link in their tags. Not when the
  * files are cut differently from what this run would make: a --from/--to range
  * or a chapter carries the same link as the whole VOD, a template with
- * {quality} keeps one file per quality on purpose, and a --split download is
- * finished only when its register says so.
+ * {quality} keeps one file per quality on purpose. A --split run looks for parts
+ * instead of whole files (see savedParts), under the same conditions: a part's
+ * tags do not say where in the video it was cut, so those of two ranges of the
+ * same length cannot be told apart.
  */
 function matchesById(options, { from, to }) {
-	return !options.split && from == null && to == null && !options.chapters?.length && !templateUses(options.outputTemplate, 'quality');
+	return from == null && to == null && !options.chapters?.length && !templateUses(options.outputTemplate, 'quality');
 }
 
 /**
@@ -1417,7 +1469,8 @@ async function runBatch(options) {
 	const json = options.progress === 'json';
 	// One scan of the output directory per run, made only once an item is not
 	// found by name, and shared by every item after it.
-	const idIndex = matchesById(options, { from, to }) ? createIdIndex({ providers: PROVIDERS }) : null;
+	const index = matchesById(options, { from, to }) ? createIdIndex({ providers: PROVIDERS }) : null;
+	const [idIndex, partIndex] = options.split ? [null, index] : [index, null];
 
 	// Clip titles repeat, so in bulk a clip's name carries its id, or the second
 	// "LOL" of an evening would be taken for the first and skipped. A template
@@ -1467,7 +1520,7 @@ async function runBatch(options) {
 				const result = await downloadMedia(media, provider, itemOptions, {
 					from,
 					to,
-					batch: { index: index + 1, shouldStop: () => stopping, idIndex },
+					batch: { index: index + 1, shouldStop: () => stopping, idIndex, partIndex },
 				});
 
 				if (result.status === 'stopped' || result.status === 'cancelled') {
