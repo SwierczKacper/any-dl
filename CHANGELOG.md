@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.20.0
 
 - **A Facebook video whose H.264 file is tiny now says so when there is more.** A
   run that takes the best size without showing a list, and gets less than 480p,
