@@ -881,8 +881,8 @@ What there is and what there is not:
   the H.264 file is 224p and the VP9 one 1080p. Many of these sizes have their
   sound in a second file. Both are fetched, each resuming on its own, and joined
   without re-encoding; such a size downloads whole only, without `--from`, `--to`
-  or `--split`. `--quality` with a size the video does not have takes the next
-  smaller H.264 one.
+  or `--split`. A size named in full that the video does not have is replaced by the
+  next smaller H.264 one, with a message saying so.
 - **Videos and reels of any length**, uploaded last week or years ago, two-hour
   documentaries included. A whole video is fetched in pieces and
   [resumes](#how-it-works) when interrupted, like a stream. `--from`, `--to`,

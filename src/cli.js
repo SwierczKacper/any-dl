@@ -1378,7 +1378,9 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	}
 
 	const instead = variants.length > 0 ? optInInstead(variants, options.quality, variant) : null;
-	if (instead) {
+	if (variant && namesCodec(options.quality) && variant.name.toLowerCase() !== options.quality.trim().toLowerCase()) {
+		info(`This video has no ${options.quality.trim()}. Taking ${variant.name}${instead ? `; there is ${instead.name} as well, by that name` : ''}.`);
+	} else if (instead) {
 		info(
 			`Taking ${variant.name}. There is ${instead.name} as well, but not every player shows ${instead.codec.toUpperCase()} in an MP4; to get it, ask for it by name: --quality ${instead.name}`
 		);
@@ -1606,10 +1608,15 @@ async function optInVariants(media, provider, options, ordinary) {
 		if (err?.name !== 'UserFacingError') throw err;
 		const message = `${provider.label} did not say which larger sizes there are: ${err.message}`;
 		// Asked for by name, another size would not do; the next run may find it.
-		if (asked && /-(vp9|av1)$/i.test(options.quality.trim())) throw new UserFacingError(message, 'Run the same command again, or pick another --quality.');
+		if (asked && namesCodec(options.quality)) throw new UserFacingError(message, 'Run the same command again, or pick another --quality.');
 		warn(message);
 		return [];
 	}
+}
+
+/** Whether --quality is the full name of a size only taken by name, such as "1080p-vp9". */
+function namesCodec(quality) {
+	return /-(vp9|av1)$/i.test(String(quality ?? '').trim());
 }
 
 /** The working file for the sound, where it is fetched apart from the picture. */

@@ -513,8 +513,11 @@ const pathOf = (url) => {
 export async function moreQualities(media) {
 	const page = await getPage(webUrl(media), { headers: { ...PAGE_HEADERS, 'User-Agent': BROWSER_USER_AGENT } });
 	const found = videoFromPage(page.text, media.id);
+	// The page showed the video a moment ago, so this is a page to log in or the
+	// like, not a video without larger sizes.
+	if (!found) throw new UserFacingError('the page came without the video this time.');
 	// A 360-degree video is served as projections that only its own player unfolds.
-	if (!found || found.spherical || !(media.durationSec > 0)) return [];
+	if (found.spherical || !(media.durationSec > 0)) return [];
 
 	const above = Math.max(0, ...(media.variants ?? []).map(({ height }) => height ?? 0));
 	const known = new Set((media.variants ?? []).map(({ url }) => pathOf(url)));

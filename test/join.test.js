@@ -235,6 +235,16 @@ test('larger sizes that cannot be looked up: an error when named, a warning for 
 	});
 });
 
+test('a size named in full that the video does not have is never replaced without a word', T, async () => {
+	await withDownload(async ({ start, provider, said }) => {
+		assert.equal((await start(['-q', '1080p-av1'])).status, 'saved');
+		assert.match(said(), /This video has no 1080p-av1\. Taking 720p; there is 1080p-vp9 as well/);
+		provider.moreQualities = async () => [];
+		assert.equal((await start(['-q', '1080p-vp9', '-o', 'other.mp4'])).status, 'saved');
+		assert.match(said(), /This video has no 1080p-vp9\. Taking 720p\./);
+	});
+});
+
 test('a stopped download resumes each file from where it was', T, async () => {
 	await withDownload(async ({ start, site, output, files }) => {
 		// Two looks at the start, one whole piece, then one that stops half way.
@@ -338,7 +348,11 @@ test('--json names the sound beside the picture, and null where it is inside', a
 		const write = process.stdout.write;
 		const read = async (options) => {
 			let text = '';
-			process.stdout.write = (chunk) => (text += chunk).length > 0;
+			// The test runner reports over stdout as well, and may do so in between.
+			process.stdout.write = function capture(chunk, ...rest) {
+				if (typeof chunk === 'string' && chunk.startsWith('{')) return (text += chunk).length > 0;
+				return write.call(this, chunk, ...rest);
+			};
 			try {
 				await start(['--json', ...options]);
 			} finally {

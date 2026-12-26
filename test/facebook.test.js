@@ -320,10 +320,10 @@ test('moreQualities: a finished VP9 file is preferred to joining, and a known on
 	assert.equal(calls.length, 2, 'the page and the one new file');
 });
 
-test('moreQualities: nothing for a 360-degree video, a page without the video or one with nothing larger', async () => {
+test('moreQualities: nothing for a 360-degree video or one with nothing larger, an error for a page without the video', async () => {
 	const big = manifest(vp9(1920, 1080, 9_000_000), AAC);
 	assert.deepEqual((await more({ is_spherical: true, dash_manifest_xml_string: big })).variants, []);
-	assert.deepEqual((await more({ dash_manifest_xml_string: big }, {}, { ...ORDINARY, id: '66666' })).variants, []);
+	await assert.rejects(more({ dash_manifest_xml_string: big }, {}, { ...ORDINARY, id: '66666' }), { name: 'UserFacingError', message: /without the video/ });
 	assert.deepEqual((await more({ dash_manifest_xml_string: manifest(vp9(1280, 720, 1), AAC) })).variants, []);
 });
 
