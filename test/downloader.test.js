@@ -764,3 +764,50 @@ test('discardPartial removes the pieces and their record, and minds neither bein
 		await rm(directory, { recursive: true, force: true });
 	}
 });
+
+test('a disk too full for the resume record keeps the previous one', { skip: process.platform !== 'linux' && 'needs /dev/full' }, async () => {
+	const { rm, symlink } = await import('node:fs/promises');
+	await withServer(plainServer, async ({ base, directory }) => {
+		const target = join(directory, 'out.ts');
+		const segments = makeSegments(base, 5);
+		await writeFile(target, Buffer.concat([0, 1].map(bodyFor)));
+		const record = JSON.stringify({ version: 2, signature: '5:50:/0.ts', offsets: [64, 128] });
+		await writeFile(`${target}.state`, record);
+		// Every write of the new record fails with a real ENOSPC.
+		await symlink('/dev/full', `${target}.tmp`);
+		await assert.rejects(downloadSegments({ segments, target, concurrency: 1 }), (error) => {
+			assert.equal(error.name, 'UserFacingError');
+			assert.match(error.message, /disk is full/);
+			return true;
+		});
+		assert.equal(await readFile(`${target}.state`, 'utf8'), record);
+
+		await rm(`${target}.tmp`);
+		assert.equal((await downloadSegments({ segments, target })).resumedFrom, 2);
+		assert.deepEqual(await readFile(target), Buffer.concat([0, 1, 2, 3, 4].map(bodyFor)));
+	});
+});
+
+test('saves of the resume record that overlap do not trip over each other', async () => {
+	// The interval between saves is counted with Date.now: an hour a call makes
+	// every piece save, while the ones before it are still being written.
+	const dir = await mkdtemp(join(tmpdir(), 'any-dl-saves-'));
+	const server = createServer((request, response) => response.end(Buffer.alloc(32, 1)));
+	await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+	const base = `http://127.0.0.1:${server.address().port}`;
+	const now = Date.now;
+	let hours = 0;
+	Date.now = () => now() + (hours += 1) * 3_600_000;
+	try {
+		const target = join(dir, 'x.mp4.part');
+		const segments = Array.from({ length: 200 }, (_, index) => ({ index, url: `${base}/${index}.ts`, seconds: 2, start: index * 2 }));
+		const result = await downloadSegments({ segments, target, concurrency: 16 });
+		assert.equal(result.completed, 200);
+		assert.equal(JSON.parse(await readFile(`${target}.state`, 'utf8')).offsets.length, 200);
+	} finally {
+		Date.now = now;
+		server.closeAllConnections?.();
+		await new Promise((resolve) => server.close(resolve));
+		await rm(dir, { recursive: true, force: true });
+	}
+});

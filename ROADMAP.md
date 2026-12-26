@@ -36,13 +36,10 @@ cutting a whole video served as one file.
     endpoint serves them to a visitor is not known; neither the page nor
     `plugins/video.php` did for the ones tried.
   - **Live streams and `--live`.** Not looked into.
-  - **Resuming.** ffmpeg reads the file directly, so an interrupted download
-    starts again. Fetching it in ranges through the downloader would let it
-    resume like HLS pieces do.
-  - **Channel history.** A downloaded video's page name is added to the
-    channels Tab completion offers, like any site's, although Facebook has
-    no listings to offer it for. Harmless, but pointless; the history could
-    skip sites with `channels: false`.
+  - **Resuming a range or a `--split` part.** A whole video resumes; for a
+    `--from`/`--to` range or a part, ffmpeg seeks in the file on the site's
+    side and starts again when interrupted. Resuming those would mean working
+    out from the file's index which bytes a range needs.
 - **TikTok** and **Instagram** — deliberately last. Signed requests and forced
   logins make them a different class of problem from the HLS sites, and they
   are the least forgiving about being automated.

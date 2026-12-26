@@ -187,6 +187,11 @@ test('downloadMedia records the channel it was handed', async () => {
 		const media = { kind: 'video', id: 'x', channel: 'SomeChannel', title: 't', startTime: '2026-12-01T00:00:00Z' };
 		await assert.rejects(downloadMedia(media, provider, { dir, progress: 'none' }, { from: null, to: null }), /looked up/);
 		assert.deepEqual(readHistory(historyPath({ home: dir })), [{ site: 'kick', channel: 'somechannel' }]);
+
+		// A site without channel listings has nothing to offer the name for.
+		const listless = { ...provider, key: 'facebook', label: 'Facebook', channels: false };
+		await assert.rejects(downloadMedia(media, listless, { dir, progress: 'none' }, { from: null, to: null }), /looked up/);
+		assert.deepEqual(readHistory(historyPath({ home: dir })), [{ site: 'kick', channel: 'somechannel' }]);
 	} finally {
 		process.stderr.write = original;
 		for (const [name, value] of Object.entries(saved)) {

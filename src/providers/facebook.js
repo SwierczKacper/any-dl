@@ -9,7 +9,8 @@ import { UserFacingError } from '../util.js';
  * blocks, and somewhere among them the video, with two finished MP4 files
  * (`browser_native_hd_url`, `browser_native_sd_url`) that hold picture and sound
  * together. Those are what is downloaded, so there is nothing to join and no
- * playlist; ffmpeg copies the file, and seeks in it for --from/--to/--split.
+ * playlist: a whole video is fetched in ranges (single-file.js), and ffmpeg
+ * seeks in the file on the site for --from/--to/--split.
  *
  * The same page also offers a DASH manifest with more sizes, up to the
  * original's, but those are VP9 or AV1, which an MP4 copied without re-encoding

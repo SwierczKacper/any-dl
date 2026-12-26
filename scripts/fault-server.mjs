@@ -159,7 +159,7 @@ export async function startFaultServer(routes = {}) {
 
 	const server = createServer((request, response) => {
 		const path = new URL(request.url, 'http://x').pathname;
-		log.push({ path, at: Date.now(), method: request.method });
+		log.push({ path, at: Date.now(), method: request.method, range: request.headers.range ?? null });
 		const fault = nextFault(path);
 		if (fault.delay) later(fault.delay, () => respond(request, response, path, fault));
 		else respond(request, response, path, fault);
