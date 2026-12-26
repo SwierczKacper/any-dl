@@ -23,7 +23,7 @@ import { completionScript } from './completion.js';
 import { chapterRange, chaptersInRange } from './chapters.js';
 import { listingToJson, mediaToJson } from './contract.js';
 import { discardPartial, downloadSegments } from './downloader.js';
-import { download, fileMetadata, remuxFellShort } from './ffmpeg.js';
+import { download, fileMetadata, remuxFellShort, requireFfmpeg } from './ffmpeg.js';
 import { asksForMore, BEST_WORDS, describeVariant, estimateBytes, getVariants, optInInstead, selectVariant } from './hls.js';
 import { rememberChannel } from './history.js';
 import { getText } from './http.js';
@@ -1263,6 +1263,7 @@ async function downloadPlan({ isStream = true, sourceUrl, sound = null, renew = 
 			return 75;
 		}
 
+		requireFfmpeg();
 		keepExistingFile(partPath);
 
 		const game = part.title ? `   ${part.title}` : '';
@@ -1613,6 +1614,10 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	// the reason for splitting — and each part is checked against the free space
 	// of the moment, just before it starts.
 	const tooBig = !options.split && peakBytes != null && freeBytes != null && peakBytes > freeBytes;
+
+	// Before anything is fetched, not once all of it is. A --split download asks
+	// when a part is still to come: with none, there is nothing to run it for.
+	if (!options.split) requireFfmpeg();
 
 	if (tooBig) {
 		if (alreadyFetched > 0) {
@@ -2566,6 +2571,8 @@ async function runLive(target, provider, options) {
 		throw new UserFacingError(`Recording live streams is not supported on ${provider.label} yet.`);
 	}
 
+	// Before the wait and the recording, not after hours of either.
+	if (!options.json) requireFfmpeg();
 	const found = await waitForLive(provider, target.channel, options);
 	if (!found) {
 		warn('Stopped waiting.');

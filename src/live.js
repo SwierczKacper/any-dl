@@ -2,6 +2,7 @@ import { open, readFile, rm, stat, truncate, writeFile } from 'node:fs/promises'
 import { fetchSegment as defaultFetchSegment, retryAfterMs, writeFailure } from './downloader.js';
 import { parseAttributes } from './hls.js';
 import { getText as defaultGetText } from './http.js';
+import { renameOver } from './parts.js';
 import { parseMap, sameMap } from './segments.js';
 import { UserFacingError } from './util.js';
 
@@ -470,7 +471,7 @@ export async function partialBelongs(target, { broadcast, quality, fromStart = f
 }
 
 export async function discardLivePartial(target) {
-	await Promise.all([rm(target, { force: true }), rm(liveStatePath(target), { force: true })]);
+	await Promise.all([rm(target, { force: true }), rm(liveStatePath(target), { force: true }), rm(`${target}.tmp`, { force: true })]);
 }
 
 const STALL_SECONDS = 60;
@@ -612,23 +613,41 @@ export async function recordLive({
 			speed: (seconds - startSeconds) / Math.max((now() - started) / 1000, 0.001),
 		});
 
-	const saveState = () =>
-		writeFile(
-			liveStatePath(target),
-			JSON.stringify({
-				version: STATE_VERSION,
-				broadcast: String(broadcast),
-				quality,
-				format,
-				headerBytes: header?.length ?? previous?.headerBytes ?? null,
-				bytes,
-				seconds,
-				segments,
-				advertSeconds,
-				missedSeconds,
-				...tracker.snapshot(),
-			})
-		);
+	// Renamed into place, so a crash or a full disk while it is written leaves the
+	// previous record. An empty one would leave hours of recording that no later
+	// run knows how to carry on.
+	const saveState = async () => {
+		const record = {
+			version: STATE_VERSION,
+			broadcast: String(broadcast),
+			quality,
+			format,
+			headerBytes: header?.length ?? previous?.headerBytes ?? null,
+			bytes,
+			seconds,
+			segments,
+			advertSeconds,
+			missedSeconds,
+			...tracker.snapshot(),
+		};
+		try {
+			await writeFile(`${target}.tmp`, JSON.stringify(record));
+			await renameOver(`${target}.tmp`, liveStatePath(target));
+		} catch (error) {
+			throw writeFailure(error);
+		}
+	};
+
+	// writeFile() rather than write(), which may take only part of what it is given
+	// and say so in an answer: a nearly full disk does that before it fails.
+	const addToFile = async (data) => {
+		try {
+			await handle.writeFile(data);
+		} catch (error) {
+			throw writeFailure(error);
+		}
+		bytes += data.length;
+	};
 
 	const missed = (amount, why) => {
 		if (amount <= 0) return;
@@ -666,12 +685,7 @@ export async function recordLive({
 				headerChecked = true;
 			} else {
 				header = fetched;
-				if (bytes === 0) {
-					await handle.write(header).catch((error) => {
-						throw writeFailure(error);
-					});
-					bytes += header.length;
-				}
+				if (bytes === 0) await addToFile(header);
 			}
 			currentInit = segment.init;
 		}
@@ -882,12 +896,7 @@ export async function recordLive({
 					}
 					missed(piece.seconds, 'failed');
 				} else {
-					try {
-						await handle.write(results[index].buffer);
-					} catch (error) {
-						throw writeFailure(error);
-					}
-					bytes += results[index].buffer.length;
+					await addToFile(results[index].buffer);
 					seconds += piece.seconds;
 					segments += 1;
 				}
@@ -927,12 +936,7 @@ export async function recordLive({
 				await saveState();
 				return false;
 			}
-			try {
-				await handle.write(result.buffer);
-			} catch (error) {
-				throw writeFailure(error);
-			}
-			bytes += result.buffer.length;
+			await addToFile(result.buffer);
 			seconds += segment.seconds;
 			segments += 1;
 		}

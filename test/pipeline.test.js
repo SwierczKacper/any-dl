@@ -1379,3 +1379,27 @@ test('a " (2)" that another run is writing under that very name is not shared', 
 		assert.ok(!site.files().some((name) => name.endsWith('.lock')));
 	});
 });
+
+test('without ffmpeg nothing is fetched, asked or recorded before saying so', async () => {
+	const { execFile } = await import('node:child_process');
+	const cli = new URL('../src/cli.js', import.meta.url).href;
+	const args = new URL('../src/args.js', import.meta.url).href;
+	await withSite(async (site) => {
+		const script = `
+			const { downloadMedia } = await import(${JSON.stringify(cli)});
+			const { parseArgs } = await import(${JSON.stringify(args)});
+			const provider = { key: 'test', label: 'Test', webUrl: () => 'https://example.com/1' };
+			const media = ${JSON.stringify(vod(site.base))};
+			for (const extra of [[], ['--split', '20s']]) {
+				const options = parseArgs(['x', '--yes', '--progress', 'none', '--dir', ${JSON.stringify(site.dir)}, ...extra]);
+				await downloadMedia(media, provider, options, { from: null, to: null }).then(
+					(result) => console.log('code ' + result.code),
+					(error) => console.log(error.message)
+				);
+			}`;
+		const env = { ...process.env, PATH: site.dir, Path: site.dir, FFMPEG_PATH: '', FFMPEG_BIN: join(site.dir, 'none'), ANY_DL_NO_HISTORY: '1' };
+		const said = await new Promise((resolve) => execFile(process.execPath, ['--input-type=module', '-e', script], { env }, (error, stdout) => resolve(stdout)));
+		assert.deepEqual(said.trim().split(/\r?\n/), ['No usable ffmpeg was found.', 'No usable ffmpeg was found.']);
+		assert.deepEqual(site.segmentRequests(), []);
+	});
+});

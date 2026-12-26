@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -569,6 +569,47 @@ test('the partial recording is described by a record kept beside it', async () =
 		assert.equal(state.format, 'ts');
 		assert.equal(state.lastLiveSeq, 901);
 		assert.equal(state.bytes, readFileSync(target).length);
+	} finally {
+		cleanup();
+	}
+});
+
+test('a write that takes only part of a segment does not lose the rest of it', async () => {
+	const { open } = await import('node:fs/promises');
+	const { dir, target, cleanup } = scratch();
+	const probe = await open(join(dir, 'probe'), 'w');
+	const proto = Object.getPrototypeOf(probe);
+	await probe.close();
+	const { write } = proto;
+	proto.write = function (data, ...rest) {
+		return write.call(this, Buffer.isBuffer(data) ? data.subarray(0, 3) : data, ...rest);
+	};
+	try {
+		const net = fakeNetwork([fixture('ended')]);
+		const result = await recordLive({ playlistUrl: URL_BASE, reopen: async () => null, target, broadcast: 'b1', deps: net.deps });
+		assert.equal(readFileSync(target).length, result.bytes);
+		assert.equal(pieces(target).length, result.segments);
+	} finally {
+		proto.write = write;
+		cleanup();
+	}
+});
+
+test('a record that cannot be written leaves the previous one as it was', async () => {
+	const { target, cleanup } = scratch();
+	try {
+		const first = fakeNetwork([fixture('kick-1') + '\n#EXT-X-ENDLIST\n']);
+		await recordLive({ playlistUrl: URL_BASE, reopen: async () => null, target, broadcast: 'b1', deps: first.deps });
+		const before = readFileSync(liveStatePath(target), 'utf8');
+
+		// A folder where the new record is written stands in for a full disk.
+		mkdirSync(`${target}.tmp`);
+		const second = fakeNetwork([fixture('kick-2') + '\n#EXT-X-ENDLIST\n']);
+		await assert.rejects(
+			recordLive({ playlistUrl: URL_BASE, reopen: async () => null, target, broadcast: 'b1', append: true, deps: second.deps }),
+			(error) => error instanceof UserFacingError && /Writing the download failed/.test(error.message)
+		);
+		assert.equal(readFileSync(liveStatePath(target), 'utf8'), before);
 	} finally {
 		cleanup();
 	}
