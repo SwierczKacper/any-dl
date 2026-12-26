@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.12.0
+
+- **Tab completion for PowerShell.** `any-dl --completion powershell` prints a
+  script for Windows PowerShell 5.1 and PowerShell 7 that completes what the
+  bash, zsh and fish ones do: options and their values, quality names, sites,
+  and the channels used before. The README says which line to add to your
+  profile.
+- **On Windows, `--split` waits when its `.parts.json` is briefly held by
+  another program**, an antivirus scanner most often. Windows refuses to
+  replace a file someone has open, which ended the run; the save is now tried
+  again for up to a second and a half.
+
 ## 4.11.1
 
 - **A cut of a VOD no longer passes for the whole of it in a bulk run.** A

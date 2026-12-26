@@ -166,8 +166,8 @@ This one:
   bad response
 - **Labels the file itself** with the title, channel, stream date and source
   link, so it still says what it is after being moved or renamed
-- **Tab completion for bash, zsh and fish** — options, quality names, sites,
-  and the channels you have used before
+- **Tab completion for bash, zsh, fish and PowerShell** — options, quality
+  names, sites, and the channels you have used before
 - **Keeps Twitch's chapters** — what was played and when — as real chapters in
   the MP4, so a player can jump from one game to the next. A `--from` / `--to`
   slice or a `--split` part gets the chapters that fall inside it, moved to
@@ -276,11 +276,11 @@ clone as well.
 
 ### Tab completion
 
-`any-dl --completion <shell>` prints a completion script for bash, zsh or fish.
-It completes every option, the values of the ones with a fixed set (`--quality`
-names like `1080p60`, `--progress` modes, `--provider` sites), the site word in
-`any-dl kick <channel>`, and files and folders for `--output` and `--dir`. After
-a site word it offers the channels you have used before:
+`any-dl --completion <shell>` prints a completion script for bash, zsh, fish or
+PowerShell. It completes every option, the values of the ones with a fixed set
+(`--quality` names like `1080p60`, `--progress` modes, `--provider` sites), the
+site word in `any-dl kick <channel>`, and files and folders for `--output` and
+`--dir`. After a site word it offers the channels you have used before:
 
 - every channel any-dl has looked up on that site — listed, downloaded from,
   recorded live or taken from in a batch — from a small history file, so a
@@ -338,8 +338,23 @@ Or add `source <(any-dl --completion zsh)` to `~/.zshrc`, after `compinit`.
 any-dl --completion fish > ~/.config/fish/completions/any-dl.fish
 ```
 
-Open a new shell afterwards. Re-run the command after upgrading so new options
-are completed too. There is no PowerShell completion yet.
+**PowerShell** — Windows PowerShell 5.1 and PowerShell 7. Add this line to your
+profile, the file `$PROFILE` names (it may not exist yet):
+
+```powershell
+any-dl --completion powershell | Out-String | Invoke-Expression
+```
+
+It asks any-dl for the script each time a shell starts, so there is nothing to
+re-run after an upgrade. A profile only loads where scripts are allowed to run;
+if yours does not, `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` allows
+it. Two things differ from the other shells, both PowerShell's own doing: where
+there is nothing to suggest, such as after `--from`, it offers file names; and
+Windows PowerShell 5.1 completes long options only once a letter follows the
+dashes (`--q`, not `-` or `--`).
+
+Open a new shell afterwards. For the scripts saved to a file, re-run the command
+after upgrading so new options are completed too.
 
 ---
 
@@ -432,7 +447,7 @@ export ANY_DL_PROVIDER=twitch
 | `--json` | print metadata + the direct stream URL to stdout instead of downloading; with `--list`, prints the whole listing as JSON; with `--live`, describes the broadcast — see [Driving it from another program](#driving-it-from-another-program) |
 | `--progress <m>` | `auto` (default), `json` for NDJSON on stdout, or `none` |
 | `--no-progress` | alias for `--progress none` |
-| `--completion <shell>` | print a Tab completion script for `bash`, `zsh` or `fish` ([how to install it](#tab-completion)) |
+| `--completion <shell>` | print a Tab completion script for `bash`, `zsh`, `fish` or `powershell` ([how to install it](#tab-completion)) |
 | `-h, --help` / `-v, --version` | help / version |
 
 Timecodes accept `90`, `1:30`, or `01:23:45`. `--length` takes those too, or a
@@ -1307,7 +1322,7 @@ src/batch.js            --batch and --all: the list, the order, clip filters, wh
 src/mp4tags.js          an MP4's tags read from its header, to recognise saved files
 src/args.js             argument parsing and the option table
 src/range.js            --from, --to and --length turned into one range
-src/completion.js       bash, zsh and fish completion, generated from that table
+src/completion.js       bash, zsh, fish and PowerShell completion, generated from that table
 src/history.js          the channels looked up before, offered by completion
 src/ui.js               colours and formatting
 src/naming.js           file names: the default, --output and --output-template

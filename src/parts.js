@@ -1,4 +1,5 @@
 import { readFile, rename, writeFile, rm } from 'node:fs/promises';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { chaptersInRange, keepChapterParts } from './chapters.js';
 import { formatDuration } from './ui.js';
 import { NAME_MAX_BYTES, parseUnitDuration, sanitizeFilename, UserFacingError } from './util.js';
@@ -273,15 +274,35 @@ export async function loadRegistry(path, signature) {
 	return registry;
 }
 
+// Windows refuses to rename over a file another program has open, a virus
+// scanner or an indexer most often, and those let go within moments. Elsewhere
+// the same codes mean missing permissions, which waiting does not cure.
+const RENAME_BUSY = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const RENAME_WAITS_MS = [50, 100, 200, 400, 800];
+
+/** Rename over an existing file, waiting out a brief hold on it on Windows. */
+export async function renameOver(from, to, { platform = process.platform, renameFile = rename, wait = sleep } = {}) {
+	const waits = platform === 'win32' ? RENAME_WAITS_MS : [];
+	for (let attempt = 0; ; attempt += 1) {
+		try {
+			await renameFile(from, to);
+			return;
+		} catch (error) {
+			if (attempt >= waits.length || !RENAME_BUSY.has(error.code)) throw error;
+			await wait(waits[attempt]);
+		}
+	}
+}
+
 /**
  * Written to a temporary file and renamed over the old one, so a crash or a
  * full disk mid-write leaves the previous register whole rather than half of
  * the new one. With --replan that is the difference between one plan and none.
  */
-export async function saveRegistry(path, registry) {
+export async function saveRegistry(path, registry, renaming) {
 	const temporary = `${path}.tmp`;
 	await writeFile(temporary, `${JSON.stringify(registry, null, 2)}\n`);
-	await rename(temporary, path);
+	await renameOver(temporary, path, renaming);
 }
 
 /** Every part saved: the register a finished run leaves behind. */
