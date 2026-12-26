@@ -944,3 +944,25 @@ test('extendPlan never adds a part too short to hold a picture', () => {
 	const after = extendPlan(grownPlan(), { signature: 'x', to: 5003 });
 	assert.deepEqual(after.parts.at(-1), { index: 4, from: 4988, to: 5003, done: false });
 });
+
+test('a stream that ended just past the length listed while it ran still has its end fetched', async () => {
+	const register = {
+		version: 1,
+		signature: 'twitch:42:720p60:0:3600',
+		openEnd: true,
+		splitSeconds: 1800,
+		complete: true,
+		parts: [{ index: 1, from: 0, to: 1800, done: true }, { index: 2, from: 1800, to: 3600, done: true, savedTo: 3589 }],
+	};
+	await withFolder({ 's.parts.json': JSON.stringify(register) }, async (dir) => {
+		const claim = (to) => claimPartsName({ dir, file: 's.mp4', signature: `twitch:42:720p60:0:${to}`, openEnd: true, grows: true });
+		const covers = (to) => registerCovers(register, { provider: 'twitch', id: '42', from: 0, to, openEnd: true });
+		for (const to of [3598, 3601, 3602, 3700]) {
+			assert.equal((await claim(to)).grown, true, `${to}`);
+			assert.equal(covers(to), false, `${to}`);
+		}
+		// Nothing new to go by, or what was saved is all there is.
+		for (const to of [3600, 3590]) assert.notEqual((await claim(to)).grown, true, `${to}`);
+		assert.equal(covers(3600), true);
+	});
+});

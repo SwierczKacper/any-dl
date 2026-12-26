@@ -19,6 +19,13 @@
     there is more of it, even if only the last minutes are missing.
 
   Files saved by earlier versions are recognised as before.
+- **The end of a stream split while it ran is no longer left out.** When the
+  stream ended within two seconds of the length listed at the time, the parts
+  counted as complete although the last ten seconds or so were missing.
+- **Ctrl+C is heard while a `--live --from-start` recording waits out a refusal
+  from Kick**; it took up to a minute to stop.
+- **One VOD Kick never serves no longer cuts the waiting short for all the ones
+  after it** in a bulk run.
 
 ## 4.16.0
 

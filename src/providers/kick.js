@@ -202,8 +202,8 @@ async function playableMaster(playback) {
 // were being read at once, and serving the same VODs again minutes later.
 const REFUSAL_WAITS_MS = [5_000, 20_000];
 const REFUSAL_WAIT_LIMIT_MS = 60_000;
-// Once one item has been through all of that, the rest of the run only looks
-// whether it is over. A refusal that lasts then costs every item of a long
+// Once one item has been through all of that, the ones after it only look
+// whether it is over, until one is served. A refusal that lasts then costs every item of a long
 // batch a couple of seconds, not half a minute.
 const LATER_REFUSAL_WAITS_MS = [2_000];
 const LATER_REFUSAL_WAIT_LIMIT_MS = 5_000;
@@ -227,7 +227,10 @@ export function createRefusalRetry({ wait = sleep } = {}) {
 		let waited = 0;
 		for (let attempt = 0; ; attempt += 1) {
 			try {
-				return await request();
+				const answer = await request();
+				// Served again, so whatever it was is over.
+				lasting = false;
+				return answer;
 			} catch (err) {
 				if (err.status !== 403 && err.status !== 429) throw err;
 				const asked = retryAfterMs(err.retryAfter) ?? 0;

@@ -1471,7 +1471,9 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 					warn('Stopped before anything was downloaded.');
 					return done(130, 'stopped', outputPath, media);
 				}
-				warn(`Stopped after ${formatDuration(result.seconds)} (${formatBytes(partialSize)}).`);
+				// Stopped while what an earlier run left was still being checked.
+				if (result.seconds > 0) warn(`Stopped after ${formatDuration(result.seconds)} (${formatBytes(partialSize)}).`);
+				else warn(`Stopped. What was downloaded before (${formatBytes(partialSize)}) is kept.`);
 				info('Run the same command again to resume from here.');
 				return done(130, 'stopped', outputPath, media);
 			}
@@ -1497,7 +1499,11 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 async function freshAddress(media, provider, variant) {
 	const fresh = await provider.resolvePlayable({ ...media, masterUrl: null, directUrl: null, variants: null });
 	if (!variant) return fresh.directUrl;
-	return fresh.variants?.find((candidate) => candidate.name === variant.name)?.url ?? null;
+	// A size that could not be read this time leaves another name in the same
+	// place. Whether it is the same file is checked before any of it is used.
+	const place = media.variants?.findIndex((candidate) => candidate.name === variant.name) ?? -1;
+	const same = fresh.variants?.length === media.variants?.length ? fresh.variants?.[place] : null;
+	return (fresh.variants?.find((candidate) => candidate.name === variant.name) ?? same)?.url ?? null;
 }
 
 function done(code, status, file, media) {
@@ -2231,7 +2237,7 @@ async function recordAndSave({ media, provider, options, variant, outputPath, ap
 				const again = await provider.getLive(media.channel);
 				if (!again || String(again.id) !== String(media.id)) return null;
 				if (fromStart) {
-					const masterUrl = await provider.getLiveArchive(again);
+					const masterUrl = await provider.getLiveArchive(again, { signal, onWait: info });
 					return masterUrl ? sameVariant(await getVariants(masterUrl), variant).url : variant.url;
 				}
 				return sameVariant(await getVariants(again.masterUrl), variant).url;
