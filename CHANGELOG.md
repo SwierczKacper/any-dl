@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.16.0
 
 - **An interrupted download of a Facebook video resumes.** Run the same command
   again and it carries on from where it stopped, after Ctrl+C, a crash or a full
@@ -17,6 +17,9 @@
   loses the download.** The record was overwritten in place, so being stopped at
   that moment could leave it empty and the next run started from zero. This
   applies to every site.
+- **Resuming no longer asks for room for what is already on the disk.** The
+  check before a Kick or Twitch download counted the whole of it even when most
+  had been fetched, and could refuse to finish one that fitted.
 - **Tab completion no longer collects Facebook page names.** Facebook has no
   channel listings, so there was nothing to complete them for.
 

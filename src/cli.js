@@ -486,7 +486,7 @@ async function downloadStream({
 		signal,
 	});
 
-	return combine({
+	const result = await combine({
 		fetched,
 		pieces: wanted.length,
 		contents: 'segments',
@@ -505,6 +505,8 @@ async function downloadStream({
 		chapters,
 		progressFields,
 	});
+	const last = wanted.at(-1);
+	return { ...result, endsAt: Math.min(last.start + last.seconds, to ?? Infinity) };
 }
 
 /**
@@ -610,8 +612,7 @@ async function combine({
 	await discardPartial(partPath);
 	// What ffmpeg wrote, never what was fetched: falling back to the fetched length
 	// here used to hide an empty remux from the check in fetchRange.
-	const last = wanted.at(-1);
-	return { ...result, endsAt: Math.min(last.start + last.seconds, to ?? Infinity) };
+	return result;
 }
 
 /**
@@ -1345,7 +1346,8 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	// better a download that cannot be resumed than none. A clip always goes that
 	// way; it is over in seconds.
 	const oneFile = !isStream && media.kind === 'vod' && !options.split && from == null && to == null && media.durationSec > 0;
-	const alreadyFetched = oneFile ? ((await ownPartialBytes(`${outputPath}.part`, mediaKey(provider, media))) ?? 0) : 0;
+	const alreadyFetched =
+		oneFile || (isStream && !options.split) ? ((await ownPartialBytes(`${outputPath}.part`, mediaKey(provider, media), { anyFormat: isStream })) ?? 0) : 0;
 	const roomForPieces = estimate == null || freeBytes == null || estimate * 2 - alreadyFetched <= freeBytes;
 	const inPieces = oneFile && (roomForPieces || alreadyFetched > 0);
 	const peakBytes = estimate == null ? null : isStream || inPieces ? estimate * 2 - alreadyFetched : estimate;

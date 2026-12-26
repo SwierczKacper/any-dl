@@ -147,9 +147,10 @@ function looksLikeMp4(head) {
 /**
  * How many bytes of `target` an earlier run of this same download left: 0 when
  * there is nothing, null when there is a file but no record that says it is ours.
- * Other programs name their unfinished files `.part` as well.
+ * Other programs name their unfinished files `.part` as well. `anyFormat` counts
+ * one made from a playlist's segments too.
  */
-export async function ownPartialBytes(target, owner) {
+export async function ownPartialBytes(target, owner, { anyFormat = false } = {}) {
 	let size;
 	try {
 		({ size } = await stat(target));
@@ -159,7 +160,7 @@ export async function ownPartialBytes(target, owner) {
 	if (size === 0) return 0;
 	try {
 		const state = JSON.parse(await readFile(`${target}.state`, 'utf8'));
-		if (owner && state?.format === FORMAT_FILE && state.item === owner) return size;
+		if (owner && (anyFormat || state?.format === FORMAT_FILE) && state?.item === owner) return size;
 	} catch {
 		// No record, or not one of ours.
 	}

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -29,6 +29,7 @@ process.on('exit', () => rmSync(binDir, { recursive: true, force: true }));
 const { parseArgs } = await import('../src/args.js');
 const { downloadMedia } = await import('../src/cli.js');
 const { download } = await import('../src/ffmpeg.js');
+const { freeSpaceBytes } = await import('../src/util.js');
 
 const SEGMENTS = 6; // 10 s each: a one-minute VOD
 
@@ -374,6 +375,23 @@ test('a second run on the same output is refused while the first is still writin
 		assert.equal(result.code, 0, 'the refused run did not disturb the first');
 		assert.deepEqual(readFileSync(join(site.dir, OUTPUT)), wholeVideo());
 		assert.deepEqual(site.files(), [OUTPUT]);
+	});
+});
+
+test('what an earlier run fetched needs no room again', { skip: SKIP || (freeSpaceBytes(tmpdir()) == null && 'free space cannot be read here') }, async () => {
+	await withSite(async (site) => {
+		// A VOD whose pieces and MP4 together take 1.2 times the free space.
+		const free = freeSpaceBytes(site.dir);
+		const media = { ...vod(site.base), durationSec: Math.round((free * 0.6) / 6400) };
+		await assert.rejects(downloadMedia(media, provider, site.options(), { from: null, to: null }), /Not enough free disk space/);
+
+		// Two fifths of it there already. The file is a hole, so it takes no room.
+		const partial = join(site.dir, `${OUTPUT}.part`);
+		writeFileSync(partial, '');
+		truncateSync(partial, Math.round(free * 0.4));
+		await assert.rejects(downloadMedia(media, provider, site.options(), { from: null, to: null }), /Not enough free disk space/, 'a file that is not ours counts for nothing');
+		writeFileSync(`${partial}.state`, JSON.stringify({ version: 1, item: 'test:vod:v1' }));
+		assert.equal((await downloadMedia(media, provider, site.options(), { from: null, to: null })).code, 0);
 	});
 });
 

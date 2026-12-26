@@ -787,3 +787,27 @@ test('a disk too full for the resume record keeps the previous one', { skip: pro
 		assert.deepEqual(await readFile(target), Buffer.concat([0, 1, 2, 3, 4].map(bodyFor)));
 	});
 });
+
+test('saves of the resume record that overlap do not trip over each other', async () => {
+	// The interval between saves is counted with Date.now: an hour a call makes
+	// every piece save, while the ones before it are still being written.
+	const dir = await mkdtemp(join(tmpdir(), 'any-dl-saves-'));
+	const server = createServer((request, response) => response.end(Buffer.alloc(32, 1)));
+	await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+	const base = `http://127.0.0.1:${server.address().port}`;
+	const now = Date.now;
+	let hours = 0;
+	Date.now = () => now() + (hours += 1) * 3_600_000;
+	try {
+		const target = join(dir, 'x.mp4.part');
+		const segments = Array.from({ length: 200 }, (_, index) => ({ index, url: `${base}/${index}.ts`, seconds: 2, start: index * 2 }));
+		const result = await downloadSegments({ segments, target, concurrency: 16 });
+		assert.equal(result.completed, 200);
+		assert.equal(JSON.parse(await readFile(`${target}.state`, 'utf8')).offsets.length, 200);
+	} finally {
+		Date.now = now;
+		server.closeAllConnections?.();
+		await new Promise((resolve) => server.close(resolve));
+		await rm(dir, { recursive: true, force: true });
+	}
+});

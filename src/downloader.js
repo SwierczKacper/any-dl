@@ -481,7 +481,7 @@ export async function downloadSegments({
 		return { bytes, seconds, completed, interrupted: false, resumedFrom: startIndex };
 	}
 
-	const saveState = async () => {
+	const writeState = async () => {
 		const record = { version: STATE_VERSION, signature, format, offsets };
 		if (header) record.headerBytes = header.length;
 		if (file?.etag) record.etag = file.etag;
@@ -494,6 +494,13 @@ export async function downloadSegments({
 		// length is what file names are cut to leave room for.
 		await writeFile(`${target}.tmp`, JSON.stringify(record));
 		await renameOver(`${target}.tmp`, stateFile);
+	};
+	// One at a time: on a slow disk a save can outlast the interval to the next,
+	// and two sharing the temporary file would leave the second nothing to rename.
+	let saving = Promise.resolve();
+	const saveState = () => {
+		saving = saving.catch(() => {}).then(writeState);
+		return saving;
 	};
 
 	// A partial of a finished file is only ever touched when its record says whose
