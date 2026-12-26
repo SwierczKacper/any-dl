@@ -705,40 +705,39 @@ run it until the stream ends or you press Ctrl+C. Either way the recording is
 combined into an MP4, exactly like a VOD:
 
 ```bash
-any-dl twitch tfue --live -q 480p30 -y -d ~/Videos
+any-dl twitch moonmoon --live -q 480p30 -y -d ~/Videos
 ```
 
 ```
-› Checking whether tfue is live on Twitch…
+› Checking whether moonmoon is live on Twitch…
 
-› Jail Time 539 Years
-› live since 2026-12-23 05:44 · ROB RUN · 12,996 watching
+› A Very Mario Christmas
+› live since 2026-12-26 00:18 · Super Mario Maker 2 · 11,522 watching
 
 › Quality: 480p30 (852x480, 1.43 Mbps)
-› File:    ~/Videos/tfue - 2026-12-23 - Jail Time 539 Years.mp4
+› File:    ~/Videos/moonmoon - 2026-12-26 - A Very Mario Christmas.mp4
 › Recording — Ctrl+C stops it and saves what has been recorded.
 
-› Advert running — leaving it out.
-› Back to the broadcast after 00:00:30 of adverts.
-  ● REC   00:00:42   7.3 MB   272.0 KB/s   adverts left out 00:00:30
+  ● REC   00:01:06   7.7 MB   147.4 KB/s
 ```
 
 and after Ctrl+C:
 
 ```
 › Stopped.
-› Combining 00:00:42 of recording…
-✓ Saved ~/Videos/tfue - 2026-12-23 - Jail Time 539 Years.mp4 (6.9 MB, 00:00:41)
-› Left out 00:00:30 of adverts.
+› Combining 00:01:06 of recording…
+✓ Saved ~/Videos/moonmoon - 2026-12-26 - A Very Mario Christmas.mp4 (7.1 MB, 00:01:05)
 ```
 
 - **It starts about half a minute back.** A live playlist holds the last
   twenty to thirty seconds, and all of it is taken on the first look.
 - **Twitch adverts are left out.** Twitch splices them into the same playlist
   as the broadcast; each advert segment is recognised (by its title, and by the
-  date ranges Twitch marks adverts with) and skipped. Without an account every
-  viewer gets a preroll, so a Twitch recording usually begins with a message
-  that one is being left out. Kick has not been seen to insert any.
+  date ranges Twitch marks adverts with) and skipped, and a message says so.
+  The broadcast underneath an advert is not sent, so that stretch is lost. It
+  should be rare: the stream is asked for the way Twitch's pop-out player asks,
+  which was given no adverts where the channel page got one before the stream
+  and more during it. Kick has not been seen to insert any.
 - **The length is unknown while it runs**, so instead of a bar and an ETA the
   display shows how much has been recorded, its size and the rate. Combining
   the recording afterwards does get a bar and an ETA: by then the length is

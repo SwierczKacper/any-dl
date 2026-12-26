@@ -294,8 +294,10 @@ test('getLive returns null for an offline channel and a playlist for a live one'
 				streamPlaybackAccessToken: TOKEN,
 			},
 		}),
-		async () => {
+		async (calls) => {
 			const live = await twitch.getLive('somechannel');
+			// As "site" an anonymous viewer gets a preroll instead of the broadcast.
+			assert.match(gqlBody(calls[0]).query, /streamPlaybackAccessToken\([^)]*playerType: "popout"/);
 			assert.equal(live.kind, 'live');
 			assert.equal(live.id, '77');
 			assert.match(live.masterUrl, /^https:\/\/usher\.ttvnw\.net\/api\/channel\/hls\/somechannel\.m3u8\?/);

@@ -9,6 +9,11 @@
   connection is fetched afterwards rather than missing. A channel that keeps no
   VODs, or keeps them for subscribers, has nothing to read: recording then
   begins now, with a warning. Without the option `--live` works as before.
+- **A Twitch recording no longer begins with half a minute of advert left out.**
+  The stream is now asked for the way Twitch's own pop-out player does, which
+  was given no advert where the channel page got one, so what was on during it
+  is in the recording. Qualities are the same. An advert that does appear is
+  still recognised and left out.
 
 ## 4.13.1
 

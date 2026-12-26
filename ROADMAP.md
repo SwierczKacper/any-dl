@@ -112,6 +112,16 @@ wonder should not have to measure it again.
   where round trips rather than bandwidth are the limit. What actually justified
   fetching segments here was resuming, retrying a single piece, and `--from` no
   longer reading through everything before it.
+- **Twitch's adverts depend on which player asks.** Measured in December 2026
+  for an anonymous viewer on nine large channels, the second round with the
+  order of the requests rotated to rule out a limit per viewer. Asked for as `site`,
+  the channel page, a stream began with an advert 11 times out of 17; as
+  `popout`, `embed`, `frontpage` or `mobile_web`, 0 out of 11 each, also between
+  two `site` requests that both got one. `picture-by-picture` had none either
+  but stops at 360p. Over ten minutes on six channels `site` was given 198
+  seconds of adverts on three of them and `popout` none. The qualities are
+  identical, so `--live` asks as `popout`. The filter stays: this is what was
+  seen, not something Twitch promises.
 - **Where a running broadcast can be read from its first second.** Measured in
   December 2026 for `--from-start`. Kick: the `dvr` list in the playback answer,
   present on 24 of 24 running broadcasts of every size, starts 2 to 6 seconds
@@ -171,9 +181,6 @@ before it becomes anything more than a line in this section.
   and exits; staying on to record the next one into its own file would make it
   something left running for days. How the files and the exit code would work
   needs thinking through first.
-- **Avoiding Twitch's preroll.** Every anonymous viewer gets one, so a Twitch
-  recording begins with half a minute of advert left out. Other player types in
-  the token request are said to be served without one; not yet tried.
 - **More from `--output-template`.** Three things it does not do yet, each
   worth a look rather than agreed: a default pattern kept in the environment
   the way `ANY_DL_DIR` keeps a directory, so it need not be typed every time;

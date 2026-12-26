@@ -143,6 +143,15 @@ const MEDIA_FIELDS = `id title lengthSeconds publishedAt viewCount owner { login
 
 const TOKEN_PARAMS = `params: { platform: "web", playerBackend: "mediaplayer", playerType: "site" }`;
 
+/**
+ * For a live stream the token is asked for as Twitch's pop-out player does. An
+ * anonymous viewer of the channel page usually gets a preroll advert in place
+ * of the first half minute; one of the pop-out player was given none, on the
+ * same channels at the same time, with the same qualities. Adverts later on
+ * are still possible, and live.js leaves them out as before.
+ */
+const LIVE_TOKEN_PARAMS = TOKEN_PARAMS.replace('"site"', '"popout"');
+
 function normalizeVod(video, channelFallback) {
 	return {
 		kind: 'vod',
@@ -735,7 +744,7 @@ export async function getLive(channel) {
 				login
 				stream { id title createdAt viewersCount game { name } }
 			}
-			streamPlaybackAccessToken(channelName: $login, ${TOKEN_PARAMS}) { value signature }
+			streamPlaybackAccessToken(channelName: $login, ${LIVE_TOKEN_PARAMS}) { value signature }
 		}`,
 		{ login: channel }
 	);
