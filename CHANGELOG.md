@@ -7,6 +7,10 @@
   bash, zsh and fish ones do: options and their values, quality names, sites,
   and the channels used before. The README says which line to add to your
   profile.
+- **On Windows, `--split` waits when its `.parts.json` is briefly held by
+  another program**, an antivirus scanner most often. Windows refuses to
+  replace a file someone has open, which ended the run; the save is now tried
+  again for up to a second and a half.
 
 ## 4.11.1
 

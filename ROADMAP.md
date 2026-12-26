@@ -173,12 +173,6 @@ before it becomes anything more than a line in this section.
   behind when a field in the middle of a name comes out empty, which today
   leaves "channel - - title" for a video with no date.
 
-- **Retrying the register's rename on Windows.** The `.parts.json` register is
-  written to a temporary file and renamed over the old one. Windows refuses
-  that rename with `EPERM` while another program, an antivirus scanner most
-  often, has the old file open. Not seen in testing; a short retry, as other
-  Node tools do, would cover it if it turns up.
-
 ## Maintenance
 
 - Regenerate the sample output in the README whenever the display changes; it

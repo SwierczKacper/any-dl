@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -19,6 +19,7 @@ import {
 	registryPartFilename,
 	registryPath,
 	registrySignature,
+	renameOver,
 	replanNotice,
 	replanRemaining,
 	saveRegistry,
@@ -602,4 +603,51 @@ test('a plan longer than the range is described by what it actually cuts', () =>
 		'Re-cut the 4 parts still to come into 1 of about 00:40:00 (part 3); parts 1-2 are unchanged.'
 	);
 	assert.equal(planHeadline(after), '3 parts, 2 already done; the rest about 00:40:00 each.');
+});
+
+/** A rename that fails with each code in turn before it works, and what was waited. */
+function flakyRename(...codes) {
+	const waits = [];
+	let calls = 0;
+	return {
+		waits,
+		calls: () => calls,
+		wait: async (ms) => void waits.push(ms),
+		renameFile: async (from, to) => {
+			calls += 1;
+			const code = codes.shift();
+			if (code) throw Object.assign(new Error(`${code}: rename`), { code });
+			await rename(from, to);
+		},
+	};
+}
+
+test('on Windows the register is saved once whatever held the old one lets go', async () => {
+	const directory = await mkdtemp(join(tmpdir(), 'any-dl-parts-'));
+	try {
+		const path = join(directory, 'stream.parts.json');
+		await saveRegistry(path, { version: 1, signature: 's', parts: [{ index: 1, from: 0, to: 5, done: false }] });
+		const flaky = flakyRename('EPERM', 'EACCES', 'EBUSY');
+		await saveRegistry(path, { version: 1, signature: 's', parts: [{ index: 1, from: 0, to: 5, done: true }] }, { platform: 'win32', ...flaky });
+		assert.equal((await loadRegistry(path, 's')).parts[0].done, true);
+		assert.deepEqual(await readdir(directory), ['stream.parts.json']);
+		assert.deepEqual(flaky.waits, [50, 100, 200]);
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test('a rename is given up on in the end, and at once where waiting cannot help', async () => {
+	const held = flakyRename(...Array(20).fill('EPERM'));
+	await assert.rejects(renameOver('a', 'b', { platform: 'win32', ...held }), { code: 'EPERM' });
+	assert.equal(held.calls(), 6);
+	assert.ok(held.waits.reduce((sum, ms) => sum + ms, 0) < 2000);
+
+	const full = flakyRename('ENOSPC');
+	await assert.rejects(renameOver('a', 'b', { platform: 'win32', ...full }), { code: 'ENOSPC' });
+	assert.equal(full.calls(), 1);
+
+	const denied = flakyRename('EPERM');
+	await assert.rejects(renameOver('a', 'b', { platform: 'linux', ...denied }), { code: 'EPERM' });
+	assert.equal(denied.calls(), 1);
 });
