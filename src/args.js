@@ -61,6 +61,35 @@ const ALIASES = Object.fromEntries(
 	OPTIONS.filter((option) => option.short).map((option) => [option.short, option.name])
 );
 
+/**
+ * Take apart short options written as one word, the way getopt reads them:
+ * "-q720" is "-q 720" and "-lq720" is "-l -q 720". The first one that takes a
+ * value takes all that follows it, so "-dvideos" is a folder, never flags.
+ *
+ * A long option typed with one dash would pass for that: "-dir x" would save
+ * into a folder named "ir". Each of those is refused by name instead, and so is
+ * "-q=720", which getopt reads as the value "=720".
+ */
+function splitShort(word) {
+	const unknown = (hint = 'Run any-dl --help to see the available options.') => new UserFacingError(`Unknown option: ${word}`, hint);
+	const long = `-${word.split('=')[0]}`;
+	if (OPTIONS.some((option) => option.name === long)) throw unknown(`Long options take two dashes: ${long}.`);
+
+	const parts = [];
+	for (let at = 1; at < word.length; at += 1) {
+		const short = `-${word[at]}`;
+		const name = ALIASES[short];
+		if (!name) throw unknown();
+		parts.push(short);
+		if (FLAGS.has(name)) continue;
+		const value = word.slice(at + 1);
+		if (value.startsWith('=')) throw unknown(`Leave out the "=": ${short} ${value.slice(1) || '<value>'}, or ${name}${value}.`);
+		if (value) parts.push(value);
+		break;
+	}
+	return parts;
+}
+
 export const HELP_TEXT = `
 any-dl — download videos to MP4 in full quality, straight from the terminal
 
@@ -88,6 +117,9 @@ Targets
   <id>                                       a VOD by id
 
 Options
+  A short option can be followed directly by its value (-q720, -dvideos), and
+  ones without a value can be joined (-ly).
+
   -q, --quality <q>     best, worst, or an exact variant like 1080p60 / 720
                         (omit it and you get a picker showing sizes)
       --qualities       list the available qualities and sizes, then exit
@@ -188,7 +220,8 @@ you are responsible for respecting each site's Terms of Service and the rights
 of content creators. See the README for the full disclaimer.
 `.trim();
 
-export function parseArgs(argv) {
+export function parseArgs(words) {
+	const argv = [...words];
 	const options = {
 		target: null,
 		// Which site to use, when the target itself does not say. Set by
@@ -258,6 +291,13 @@ export function parseArgs(argv) {
 		if (!arg.startsWith('-')) {
 			positionals.push(arg);
 			continue;
+		}
+
+		// Support -kvalue and -abc. What it comes apart into takes its place, so a
+		// value split off is read by its option and never as an option itself.
+		if (/^-[^-]./s.test(arg)) {
+			argv.splice(i, 1, ...splitShort(arg));
+			arg = argv[i];
 		}
 
 		// Support --key=value.

@@ -196,9 +196,6 @@ before it becomes anything more than a line in this section.
 
 ## Known issues
 
-- **Completion accepts short options with the value attached, any-dl does not.**
-  The bash, zsh and fish scripts complete `-q72` or `-dDIR`, which the tool then
-  refuses as an unknown option. Either side could give way.
 - **A VOD split by chapter while the stream is still running starts over once it
   has grown.** A split by time carries on after its last finished part. By
   chapter, the last game may still have been going when its part was saved, and

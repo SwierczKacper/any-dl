@@ -14,6 +14,10 @@
   as they are and new ones follow, from exactly where the last one ended. This
   is for a split by time without `--to`, begun with this version; one by chapter
   still starts over.
+- **Short options can be written together with their value**, as in `-q720` or
+  `-dvideos`, and those without one joined, as in `-ly`. Tab completion already
+  offered the first form, which was then refused as an unknown option. A long
+  option typed with one dash (`-dir`) is still refused, now with a hint.
 
 ## 4.14.1
 

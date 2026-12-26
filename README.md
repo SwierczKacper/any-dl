@@ -416,6 +416,9 @@ export ANY_DL_PROVIDER=twitch
 
 ### Options
 
+A short option can be followed directly by its value (`-q720`, `-dvideos`), and
+ones without a value can be joined (`-ly`).
+
 | Option | Description |
 | --- | --- |
 | `-q, --quality <q>` | `best`, `worst`, or an exact variant: `1080p60`, `720p60`, `720`, … Omit it to pick from a list |

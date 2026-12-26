@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { parseArgs } from '../src/args.js';
+import { OPTIONS, parseArgs } from '../src/args.js';
 import { UserFacingError } from '../src/util.js';
 
 test('parseArgs defaults to the best quality and the current directory', () => {
@@ -216,4 +216,45 @@ test('--live refuses what only makes sense for a finished video', () => {
 	assert.throws(() => parseArgs(['--live', '-a', 'links.txt']), UserFacingError);
 	// What does apply to a recording is accepted.
 	assert.doesNotThrow(() => parseArgs(['x', '--live', '-q', '720p60', '--json', '--progress', 'json', '--faststart', '-y']));
+});
+
+test('parseArgs reads a short option with its value attached, and joined flags', () => {
+	assert.equal(parseArgs(['x', '-q720p60']).quality, '720p60');
+	assert.equal(parseArgs(['x', '-dmy videos']).dir, 'my videos');
+	assert.equal(parseArgs(['x', '-n5']).limit, 5);
+	assert.equal(parseArgs(['kick', '-a-']).batch, '-');
+	assert.equal(parseArgs(['-d-x', 'y']).dir, '-x');
+	assert.equal(parseArgs(['-oa=b', 'y']).output, 'a=b');
+
+	const joined = parseArgs(['-lyn3', 'x']);
+	assert.deepEqual([joined.list, joined.yes, joined.limit, joined.target], [true, true, 3, 'x']);
+	const apart = parseArgs(['-yq', '720', 'x']);
+	assert.deepEqual([apart.yes, apart.quality, apart.target], [true, '720', 'x']);
+
+	// What an option takes is a value, whatever it looks like.
+	assert.equal(parseArgs(['x', '-d', '-q720']).dir, '-q720');
+	assert.equal(parseArgs(['x', '-d-ly']).list, false);
+	const words = ['x', '-q720'];
+	parseArgs(words);
+	assert.deepEqual(words, ['x', '-q720'], 'the caller keeps its own list');
+});
+
+test('parseArgs stays clear about short options it does not know', () => {
+	assert.throws(() => parseArgs(['x', '-z']), /Unknown option: -z$/);
+	assert.throws(() => parseArgs(['x', '-z5']), /Unknown option: -z5$/);
+	assert.throws(() => parseArgs(['x', '-lz']), /Unknown option: -lz$/);
+	assert.throws(() => parseArgs(['x', '-']), /Unknown option: -$/);
+	assert.throws(() => parseArgs(['x', '-yq']), /Option -q needs a value/);
+	assert.throws(() => parseArgs(['x', '-nfive']), /--limit must be a positive integer/);
+	assert.throws(() => parseArgs(['x', '-q=720']), (error) => /Unknown option: -q=720/.test(error.message) && /-q 720, or --quality=720/.test(error.hint));
+	// Every long option with one dash, or "-dir x" would save into "ir".
+	for (const { name } of OPTIONS) {
+		for (const word of [name.slice(1), `${name.slice(1)}=x`]) {
+			assert.throws(
+				() => parseArgs(['x', word]),
+				(error) => error.message === `Unknown option: ${word}` && error.hint.includes(`two dashes: ${name}.`),
+				word
+			);
+		}
+	}
 });
