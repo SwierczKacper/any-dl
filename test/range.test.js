@@ -69,8 +69,8 @@ test('timeRange keeps --from and --to as they were', () => {
 	assert.deepEqual(timeRange(), { from: null, to: null });
 	assert.deepEqual(timeRange({ from: '10', to: '20' }), { from: 10, to: 20 });
 	assert.deepEqual(timeRange({ from: '10' }), { from: 10, to: null });
-	assert.throws(() => timeRange({ from: 'x' }), /--from is not a valid timecode: x/);
-	assert.throws(() => timeRange({ to: 'x' }), /--to is not a valid timecode: x/);
+	assert.throws(() => timeRange({ from: 'x' }), /--from is not a valid time: x/);
+	assert.throws(() => timeRange({ to: 'x' }), /--to is not a valid time: x/);
 	assert.throws(() => timeRange({ from: '20', to: '10' }), /later than --from/);
 	assert.throws(() => timeRange({ to: '10', length: '5s' }), /use one of them/);
 });
@@ -228,4 +228,12 @@ test('a register that keeps only some games is still a chapter plan', () => {
 	assert.equal(isChapterRegistry(registry(chapterSplitMode(['Warhammer 40,000: Space Marine 2']))), true);
 	assert.equal(isChapterRegistry(registry(null)), false);
 	assert.match(planHeadline(registry(chapterSplitMode(['exodus']))), /one per chapter/);
+});
+
+test('times with units work everywhere a timecode does, also joined as Twitch writes them', () => {
+	assert.deepEqual(timeRange({ from: '1h2m3s', to: '90m' }), { from: 3723, to: 5400 });
+	assert.deepEqual(timeRange({ from: '10h', length: '1h30m' }), { from: 36000, to: 41400 });
+	assert.equal(parseUnitDuration('0h5m0s'), 300);
+	assert.equal(parseUnitDuration('2m1.5s'), 121.5);
+	for (const wrong of ['1m2h', '1h2', 'h', '-5m', '1h 30m x']) assert.equal(parseUnitDuration(wrong), null, wrong);
 });

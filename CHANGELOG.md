@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **`--from` and `--to` take times with units**, `90m` or `1h2m3s`, besides
+  `01:02:03`. `--length` and `--split` already took the first; the second form,
+  which is how Twitch's links give a position, is new to them too.
+
 ## 4.17.0
 
 - **Each MP4 now says which stretch of the video it holds**, in its description:

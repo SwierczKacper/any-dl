@@ -269,15 +269,17 @@ export function parseTimecode(input) {
 /**
  * Parse a length written with a unit — "2h", "90m", "45min", "1.5 hours",
  * "30s" — into seconds, unrounded. Returns null for anything else, including a
- * bare number, whose unit would be a guess. `--split` and `--length` both read
- * their durations through this, so the two accept the same words.
+ * bare number, whose unit would be a guess. Units can follow one another from the
+ * largest down, "1h30m" or "1h2m3s", which is how Twitch's links give a
+ * position. Every option that takes a time reads it through this, so all of them
+ * accept the same words.
  */
 export function parseUnitDuration(input) {
 	if (input == null) return null;
-	const match = String(input)
-		.trim()
-		.toLowerCase()
-		.match(/^(\d+(?:\.\d+)?)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|seconds)$/);
+	const text = String(input).trim().toLowerCase();
+	const joined = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?$/.exec(text);
+	if (text && joined) return Number(joined[1] ?? 0) * 3600 + Number(joined[2] ?? 0) * 60 + Number(joined[3] ?? 0);
+	const match = text.match(/^(\d+(?:\.\d+)?)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|seconds)$/);
 	if (!match) return null;
 	const unit = match[2];
 	const factor = unit.startsWith('h') ? 3600 : unit.startsWith('m') ? 60 : 1;

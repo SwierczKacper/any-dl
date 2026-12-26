@@ -429,9 +429,9 @@ ones without a value can be joined (`-ly`).
 | `-d, --dir <dir>` | output directory (default: `$ANY_DL_DIR`, otherwise the current directory) |
 | `--channel-dir` | save into a per-channel subdirectory of the output directory |
 | `--provider <site>` | which site to use, when a link does not already say |
-| `--from <time>` | start at this position, e.g. `01:12:30` |
+| `--from <time>` | start at this position, e.g. `01:12:30`, or with units, `1h12m30s` or `72m` |
 | `--to <time>` | stop at this position |
-| `--length <time>` | stop this long after `--from` (or after the start), instead of `--to`: `90s`, `15m`, `1.5h`, or a timecode such as `00:01:30` |
+| `--length <time>` | stop this long after `--from` (or after the start), instead of `--to`: `90s`, `15m`, `1h30m`, `1.5h`, or a timecode such as `00:01:30` |
 | `--chapter <name>` | only the chapter (Twitch: the game) whose title contains `name`, ignoring case; with `--split chapters` it can be repeated, keeping a file per matching game — see the [FAQ](#faq) |
 | `--clips` | work on the channel's clips instead of its VODs |
 | `-l, --list` | print the channel's VODs/clips and exit |
@@ -1870,7 +1870,7 @@ npm run smoke
 
 It reads the live API, resolves a VOD from whichever of a handful of channels
 answers first, and copies about 12 seconds of the *lowest* quality before
-deleting it. That is what catches an API move or a new id scheme. It runs weekly
+deleting it. That is what catches an API move or a new id scheme. It runs daily
 in CI and can be triggered by hand, but is deliberately **not** attached to pull
 requests — both sites are third parties, and their downtime should not block work
 here.
