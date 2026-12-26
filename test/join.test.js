@@ -436,7 +436,7 @@ test('a cut open at one end', T, async () => {
 	}
 });
 
-test('a stopped cut resumes; another range starts over', T, async () => {
+test('a stopped cut resumes, and another range leaves it alone', T, async () => {
 	// Fragments larger than a piece, so that there is something to resume from.
 	const picture = inFragments({ size: PIECE_BYTES + 5000 });
 	const head = fragmentIndex(picture).headerBytes;
@@ -471,9 +471,25 @@ test('a stopped cut resumes; another range starts over', T, async () => {
 		site.clear('/v.mp4');
 		before = site.log.length;
 		assert.equal((await start(undefined, { from: 31, to: 39 })).status, 'saved');
-		assert.match(said(), /of another quality or range/);
+		assert.match(said(), /Kept: an unfinished download of 00:00:11 → 00:00:19/);
 		assert.ok(asked().includes(`/v.mp4 bytes=0-${head - 1}`));
-		assert.deepEqual(files(), [OUTPUT]);
+		assert.deepEqual(files(), ['', ...WORKING].map((end) => OUTPUT + end));
+
+		// As a version that did not note the range left it: one more range finds
+		// out from the pieces that it is not its own.
+		for (const end of ['.part.state', '.sound.part.state']) {
+			const { range, quality, ...old } = JSON.parse(readFileSync(output + end, 'utf8'));
+			assert.deepEqual([range, quality], ['11-19', '1080p-vp9']);
+			writeFileSync(output + end, JSON.stringify(old));
+		}
+		assert.equal((await start(undefined, { from: 51, to: 59 })).status, 'saved');
+		assert.equal(said().match(/Kept: an unfinished download of another range or quality/g).length, 1);
+		assert.doesNotMatch(said(), /starting over/);
+
+		before = site.log.length;
+		assert.equal((await start(undefined, { from: 11, to: 19 })).status, 'saved');
+		assert.ok(!asked().includes(`/v.mp4 bytes=${first}-${first + PIECE_BYTES - 1}`));
+		assert.deepEqual(files(), ['', ' (2)', ' (3)'].map((n) => `${STEM}${n}.mp4`).sort());
 	}, { picture, sound: CUTTABLE.sound });
 });
 
@@ -482,6 +498,27 @@ test('a stopped cut resumes; another range starts over', T, async () => {
 const STEM = OUTPUT.replace(/\.mp4$/, '');
 const partName = (n) => `${STEM} - part 0${n}.mp4`;
 const WORKING = ['.part', '.part.state', '.sound.part', '.sound.part.state'];
+
+test('a cut keeps an unfinished whole of a size with its sound apart, which then resumes', T, async () => {
+	await withDownload(async ({ start, site, output, files }) => {
+		const size = ['-q', '1080p-vp9', '--connections', '1'];
+		site.fault('/v.mp4', {}, {}, {}, { stallAfter: 1000 });
+		await stopAt(site, '/v.mp4', 4, () => start(size));
+		site.clear('/v.mp4');
+		const before = ['.part', '.sound.part'].map((end) => readFileSync(output + end));
+
+		process.env.FAKE_FFMPEG_TRACKS = '8,8';
+		assert.equal((await start(size, { from: 11, to: 19 })).status, 'saved');
+		assert.deepEqual(['.part', '.sound.part'].map((end) => readFileSync(output + end)), before);
+
+		delete process.env.FAKE_FFMPEG_TRACKS;
+		const asked = site.log.length;
+		assert.equal((await start(size)).status, 'saved');
+		const ranges = site.log.slice(asked).map(({ path, range }) => `${path} ${range}`);
+		assert.ok(!ranges.includes(`/v.mp4 bytes=0-${PIECE_BYTES - 1}`), 'the first piece is not fetched again');
+		assert.deepEqual(files(), [`${STEM} (2).mp4`, OUTPUT]);
+	}, LARGE);
+});
 
 test('--split cuts both files for each part, and a re-run fetches nothing', T, async () => {
 	await withDownload(async ({ start, site, dir, files, inputs }) => {

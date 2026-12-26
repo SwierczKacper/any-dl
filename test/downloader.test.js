@@ -289,7 +289,7 @@ test('downloadSegments keeps the record of a finished fetch, so a run stopped wh
 
 			const again = await downloadSegments({ segments, target, concurrency: 2 });
 			assert.equal(requests, 3, 'nothing fetched the second time');
-			assert.deepEqual(again, { bytes: 192, seconds: 30, completed: 3, interrupted: false, resumedFrom: 3 });
+			assert.deepEqual(again, { bytes: 192, seconds: 30, completed: 3, interrupted: false, resumedFrom: 3, target });
 			assert.equal((await stat(target)).size, 192);
 		}
 	);
@@ -683,7 +683,7 @@ test('downloadSegments has nothing to fetch when the record covers every segment
 		await writeFile(`${target}.state`, JSON.stringify({ version: 2, signature: '3:30:/0.ts', offsets: [64, 128, 192] }));
 
 		const result = await downloadSegments({ segments: makeSegments(base, 3), target });
-		assert.deepEqual(result, { bytes: 192, seconds: 30, completed: 3, interrupted: false, resumedFrom: 3 });
+		assert.deepEqual(result, { bytes: 192, seconds: 30, completed: 3, interrupted: false, resumedFrom: 3, target });
 		assert.equal(requests.length, 0);
 	});
 });

@@ -38,12 +38,13 @@ const bodyFor = (index) => Buffer.alloc(64, String(index % 10));
 const wholeVideo = () => Buffer.concat(Array.from({ length: SEGMENTS }, (_, i) => bodyFor(i)));
 
 const MASTER = ['#EXTM3U', '#EXT-X-STREAM-INF:BANDWIDTH=51200,RESOLUTION=640x360,FRAME-RATE=30.000', 'media.m3u8', ''].join('\n');
-const mediaPlaylist = (length) => [
+// `packed`: every piece a range of one file, as Kick serves its clips.
+const mediaPlaylist = (length, packed = false) => [
 	'#EXTM3U',
 	'#EXT-X-VERSION:3',
 	'#EXT-X-TARGETDURATION:10',
 	'#EXT-X-MEDIA-SEQUENCE:0',
-	...Array.from({ length }, (_, i) => `#EXTINF:10.000,\n${i}.ts`),
+	...Array.from({ length }, (_, i) => (packed ? `#EXT-X-BYTERANGE:64@${i * 64}\n#EXTINF:10.000,\n0.ts` : `#EXTINF:10.000,\n${i}.ts`)),
 	'#EXT-X-ENDLIST',
 	'',
 ].join('\n');
@@ -78,7 +79,7 @@ async function withSite(run) {
 	const server = createServer((request, response) => {
 		requests.push(request.url);
 		if (request.url === '/master.m3u8') return response.end(MASTER);
-		if (request.url === '/media.m3u8') return response.end(mediaPlaylist(site.length));
+		if (request.url === '/media.m3u8') return response.end(mediaPlaylist(site.length, site.packed));
 		if (request.url === '/clip.mp4') return response.end('clip');
 		const index = Number(/^\/(\d+)\.ts$/.exec(request.url)?.[1]);
 		if (!Number.isInteger(index)) {
@@ -904,5 +905,415 @@ test('a range asked for with --to stays finished when the video grows', { skip: 
 		site.requests.length = 0;
 		assert.equal((await downloadMedia(vod(site.base), provider, options, { from: null, to: 40 })).file, join(site.dir, `${STEM}.mp4`));
 		assert.deepEqual(site.segmentRequests(), []);
+	});
+});
+
+// --- a cut beside an unfinished whole, and the other way round ----------------
+
+const WHOLE = { from: null, to: null };
+const SECOND = OUTPUT.replace('.mp4', ' (2).mp4');
+
+/** Ctrl+C a run for `asked` once it waits for segment `index`, everything before it being in. */
+async function stopRange(site, index, asked, options = site.options(), { media = vod(site.base), from = provider } = {}) {
+	const reached = site.hold(index);
+	const listeners = process.listeners('SIGINT');
+	const pending = downloadMedia(media, from, options, asked);
+	await reached;
+	await new Promise((resolve) => setTimeout(resolve, 100));
+	pressCtrlC(listeners);
+	const result = await pending;
+	site.release(index);
+	site.requests.length = 0;
+	assert.equal(result.code, 130);
+}
+
+/** The partial files by name, each with the numbers of the segments it holds. */
+const partials = (site) =>
+	Object.fromEntries(
+		site
+			.files()
+			.filter((name) => name.endsWith('.part'))
+			.map((name) => [name, readFileSync(join(site.dir, name), 'utf8').replace(/(.)\1{63}/g, '$1')])
+	);
+
+test('a cut leaves the interrupted whole alone, and the whole resumes afterwards', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		await stopRange(site, 3, WHOLE);
+		assert.deepEqual(partials(site), { [`${OUTPUT}.part`]: '012' });
+
+		const cut = await downloadMedia(vod(site.base), provider, site.options(), { from: 20, to: 40 });
+		assert.equal(cut.file, join(site.dir, OUTPUT), 'the MP4 is named as ever');
+		assert.deepEqual(site.files(), [OUTPUT, `${OUTPUT}.part`, `${OUTPUT}.part.state`]);
+		assert.deepEqual(partials(site), { [`${OUTPUT}.part`]: '012' });
+
+		site.requests.length = 0;
+		const whole = await downloadMedia(vod(site.base), provider, site.options(), WHOLE);
+		assert.equal(whole.file, join(site.dir, SECOND));
+		assert.deepEqual(site.segmentRequests(), ['/3.ts', '/4.ts', '/5.ts']);
+		assert.deepEqual(readFileSync(whole.file), wholeVideo());
+		assert.deepEqual(site.files(), [SECOND, OUTPUT], 'no working file is left');
+	});
+});
+
+/** What a run says, and its result. */
+async function listening(run) {
+	const quiet = process.stderr.write;
+	let said = '';
+	process.stderr.write = (text) => {
+		said += text;
+		return true;
+	};
+	try {
+		return { result: await run(), said };
+	} finally {
+		process.stderr.write = quiet;
+	}
+}
+
+/** Make a partial's record what version 4.22.0 and earlier wrote. */
+function ageRecord(site, name) {
+	const path = join(site.dir, `${name}.state`);
+	const { range, quality, ...old } = readJsonFile(path);
+	assert.ok(range && quality);
+	writeFileSync(path, JSON.stringify(old));
+}
+
+test('a whole leaves an interrupted cut alone, and so does another cut; each resumes, with what is kept named', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const start = (asked) => listening(() => downloadMedia(vod(site.base), provider, site.options(), asked));
+		await stopRange(site, 2, { from: 10, to: 40 });
+		await stopRange(site, 4, { from: 30, to: null });
+		await stopRange(site, 1, WHOLE);
+		const all = { [`${OUTPUT}.part`]: '1', [`${OUTPUT}.2.part`]: '3', [`${OUTPUT}.3.part`]: '0' };
+		assert.deepEqual(partials(site), all);
+
+		const other = await start({ from: 0, to: 20 });
+		assert.equal(other.result.code, 0);
+		assert.deepEqual(partials(site), all, 'a cut that finishes takes nothing with it');
+		assert.match(other.said, /Kept: an unfinished download of 00:00:10 → 00:00:40 \(64 B\) in tester - 2026-12-01 - Pipeline\.mp4\.part\. Run it again to finish it, or delete the file\./);
+		assert.match(other.said, /of 00:00:30 → the end \(64 B\) in .*\.mp4\.2\.part\./);
+		assert.match(other.said, /of the whole video \(64 B\) in .*\.mp4\.3\.part\./);
+		rmSync(other.result.file);
+
+		for (const [asked, wanted, left] of [
+			[{ from: 30, to: null }, ['/4.ts', '/5.ts'], 2],
+			[WHOLE, ['/1.ts', '/2.ts', '/3.ts', '/4.ts', '/5.ts'], 1],
+			[{ from: 10, to: 40 }, ['/2.ts', '/3.ts'], 0],
+		]) {
+			site.requests.length = 0;
+			const { result, said } = await start(asked);
+			assert.equal(result.code, 0);
+			assert.deepEqual(site.segmentRequests(), wanted);
+			assert.equal(said.match(/Kept:/g)?.length ?? 0, left);
+		}
+		assert.deepEqual(site.files().filter((name) => !name.endsWith('.mp4')), []);
+	});
+});
+
+test('partials of earlier versions resume under the name they have, whole and cut alike', { skip: SKIP }, async () => {
+	for (const [asked, stopAt, rest] of [
+		[WHOLE, 3, ['/3.ts', '/4.ts', '/5.ts']],
+		[{ from: 10, to: 40 }, 2, ['/2.ts', '/3.ts']],
+	]) {
+		await withSite(async (site) => {
+			await stopRange(site, stopAt, asked);
+			ageRecord(site, `${OUTPUT}.part`);
+			const { result, said } = await listening(() => downloadMedia(vod(site.base), provider, site.options(), asked));
+			assert.equal(result.code, 0);
+			assert.deepEqual(site.segmentRequests(), rest);
+			assert.doesNotMatch(said, /Kept:/);
+			assert.deepEqual(site.files(), [OUTPUT]);
+		});
+	}
+});
+
+test('a partial of an earlier version is not started over by another range either', { skip: SKIP }, async () => {
+	const cut = { from: 10, to: 40 };
+	for (const [first, stopAt, second, rest] of [
+		[WHOLE, 3, cut, ['/3.ts', '/4.ts', '/5.ts']],
+		[cut, 2, WHOLE, ['/2.ts', '/3.ts']],
+		[cut, 2, { from: 20, to: 50 }, ['/2.ts', '/3.ts']],
+	]) {
+		await withSite(async (site) => {
+			await stopRange(site, stopAt, first);
+			ageRecord(site, `${OUTPUT}.part`);
+			const before = partials(site);
+
+			// Its record does not say what it is of, so the one that is stopped here
+			// is told apart by its pieces, and the next run by its own record.
+			await stopRange(site, 3, second);
+			assert.deepEqual(partials(site)[`${OUTPUT}.part`], before[`${OUTPUT}.part`]);
+			const { result, said } = await listening(() => downloadMedia(vod(site.base), provider, site.options(), second));
+			assert.equal(result.code, 0);
+			assert.ok(!site.segmentRequests().includes('/2.ts'), 'the second one resumed');
+			assert.match(said, /Kept: an unfinished download of another range or quality of it/);
+			assert.deepEqual(partials(site), before);
+
+			site.requests.length = 0;
+			assert.equal((await downloadMedia(vod(site.base), provider, site.options(), first)).code, 0);
+			assert.deepEqual(site.segmentRequests(), rest);
+			assert.deepEqual(site.files(), [SECOND, OUTPUT]);
+		});
+	}
+});
+
+test('the first run that finds an earlier version\'s partial is of something else says that it is kept', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		await stopRange(site, 3, WHOLE);
+		ageRecord(site, `${OUTPUT}.part`);
+		const { result, said } = await listening(() => downloadMedia(vod(site.base), provider, site.options(), { from: 20, to: 40 }));
+		assert.equal(result.code, 0);
+		assert.equal(said.match(/Kept: an unfinished download/g)?.length, 1);
+		assert.deepEqual(partials(site), { [`${OUTPUT}.part`]: '012' });
+	});
+});
+
+test('an interrupted whole carries on when the video has grown, but for the last piece it then had', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		site.length = 5;
+		await stopRange(site, 2, WHOLE);
+		site.length = 6;
+		const { result, said } = await listening(() => downloadMedia(vod(site.base), provider, site.options(), WHOLE));
+		assert.equal(result.code, 0);
+		assert.deepEqual(site.segmentRequests(), ['/2.ts', '/3.ts', '/4.ts', '/5.ts']);
+		assert.deepEqual(readFileSync(join(site.dir, OUTPUT)), wholeVideo());
+		assert.doesNotMatch(said, /Kept:/);
+		assert.deepEqual(site.files(), [OUTPUT]);
+	});
+});
+
+test('--from 0 of a stream is the whole of it and carries on its partial', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		await stopRange(site, 3, WHOLE);
+		assert.equal((await downloadMedia(vod(site.base), provider, site.options(), { from: 0, to: null })).code, 0);
+		assert.deepEqual(site.segmentRequests(), ['/3.ts', '/4.ts', '/5.ts']);
+		assert.deepEqual(site.files(), [OUTPUT]);
+	});
+});
+
+test('a --live recording that was not finished is kept beside a download of the same name', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		writeFileSync(join(site.dir, `${OUTPUT}.part`), 'recorded');
+		writeFileSync(join(site.dir, `${OUTPUT}.part.live`), '{"version":1}');
+		await stopRange(site, 3, WHOLE);
+		const { result, said } = await listening(() => downloadMedia(vod(site.base), provider, site.options(), WHOLE));
+		assert.equal(result.file, join(site.dir, OUTPUT));
+		assert.deepEqual(site.segmentRequests(), ['/3.ts', '/4.ts', '/5.ts']);
+		assert.match(said, /Kept: an unfinished --live recording \(8 B\) in /);
+		assert.deepEqual(site.files(), [OUTPUT, `${OUTPUT}.part`, `${OUTPUT}.part.live`]);
+		assert.equal(readFileSync(join(site.dir, `${OUTPUT}.part`), 'utf8'), 'recorded');
+	});
+});
+
+test('a batch fetching whole videos resumes one although a cut was saved under its name since', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		// A real link, which is what a batch knows the item of a saved file by.
+		const media = { ...vod(site.base), id: '2345678901' };
+		const twitch = { key: 'twitch', label: 'Twitch', webUrl: () => 'https://www.twitch.tv/videos/2345678901' };
+		await stopRange(site, 3, WHOLE, site.options(), { media, from: twitch });
+		process.env.FAKE_FFMPEG_MODE = 'mp4';
+		process.env.FAKE_FFMPEG_SECONDS = '20';
+		assert.equal((await downloadMedia(media, twitch, site.options(), { from: 20, to: 40 })).code, 0);
+		delete process.env.FAKE_FFMPEG_MODE;
+		delete process.env.FAKE_FFMPEG_SECONDS;
+		site.requests.length = 0;
+		const batch = { index: 1, shouldStop: () => false, idIndex: { find: () => null } };
+		const result = await downloadMedia(media, twitch, site.options(), { ...WHOLE, batch });
+		assert.equal(result.status, 'saved');
+		assert.equal(result.file, join(site.dir, SECOND));
+		assert.deepEqual(site.segmentRequests(), ['/3.ts', '/4.ts', '/5.ts']);
+	});
+});
+
+test('another video with the same name keeps away from a cut stopped beside a whole', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		await stopRange(site, 3, WHOLE);
+		await stopRange(site, 3, { from: 20, to: 40 });
+		const whole = await downloadMedia(vod(site.base), provider, site.options(), WHOLE);
+		// Moved away once finished: only the cut's record says whose name this is.
+		rmSync(whole.file);
+		assert.deepEqual(site.files(), [`${OUTPUT}.2.part`, `${OUTPUT}.2.part.state`]);
+		const other = await downloadMedia({ ...vod(site.base), id: 'v2' }, provider, site.options(), WHOLE);
+		assert.equal(other.file, join(site.dir, `${SAME_NAME} [v2].mp4`));
+		assert.deepEqual(partials(site), { [`${OUTPUT}.2.part`]: '2' });
+	});
+});
+
+test('of two qualities of the whole stopped under different names, each is carried on by its own', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		await stopRange(site, 3, WHOLE);
+		// As if that had been 720p, with a cut saved since.
+		const record = join(site.dir, `${OUTPUT}.part.state`);
+		writeFileSync(record, JSON.stringify({ ...readJsonFile(record), quality: '720p' }));
+		writeFileSync(join(site.dir, OUTPUT), 'a cut');
+		await stopRange(site, 2, WHOLE);
+		assert.deepEqual(partials(site), { [`${OUTPUT}.part`]: '012', [`${SECOND}.part`]: '01' });
+		const { result, said } = await listening(() => downloadMedia(vod(site.base), provider, site.options(), WHOLE));
+		assert.equal(result.code, 0);
+		assert.deepEqual(site.segmentRequests(), ['/2.ts', '/3.ts', '/4.ts', '/5.ts']);
+		assert.match(said, /Kept: an unfinished download of the whole video/);
+		assert.deepEqual(partials(site), { [`${OUTPUT}.part`]: '012' });
+	});
+});
+
+test('stepping aside never lands on a .part that is not ours', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		await stopRange(site, 3, WHOLE);
+		ageRecord(site, `${OUTPUT}.part`);
+		writeFileSync(join(site.dir, OUTPUT), 'a cut');
+		writeFileSync(join(site.dir, `${SECOND}.part`), 'left by another program');
+		assert.equal((await downloadMedia(vod(site.base), provider, site.options(), { from: 20, to: 40 })).code, 0);
+		assert.deepEqual(partials(site), { [`${OUTPUT}.part`]: '012', [`${SECOND}.part`]: 'left by another program' });
+	});
+});
+
+test('--split neither uses nor touches what was stopped of the same video', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		await stopRange(site, 3, WHOLE);
+		await stopRange(site, 3, { from: 20, to: 40 });
+		const before = partials(site);
+		assert.equal((await downloadMedia(vod(site.base), provider, site.options('--split', '20s'), WHOLE)).code, 0);
+		assert.deepEqual(partials(site), before);
+	});
+});
+
+test('a partial under a " (2)" another run is writing to is not picked up', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		await stopRange(site, 3, WHOLE, site.options('-o', SECOND));
+		// The parent of this process is alive and not this process.
+		writeFileSync(join(site.dir, `${SECOND}.lock`), JSON.stringify({ pid: process.ppid }));
+		assert.equal((await downloadMedia(vod(site.base), provider, site.options(), WHOLE)).code, 0);
+		assert.equal(site.segmentRequests().length, SEGMENTS);
+		assert.deepEqual(partials(site), { [`${SECOND}.part`]: '012' });
+	});
+});
+
+test('an interrupted range carries on when the video has grown', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		site.length = 5;
+		await stopRange(site, 2, { from: 0, to: 40 });
+		site.length = 6;
+		const result = await downloadMedia(vod(site.base), provider, site.options(), { from: 0, to: 40 });
+		assert.equal(result.code, 0);
+		assert.deepEqual(site.segmentRequests(), ['/2.ts', '/3.ts']);
+	});
+});
+
+test('a whole clip is held to its own length, not to the slack a cut is given', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const clip = { ...singleFile(site.base, 30), kind: 'clip' };
+		process.env.FAKE_FFMPEG_SECONDS = '18';
+		await assert.rejects(downloadMedia(clip, provider, site.options(), WHOLE), /00:00:18 of video out of 00:00:30/);
+		assert.deepEqual(site.files(), []);
+		process.env.FAKE_FFMPEG_SECONDS = '29.2';
+		assert.equal((await downloadMedia(clip, provider, site.options(), WHOLE)).code, 0);
+	});
+});
+
+test('a clip stopped in a batch leaves nothing a later batch would take for it', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		process.env.FAKE_FFMPEG_MODE = 'hang';
+		const clip = { ...singleFile(site.base, 30), kind: 'clip' };
+		const batch = { index: 1, shouldStop: () => false, signal: null, idIndex: null, partIndex: null };
+		const run = downloadMedia(clip, provider, site.options(), { ...WHOLE, batch });
+		while (!site.files().includes(OUTPUT)) await new Promise((resolve) => setTimeout(resolve, 10));
+		process.emit('SIGINT');
+		assert.equal((await run).status, 'stopped');
+		assert.deepEqual(site.files(), []);
+	});
+});
+
+test('a file saved by another run after the name was settled is not written over', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		// The name is shown before the questions are asked; that is when the other
+		// run finishes here.
+		const quiet = process.stderr.write;
+		process.stderr.write = (text) => {
+			if (/File: /.test(text) && !existsSync(join(site.dir, OUTPUT))) writeFileSync(join(site.dir, OUTPUT), 'theirs');
+			return true;
+		};
+		let result;
+		try {
+			result = await downloadMedia(vod(site.base), provider, site.options(), WHOLE);
+		} finally {
+			process.stderr.write = quiet;
+		}
+		assert.equal(readFileSync(join(site.dir, OUTPUT), 'utf8'), 'theirs');
+		assert.equal(result.file, join(site.dir, OUTPUT.replace('.mp4', ' (2).mp4')));
+		assert.deepEqual(readFileSync(result.file), wholeVideo());
+	});
+});
+
+test('--split with a --to past the end stops at the end, and carries on if the video gets there', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const register = join(site.dir, `${STEM}.parts.json`);
+		const until = { from: null, to: 60 };
+		site.length = 4;
+		const shorter = { ...vod(site.base), durationSec: 40 };
+		assert.equal((await downloadMedia(shorter, provider, site.options('--split', '20s'), until)).code, 0);
+		assert.deepEqual(readJsonFile(register).parts.map((part) => [part.from, part.to, part.done]), [[0, 20, true], [20, 40, true]]);
+		assert.ok(readJsonFile(register).complete);
+
+		site.length = 8;
+		site.requests.length = 0;
+		assert.equal((await downloadMedia({ ...vod(site.base), durationSec: 80 }, provider, site.options('--split', '20s'), until)).code, 0);
+		assert.deepEqual(site.segmentRequests(), ['/4.ts', '/5.ts']);
+		assert.equal(readJsonFile(register).parts.at(-1).to, 60);
+	});
+});
+
+test('a register whose run was killed before it said complete is completed by the next', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const register = join(site.dir, `${STEM}.parts.json`);
+		const go = () => downloadMedia(vod(site.base), provider, site.options('--split', '30s'), WHOLE);
+		await go();
+		const { complete, ...rest } = readJsonFile(register);
+		assert.equal(complete, true);
+		writeFileSync(register, JSON.stringify(rest));
+		site.requests.length = 0;
+		assert.equal((await go()).code, 0);
+		assert.deepEqual(site.segmentRequests(), []);
+		assert.equal(readJsonFile(register).complete, true);
+	});
+});
+
+test('--wait outlasts a stream that cannot be opened just as the channel goes live', { skip: SKIP }, async () => {
+	const { waitForLive } = await import('../src/cli.js');
+	await withSite(async (site) => {
+		const waits = [];
+		const wait = async (ms) => void waits.push(ms / 1000);
+		const live = (path) => ({ kind: 'live', id: '9', channel: 'chan', masterUrl: `${site.base}${path}` });
+		const from = (...answers) => ({ ...provider, getLive: async () => (answers.length > 1 ? answers.shift() : answers[0]) });
+
+		const found = await waitForLive(from(null, live('/gone.m3u8'), live('/gone.m3u8'), live('/master.m3u8')), 'chan', { wait: true }, { wait });
+		assert.equal(found.variants.length, 1);
+		assert.equal(found.archive, null);
+		assert.deepEqual(waits, [60, 5, 5]);
+
+		// Already live when the command starts is no different; without --wait it is.
+		waits.length = 0;
+		assert.ok(await waitForLive(from(live('/gone.m3u8'), live('/master.m3u8')), 'chan', { wait: true }, { wait }));
+		assert.deepEqual(waits, [5]);
+		await assert.rejects(waitForLive(from(live('/gone.m3u8')), 'chan', { wait: false }, { wait }), /HTTP 404/);
+	});
+});
+
+test('a clip listed as longer than the site serves it is saved, and a hole in it is not', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		site.length = 4;
+		site.packed = true;
+		const clip = { ...vod(site.base), kind: 'clip', masterUrl: null, durationSec: 180, directUrl: `${site.base}/master.m3u8` };
+		process.env.FAKE_FFMPEG_SECONDS = '20';
+		await assert.rejects(downloadMedia(clip, provider, site.options(), WHOLE), /00:00:20 of video out of 00:03:00/);
+		assert.deepEqual(site.files(), []);
+
+		process.env.FAKE_FFMPEG_SECONDS = '39.9';
+		const { result, said } = await listening(() => downloadMedia(clip, provider, site.options(), WHOLE));
+		assert.equal(result.code, 0);
+		assert.match(said, /lists this as 00:03:00 but serves only 00:00:40/);
+
+		// The address may be the list of the pieces itself.
+		const direct = { ...clip, title: 'Direct', directUrl: `${site.base}/media.m3u8` };
+		assert.equal((await downloadMedia(direct, provider, site.options(), WHOLE)).code, 0);
 	});
 });

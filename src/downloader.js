@@ -140,6 +140,21 @@ function signatureOf(segments, totalSeconds) {
 }
 
 /**
+ * How many pieces the earlier playlist listed, when `recorded` is the signature of
+ * this same download from when the video was shorter, or null when it is not.
+ *
+ * A stream still running, or one the site had not finished listing, gains pieces
+ * at the end while the ones before stay as they are. A range then has the same
+ * pieces out of a longer video, and a download to the end has more of them.
+ */
+function grownFrom(recorded, signature) {
+	const read = (text) => /^(\d+):(\d+):(\/.*)$/s.exec(String(text ?? ''));
+	const [had, has] = [read(recorded), read(signature)];
+	if (!had || !has || had[3] !== has[3]) return null;
+	return Number(had[1]) <= Number(has[1]) && Number(had[2]) < Number(has[2]) ? Number(had[1]) : null;
+}
+
+/**
  * Fetch one segment, reporting bytes as they arrive rather than at the end.
  *
  * Segments are ten seconds of video each, so on a slow line one takes several
@@ -364,7 +379,9 @@ async function resumePoint(target, stateFile, signature, segments, format, heade
 		return null;
 	}
 
-	if (state?.version !== STATE_VERSION || state.signature !== signature) return null;
+	if (state?.version !== STATE_VERSION) return null;
+	const listed = state.signature === signature ? null : grownFrom(state.signature, signature);
+	if (state.signature !== signature && listed == null) return null;
 	// Records written before fragmented MP4 was supported carry no format, and
 	// were all MPEG-TS — so a TS download started by an older version resumes.
 	if ((state.format ?? FORMAT_TS) !== format) return null;
@@ -390,7 +407,10 @@ async function resumePoint(target, stateFile, signature, segments, format, heade
 	// half-written segment, whatever the record claims.
 	let completed = 0;
 	while (completed < state.offsets.length && state.offsets[completed] <= size) completed += 1;
-	if (completed === 0) return null;
+	// The last piece of a list that has grown may have been cut where the video
+	// ended at the time, so that one is fetched again.
+	if (listed != null && completed >= listed) completed = listed - 1;
+	if (completed <= 0) return null;
 
 	const bytes = state.offsets[completed - 1];
 	if (verify && !(await verify({ state, bytes }))) return null;
@@ -420,17 +440,25 @@ async function resumePoint(target, stateFile, signature, segments, format, heade
  * `file` is given when the segments are ranges of one finished file rather than
  * a playlist's (see single-file.js): `{ signature, etag, fetch, verify }`, what
  * identifies the file, how to fetch one of its ranges, and a last look at a
- * partial before it is extended. `onStart({ resumedFrom })` is called once it is
- * known where the fetching begins.
+ * partial before it is extended. `onStart({ resumedFrom, target })` is called once
+ * it is known where the fetching begins.
+ *
+ * `fallback` is a second path for when what is at `target` may be somebody else's
+ * unfinished download: unless it can be carried on it is left alone, and this one
+ * goes there. The result's `target` says which it was. `range` and `quality` go
+ * into the record, for working.js to tell partials of one video apart.
  */
 export async function downloadSegments({
 	segments,
-	target,
+	target: preferred,
+	fallback = null,
 	init = null,
 	concurrency = DEFAULT_CONCURRENCY,
 	totalSeconds = null,
 	resume = true,
 	owner = null,
+	range = null,
+	quality = null,
 	file = null,
 	onStart,
 	onProgress,
@@ -438,7 +466,8 @@ export async function downloadSegments({
 }) {
 	if (segments.length === 0) throw new UserFacingError('There are no segments to download.');
 
-	const stateFile = `${target}.state`;
+	let target = preferred;
+	let stateFile = `${target}.state`;
 	const signature = file?.signature ?? signatureOf(segments, totalSeconds ?? segments.reduce((total, s) => total + s.seconds, 0));
 	const wantedSeconds = segments.reduce((total, segment) => total + segment.seconds, 0);
 	const format = file ? FORMAT_FILE : init ? FORMAT_FMP4 : FORMAT_TS;
@@ -453,7 +482,7 @@ export async function downloadSegments({
 				// Stopped before anything was decided: whatever partial exists is left
 				// exactly as it was (an empty one is made so the caller can report it).
 				await writeFile(target, '', { flag: 'a' });
-				return { bytes: 0, seconds: 0, completed: 0, interrupted: true, resumedFrom: 0 };
+				return { bytes: 0, seconds: 0, completed: 0, interrupted: true, resumedFrom: 0, target };
 			}
 			throw new UserFacingError(
 				`Could not fetch the stream's initialisation segment: ${error.message}`,
@@ -466,10 +495,14 @@ export async function downloadSegments({
 	}
 
 	const resumed = resume ? await resumePoint(target, stateFile, signature, segments, format, header, file?.verify) : null;
+	if (!resumed && fallback) {
+		target = fallback;
+		stateFile = `${target}.state`;
+	}
 	if (!resumed) await rm(target, { force: true });
 
 	const startIndex = resumed?.completed ?? 0;
-	onStart?.({ resumedFrom: startIndex });
+	onStart?.({ resumedFrom: startIndex, target });
 	let bytes = resumed?.bytes ?? 0;
 	let seconds = resumed?.seconds ?? 0;
 	let completed = startIndex;
@@ -478,7 +511,7 @@ export async function downloadSegments({
 	const offsets = resumed?.offsets ?? [];
 
 	if (startIndex >= segments.length) {
-		return { bytes, seconds, completed, interrupted: false, resumedFrom: startIndex };
+		return { bytes, seconds, completed, interrupted: false, resumedFrom: startIndex, target };
 	}
 
 	const writeState = async () => {
@@ -488,6 +521,8 @@ export async function downloadSegments({
 		// The item the partial belongs to, so a different item that happens to
 		// have the same name goes elsewhere rather than discarding it.
 		if (owner) record.item = owner;
+		if (range) record.range = range;
+		if (quality) record.quality = quality;
 		// Renamed into place, so a crash or a full disk while it is written leaves
 		// the previous record rather than an empty file, which would throw away
 		// everything fetched. The name is no longer than the record's own, whose
@@ -636,7 +671,7 @@ export async function downloadSegments({
 
 	if (failure) throw failure;
 
-	return { bytes, seconds, completed, interrupted, resumedFrom: startIndex };
+	return { bytes, seconds, completed, interrupted, resumedFrom: startIndex, target };
 }
 
 /** Remove a partial download and its state — used once the remux has succeeded. */

@@ -118,3 +118,29 @@ test('two different outputs lock independently', async () => {
 		await rm(directory, { recursive: true, force: true });
 	}
 });
+
+test('a lock that is still being written is not taken for a leftover', async () => {
+	const directory = await scratch();
+	try {
+		const target = join(directory, 'stream.mp4');
+		await writeFile(`${target}.lock`, '');
+		// The parent is a process that is certainly running.
+		setTimeout(() => writeFile(`${target}.lock`, JSON.stringify({ pid: process.ppid })), 50);
+		await assert.rejects(() => acquireLock(target), /already writing to this file/);
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+test('a leftover lock with our own pid, as in a restarted container, is replaced', async () => {
+	const directory = await scratch();
+	try {
+		const target = join(directory, 'stream.mp4');
+		await writeFile(`${target}.lock`, JSON.stringify({ pid: process.pid }));
+		const lock = await acquireLock(target);
+		await assert.rejects(() => acquireLock(target), UserFacingError);
+		await lock.release();
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});

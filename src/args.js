@@ -172,7 +172,8 @@ Options
                         when there is none, recording begins now and says so
       --faststart       move the MP4 index to the front (extra pass, slow on big files)
       --connections <n> how many pieces to fetch at once, 1-16 (default: 8)
-                        an interrupted download resumes when you run it again
+                        an interrupted download resumes when you run it again,
+                        also after another --from/--to range of the same video
       --split <size>    save as several files instead of one: 2h, 10GB, auto
                         to fit the free disk, or chapters for a file per game
                         (Twitch). Stops when the disk fills up and continues

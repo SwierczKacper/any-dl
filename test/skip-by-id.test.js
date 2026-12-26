@@ -680,3 +680,17 @@ test(
 		}
 	})
 );
+
+test('a --live recording under the name counts for the VOD only when it is as long', () => {
+	const key = 'twitch:vod:2345678901';
+	const recording = { comment: 'https://www.twitch.tv/somechannel', title: 'T' };
+	const look = (files, wanted = { itemSec: 14_400 }) =>
+		copyByName('/v/a.mp4', key, wanted, { providers: PROVIDERS, readTags: (path) => files[path] ?? null, exists: (path) => path in files });
+
+	assert.equal(look({ '/v/a.mp4': { ...recording, durationSec: 60 } }), null);
+	assert.equal(look({ '/v/a.mp4': { ...recording, durationSec: 14_390 } }), '/v/a.mp4');
+	assert.equal(look({ '/v/a.mp4': { ...recording, durationSec: 14_390 } }, { from: 10, to: 20, itemSec: 14_400 }), null);
+	// The VOD fetched beside it is found on the next run.
+	const vodFile = { comment: 'https://www.twitch.tv/videos/2345678901', durationSec: 14_400 };
+	assert.equal(look({ '/v/a.mp4': { ...recording, durationSec: 60 }, '/v/a (2).mp4': vodFile }), '/v/a (2).mp4');
+});

@@ -209,9 +209,10 @@ export async function ownPartialBytes(target, owner, { anyFormat = false } = {})
  * file, does not say how long it is, or it is not an MP4 or not one that can be
  * taken apart for a cut) or 'taken' (`target` is
  * a file of someone else's). `onRestart` is called when an earlier partial turns
- * out to be of another file and is given up.
+ * out to be of another file and is given up; with a `fallback` it is kept instead,
+ * and this download goes there (see downloadSegments).
  */
-export async function downloadFile({ url, renew = null, target, cut = null, durationSec, owner, concurrency, pieceBytes = PIECE_BYTES, onProgress, onRestart, signal }) {
+export async function downloadFile({ url, renew = null, target, fallback = null, cut = null, durationSec, owner, range = null, quality = null, concurrency, pieceBytes = PIECE_BYTES, onProgress, onStart, onRestart, signal }) {
 	const earlier = await ownPartialBytes(target, owner);
 	if (earlier == null) return { unsuitable: 'taken' };
 
@@ -270,9 +271,12 @@ export async function downloadFile({ url, renew = null, target, cut = null, dura
 		return await downloadSegments({
 			segments,
 			target,
+			fallback,
 			concurrency,
 			totalSeconds: durationSec,
 			owner,
+			range,
+			quality,
 			file: {
 				// The piece size too, because the record counts in pieces.
 				signature: `file:${size}:${pieceBytes}${cut ? `:${spans[1].offset}+${spans[1].length}` : ''}`,
@@ -280,8 +284,9 @@ export async function downloadFile({ url, renew = null, target, cut = null, dura
 				fetch: (segment, onBytes) => remote.fetch(segment.offset, segment.length, onBytes),
 				verify,
 			},
-			onStart: ({ resumedFrom }) => {
-				if (earlier > 0 && resumedFrom === 0) onRestart?.();
+			onStart: (start) => {
+				if (earlier > 0 && start.resumedFrom === 0 && !fallback) onRestart?.();
+				onStart?.(start);
 			},
 			onProgress,
 			signal,

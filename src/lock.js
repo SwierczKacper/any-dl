@@ -19,6 +19,15 @@ import { UserFacingError } from './util.js';
  */
 
 const STALE_RETRY_DELAY_MS = 50;
+// A lock is made first and filled in a moment later. One that says nothing is
+// looked at again after this long before it is taken for a leftover.
+const HALF_WRITTEN_DELAY_MS = 250;
+
+// The locks this process holds itself. A container gives every run the same pid,
+// so a lock with our pid that is not among them was left by an earlier run.
+const held = new Set();
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function lockPathFor(outputPath) {
 	return `${outputPath}.lock`;
@@ -44,6 +53,12 @@ async function readHolder(path) {
 		// to run forever because of a corrupt byte.
 		return null;
 	}
+}
+
+/** Whether the run a lock names is still going, this one included. */
+function isHeld(holder, path) {
+	if (holder?.pid === process.pid) return held.has(path);
+	return holder != null && isRunning(holder.pid);
 }
 
 /** Whether another process, still running, holds the lock for this output. */
@@ -78,8 +93,12 @@ export async function acquireLock(outputPath) {
 		} catch (error) {
 			if (error.code !== 'EEXIST') throw error;
 
-			const holder = await readHolder(path);
-			if (holder && isRunning(holder.pid)) {
+			let holder = await readHolder(path);
+			if (!holder) {
+				await pause(HALF_WRITTEN_DELAY_MS);
+				holder = await readHolder(path);
+			}
+			if (isHeld(holder, path)) {
 				throw new UserFacingError(
 					`Another download is already writing to this file (process ${holder.pid}).`,
 					'Wait for it to finish, or use --output to write somewhere else. Two runs on one file corrupt each other.'
@@ -95,14 +114,16 @@ export async function acquireLock(outputPath) {
 					`Remove ${path} by hand if no other download is running.`
 				);
 			}
-			await new Promise((resolve) => setTimeout(resolve, STALE_RETRY_DELAY_MS));
+			await pause(STALE_RETRY_DELAY_MS);
 		}
 	}
 
+	held.add(path);
 	let released = false;
 	const release = async () => {
 		if (released) return;
 		released = true;
+		held.delete(path);
 		await rm(path, { force: true });
 	};
 

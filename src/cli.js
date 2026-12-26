@@ -9,6 +9,7 @@ import {
 	BULK_CLIP_TEMPLATE,
 	copyByName,
 	createIdIndex,
+	holdsWholeItem,
 	mediaKey,
 	planClipListing,
 	readBatchList,
@@ -25,6 +26,7 @@ import { discardPartial, downloadSegments } from './downloader.js';
 import { download, fileMetadata, remuxFellShort } from './ffmpeg.js';
 import { asksForMore, BEST_WORDS, describeVariant, estimateBytes, getVariants, optInInstead, selectVariant } from './hls.js';
 import { rememberChannel } from './history.js';
+import { getText } from './http.js';
 import { acquireLock } from './lock.js';
 import { discardLivePartial, partialBelongs, recordLive, sleep } from './live.js';
 import { timeRange } from './range.js';
@@ -76,6 +78,7 @@ import { claimName, outputName, placeOutput, templateUses } from './naming.js';
 import { readMp4Tags, readMp4Tracks } from './mp4tags.js';
 import { lengthsMatch } from './join.js';
 import { stretchOf } from './stretch.js';
+import { chooseWorkingFiles, keptNotice, rangeKey } from './working.js';
 
 // Below this, ffmpeg wrote a container header and nothing else.
 const MINIMUM_USEFUL_SECONDS = 0.1;
@@ -467,6 +470,9 @@ function makeProgressReporter({ mode, totalSeconds, estimatedBytes, event = 'pro
 async function downloadStream({
 	playlistUrl,
 	outputPath,
+	partPath,
+	fallback = null,
+	onStart,
 	from,
 	to,
 	sliceSeconds,
@@ -479,9 +485,10 @@ async function downloadStream({
 	chapters,
 	progressFields = null,
 	owner = null,
+	range = null,
+	quality = null,
 	signal = null,
 }) {
-	const partPath = `${outputPath}.part`;
 	// Ctrl+C while the playlist is still being fetched: nothing has been written
 	// for this range yet, and whatever an earlier run left stays as it was.
 	const stoppedEarly = () => ({ interrupted: true, seconds: 0, partial: partPath, completed: 0 });
@@ -501,10 +508,14 @@ async function downloadStream({
 	const fetched = await downloadSegments({
 		segments: wanted,
 		target: partPath,
+		fallback,
 		init,
 		totalSeconds,
 		concurrency: connections,
 		owner,
+		range,
+		quality,
+		onStart,
 		onProgress: reporter.onProgress,
 		signal,
 	});
@@ -514,7 +525,7 @@ async function downloadStream({
 		pieces: wanted.length,
 		contents: 'segments',
 		notice: `Combining ${fetched.completed} parts…`,
-		partPath,
+		partPath: fetched.target,
 		outputPath,
 		from,
 		to,
@@ -673,11 +684,17 @@ async function combine({
  * Pulled out of run() so --split can call it once per part: everything from the
  * progress display to the empty-file check is identical whether a download is
  * one file or the ninth of eighteen.
+ *
+ * `working` says where the pieces go, as chooseWorkingFiles resolves it, with the
+ * range to note in their record. Without it they go beside the MP4 under its own
+ * name, which a --split part shares with nothing. The result of a run that was
+ * stopped has `partials`, the working files it left or found.
  */
 async function fetchRange({
 	isStream,
 	sourceUrl,
 	outputPath,
+	working = { base: outputPath },
 	inPieces = false,
 	sound = null,
 	renew = null,
@@ -740,9 +757,22 @@ async function fetchRange({
 	// A whole video served as one file is fetched in ranges for the same reasons,
 	// where the server allows it; `inPieces` says there is room for that.
 	const owner = mediaKey(provider, media);
-	const partPath = `${outputPath}.part`;
-	const soundPath = soundPartOf(outputPath);
-	const stopped = { interrupted: true, seconds: 0, partial: partPath, completed: 0, size: 0 };
+	const { base, fallback = null, range = null } = working;
+	let partPath = `${base}.part`;
+	let soundPath = soundPartOf(base);
+	const partials = () => (sound ? [partPath, soundPath] : [partPath]);
+	const stopped = () => ({ interrupted: true, seconds: 0, partial: partPath, partials: partials(), completed: 0, size: 0 });
+	// What was there may have proved to be another download: this one then went
+	// elsewhere, and what is left behind is not to be forgotten.
+	let told = false;
+	const movedFrom = (path) => ({ target }) => {
+		if (target === path) return;
+		const bytes = fileSize(path);
+		if (told || bytes === 0) return;
+		told = true;
+		info(keptNotice({ path, bytes, range: null }));
+	};
+	const record = { owner, range, quality: range && quality };
 
 	// A cut takes only the fragments it needs of each file. The picture's come
 	// first, for where its keyframe is: the sound has to begin there as well.
@@ -752,7 +782,7 @@ async function fetchRange({
 		try {
 			found = await findCut({ url: sourceUrl, renew, from, to, signal });
 		} catch (error) {
-			if (signal?.aborted) return stopped;
+			if (signal?.aborted) return stopped();
 			throw error;
 		}
 		// An index of only some of the video would make a short file look finished.
@@ -768,18 +798,21 @@ async function fetchRange({
 	// fetched for a video that would have no sound.
 	let soundBytes = 0;
 	if (sound) {
-		const { interrupted, unsuitable } = await downloadFile({
+		const { interrupted, unsuitable, target } = await downloadFile({
 			url: sound.url,
 			renew: renew ? () => renew('sound') : null,
 			target: soundPath,
+			fallback: fallback && soundPartOf(fallback),
 			cut: cut && { from: cut.soundFrom, to },
 			durationSec: cut?.seconds ?? media.durationSec,
-			owner,
+			...record,
 			concurrency: options.connections,
+			onStart: movedFrom(soundPath),
 			signal,
 		});
 		if (unsuitable) throw notJoinable(unsuitable, soundPath, sound, provider, { cutting: Boolean(cut) });
-		if (interrupted) return stopped;
+		soundPath = target ?? soundPath;
+		if (interrupted) return stopped();
 		soundBytes = fileSize(soundPath);
 	}
 	const fetched = inPieces
@@ -787,11 +820,13 @@ async function fetchRange({
 				url: sourceUrl,
 				renew,
 				target: partPath,
+				fallback: fallback && `${fallback}.part`,
 				cut: cut && { from, to },
 				durationSec: cut?.seconds ?? media.durationSec,
-				owner,
+				...record,
 				concurrency: options.connections,
 				onProgress: reporter.onProgress && ((stats) => reporter.onProgress({ ...stats, bytes: stats.bytes + soundBytes })),
+				onStart: movedFrom(partPath),
 				onRestart: () => info('What an earlier run left is of another quality or range, or the video has been replaced since: starting over.'),
 				signal,
 			})
@@ -802,6 +837,7 @@ async function fetchRange({
 	} else if (fetched?.unsuitable) {
 		info(`${provider.label} serves this file only whole, so an interrupted download will start again.`);
 	}
+	partPath = fetched?.target ?? partPath;
 	const direct = !isStream && (!fetched || Boolean(fetched.unsuitable));
 
 	let result;
@@ -809,6 +845,9 @@ async function fetchRange({
 		result = await downloadStream({
 			playlistUrl: sourceUrl,
 			outputPath,
+			partPath,
+			fallback: fallback && `${fallback}.part`,
+			onStart: movedFrom(partPath),
 			from,
 			to,
 			sliceSeconds,
@@ -820,7 +859,7 @@ async function fetchRange({
 			metadataFor,
 			chapters,
 			progressFields: options.progressFields,
-			owner,
+			...record,
 			signal,
 		});
 	} else if (direct) {
@@ -857,6 +896,10 @@ async function fetchRange({
 	}
 
 	reporter.done();
+	if (result.partial) {
+		partPath = result.partial;
+		result = { ...result, partials: partials() };
+	}
 
 	let size = 0;
 	try {
@@ -887,10 +930,21 @@ async function fetchRange({
 		const available = media.durationSec ? media.durationSec - (from ?? 0) : null;
 		const asked = end != null ? end - (from ?? 0) : null;
 		const expected = asked != null && available != null ? Math.min(asked, available) : asked;
-		if (remuxFellShort(result.seconds, expected)) {
+		// A whole item is held to what a finished file is judged by later on: the
+		// slack a cut is given would be half of a thirty-second clip. A hole in the
+		// middle shows only in the file, whose timestamps ffmpeg closes up.
+		const inFile = readMp4Tags(outputPath)?.durationSec;
+		const written = inFile > 0 ? Math.min(result.seconds, inFile) : result.seconds;
+		const whole = from == null && to == null;
+		const short = whole ? !holdsWholeItem(written, expected) : remuxFellShort(result.seconds, expected);
+		// One Kick clip in 75 was listed as three minutes and is served as 44 s.
+		const served = short && whole ? await servedSeconds(sourceUrl, signal) : null;
+		if (served != null && served < expected && holdsWholeItem(written, served)) {
+			warn(`${provider.label} lists this as ${formatDuration(expected)} but serves only ${formatDuration(served)}, which is all here.`);
+		} else if (short) {
 			rmSync(outputPath, { force: true });
 			throw new UserFacingError(
-				`ffmpeg wrote ${formatDuration(result.seconds)} of video out of ${formatDuration(expected)} asked for.`,
+				`ffmpeg wrote ${formatDuration(written)} of video out of ${formatDuration(expected)} asked for.`,
 				`The connection to ${provider.label} most likely dropped part way. Run the same command again.`
 			);
 		}
@@ -904,6 +958,25 @@ async function fetchRange({
 	if (!isStream && !sound && inPieces && !result.interrupted && (await ownPartialBytes(soundPath, owner))) await discardPartial(soundPath);
 
 	return { ...result, size };
+}
+
+/**
+ * How long a playlist says its video is, for one ffmpeg reads by itself, or null
+ * when the address is not a playlist or cannot be read to its end. Added up here
+ * because Kick's clips are ranges of a few files, which getSegments refuses.
+ */
+async function servedSeconds(url, signal) {
+	try {
+		if (!/\.m3u8$/i.test(new URL(url).pathname)) return null;
+		let playlist = await getText(url, { signal });
+		// The list of qualities, or already the one of the pieces.
+		if (playlist.includes('#EXT-X-STREAM-INF')) playlist = await getText((await getVariants(url))[0].url, { signal });
+		if (!playlist.includes('#EXT-X-ENDLIST')) return null;
+		const seconds = [...playlist.matchAll(/^#EXTINF:([\d.]+)/gm)].reduce((total, [, length]) => total + Number(length), 0);
+		return seconds > 0 ? seconds : null;
+	} catch {
+		return null;
+	}
 }
 
 /** Why a picture and sound in two files cannot be fetched, which has no other way. */
@@ -941,7 +1014,9 @@ function fileSize(path) {
  * the name the parts were numbered from.
  */
 async function downloadInParts({ outputDir, outputName: requested, from, to, media, options, variant, provider, ...rest }) {
-	const rangeTo = to ?? media.durationSec;
+	// A --to past the end is the end: parts planned beyond it could never be saved.
+	const openEnd = reachesEnd(media, to);
+	const rangeTo = openEnd && media.durationSec > 0 ? media.durationSec : to;
 	if (!rangeTo) {
 		throw new UserFacingError(
 			'--split needs to know how long the video is, and this one does not say.',
@@ -956,8 +1031,9 @@ async function downloadInParts({ outputDir, outputName: requested, from, to, med
 		to: rangeTo,
 		mode: isChapterSplit(options.split) ? chapterSplitMode(options.chapters) : null,
 	});
-	const openEnd = reachesEnd(media, to);
-	const claim = () => claimPartsName({ dir: outputDir, file: requested, signature, openEnd, grows: to == null });
+	// Parts of a stream from when it was shorter are carried on also by a run with
+	// a --to: it may be the same --to, given when the stream had not got there yet.
+	const claim = () => claimPartsName({ dir: outputDir, file: requested, signature, openEnd, grows: true });
 
 	let claimed = await claim();
 	let lock = null;
@@ -992,7 +1068,9 @@ async function downloadInParts({ outputDir, outputName: requested, from, to, med
 			grown: claimed.grown ?? false,
 			signature,
 			from,
-			openEnd: to == null,
+			// A --to at the very end was asked for as it stands; one past it was cut
+			// short by the video, which may yet get there.
+			openEnd: to == null || to > rangeTo,
 			rangeTo,
 			media,
 			options,
@@ -1125,6 +1203,8 @@ async function downloadPlan({ isStream = true, sourceUrl, sound = null, renew = 
 	// not quietly fetch the whole stream a second time — and a script driving the
 	// tool can tell "finished" from "never started".
 	if (registryComplete(registry)) {
+		// A run killed right after its last part was saved never got to say so.
+		if (!registry.complete) await saveRegistry(registryFile, { ...registry, complete: true });
 		success(`All ${total} parts were already saved.`);
 		info(`To download them again, delete ${registryFile} and any of its parts still beside it, then run the same command.`);
 		return 0;
@@ -1497,11 +1577,23 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	const apart = Boolean(variant?.sound);
 	const whole = from == null && to == null;
 	const oneFile = !isStream && media.kind === 'vod' && !options.split && (whole || apart) && media.durationSec > 0;
-	const alreadyFetched =
-		oneFile || (isStream && !options.split)
-			? ((await ownPartialBytes(`${outputPath}.part`, mediaKey(provider, media), { anyFormat: isStream })) ?? 0) +
-				(apart ? ((await ownPartialBytes(soundPartOf(outputPath), mediaKey(provider, media))) ?? 0) : 0)
-			: 0;
+	const resumable = oneFile || (isStream && !options.split);
+	// From the very start of a stream is the whole of it, --from 0 or not.
+	const range = rangeKey(isStream && !from && to == null ? {} : { from, to });
+	const chooseWorking = () =>
+		chooseWorkingFiles({
+			outputPath,
+			requestedPath: placeOutput(outputDir, requestedName).path,
+			owner: mediaKey(provider, media),
+			range,
+			quality: qualityName(variant),
+		});
+	const found = resumable ? await chooseWorking() : null;
+	const alreadyFetched = found
+		? ((await ownPartialBytes(`${found.base}.part`, mediaKey(provider, media), { anyFormat: isStream })) ?? 0) +
+			(apart ? ((await ownPartialBytes(soundPartOf(found.base), mediaKey(provider, media))) ?? 0) : 0)
+		: 0;
+	for (const other of found?.kept ?? []) info(keptNotice(other));
 	const roomForPieces = estimate == null || freeBytes == null || estimate * 2 - alreadyFetched <= freeBytes;
 	const inPieces = oneFile && (roomForPieces || alreadyFetched > 0 || apart);
 	const margin = apart && !whole ? estimateBytes(variant, CUT_MARGIN_SECONDS) : 0;
@@ -1557,9 +1649,33 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	// because two runs of the same command must land on the same lock.
 	// A template may have put the file in folders of its own; they are made
 	// here, once the download is certain to go ahead.
-	const placed = placeOutput(outputDir, requestedName);
-	mkdirSync(placed.dir, { recursive: true });
-	const lock = await acquireLock(placed.path);
+	//
+	// The name was settled before the questions, which may have been on screen for
+	// hours. Another run may have saved something under it since, so it is looked
+	// at again now that nobody else can.
+	let placed;
+	let lock;
+	for (;;) {
+		placed = placeOutput(outputDir, requestedName);
+		mkdirSync(placed.dir, { recursive: true });
+		lock = await acquireLock(placed.path);
+		const name = nameFor(variant);
+		if (name === requestedName) break;
+		await lock.release();
+		requestedName = name;
+	}
+	const freePath = uniquePath(outputDir, requestedName);
+	if (freePath !== outputPath) {
+		if (batch) {
+			const existing = savedPath(media, provider, options, variant, batch);
+			if (existing) {
+				await lock.release();
+				return skipped(existing, media);
+			}
+		}
+		outputPath = freePath;
+		if (!options.split) info(`File:    ${outputPath} (another run has used the first name since)`);
+	}
 
 	// From here to the end Ctrl+C asks the download to stop rather than ending
 	// the process, wherever it lands: while a playlist is still being looked up,
@@ -1598,10 +1714,15 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 			return done(code, status, path, media);
 		}
 
+		// Looked at again now that the lock is held: another run may have been
+		// through while this one was waiting for an answer.
+		const working = found ? { ...(await chooseWorking()), range } : undefined;
+
 		const result = await fetchRange({
 			isStream,
 			sourceUrl,
 			outputPath,
+			working,
 			inPieces,
 			sound,
 			renew,
@@ -1620,7 +1741,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 			if (result.partial) {
 				// Kept deliberately, and named so it is obvious it is not the finished
 				// file. Running the same command again picks up from here.
-				const partialSize = fileSize(result.partial) + (apart ? fileSize(soundPartOf(outputPath)) : 0);
+				const partialSize = result.partials.reduce((total, path) => total + fileSize(path), 0);
 				if (partialSize === 0) {
 					warn('Stopped before anything was downloaded.');
 					return done(130, 'stopped', outputPath, media);
@@ -1629,6 +1750,14 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 				if (result.seconds > 0) warn(`Stopped after ${formatDuration(result.seconds)} (${formatBytes(partialSize)}).`);
 				else warn(`Stopped. What was downloaded before (${formatBytes(partialSize)}) is kept.`);
 				info('Run the same command again to resume from here.');
+				return done(130, 'stopped', outputPath, media);
+			}
+
+			// It plays, and carries the item's link, so a later batch could take it
+			// for the item. The next run fetches it from the start either way.
+			if (batch) {
+				rmSync(outputPath, { force: true });
+				warn('Stopped before this one was finished; it starts again next time.');
 				return done(130, 'stopped', outputPath, media);
 			}
 
@@ -2126,6 +2255,10 @@ async function runBatch(options) {
 // little of the start is lost — the playlist itself reaches back about half a
 // minute — and rare enough to stay well clear of any rate limit.
 const WAIT_INTERVAL_SECONDS = 60;
+// A channel that is live but whose stream cannot be opened: every few seconds to
+// begin with, since the broadcast is passing, then at the usual pace.
+const SOON_SECONDS = 5;
+const SOON_ATTEMPTS = 12;
 
 /** "live since 2026-12-23 05:44 · ROB RUN · 14,187 watching" */
 function describeLive(media) {
@@ -2139,13 +2272,35 @@ function describeLive(media) {
  * The channel's current broadcast. Without --wait an offline channel is an
  * error; with it, the channel is asked again every minute until it goes live,
  * or until Ctrl+C, which resolves null.
+ *
+ * Resolves `{ media, archive, variants }`. The playlist is read here because it
+ * is part of the waiting: one that cannot be read just as the channel goes live
+ * is asked for again, soon at first, rather than ending a wait of hours.
+ * Exported for tests.
  */
-async function waitForLive(provider, channel, options) {
+export async function waitForLive(provider, channel, options, { wait = sleep } = {}) {
+	const open = async (media) => {
+		const archive = options.fromStart ? await findLiveArchive(provider, media) : null;
+		return { media, archive, variants: archive ?? (await getVariants(media.masterUrl)) };
+	};
+	let refused = 0;
+	const notYet = (err) => {
+		if (!options.wait || !(err instanceof UserFacingError)) throw err;
+		refused += 1;
+		warn(`${channel} is live, but its stream could not be opened yet (${err.message.replace(/\.$/, '')}).`);
+	};
+
 	info(`Checking whether ${c.bold(channel)} is live on ${provider.label}…`);
 	// The first answer is allowed to fail loudly: an unknown channel should say
 	// so now, not after an evening of waiting for it.
 	const media = await provider.getLive(channel);
-	if (media) return media;
+	if (media) {
+		try {
+			return await open(media);
+		} catch (err) {
+			notYet(err);
+		}
+	}
 
 	if (!options.wait) {
 		throw new UserFacingError(
@@ -2154,7 +2309,7 @@ async function waitForLive(provider, channel, options) {
 		);
 	}
 
-	info(`Not live yet. Checking every ${WAIT_INTERVAL_SECONDS} s until it is — Ctrl+C to give up.`);
+	if (!media) info(`Not live yet. Checking every ${WAIT_INTERVAL_SECONDS} s until it is — Ctrl+C to give up.`);
 
 	const controller = new AbortController();
 	const stop = () => controller.abort();
@@ -2162,22 +2317,29 @@ async function waitForLive(provider, channel, options) {
 	process.on('SIGTERM', stop);
 	try {
 		for (;;) {
+			const seconds = refused > 0 && refused <= SOON_ATTEMPTS ? SOON_SECONDS : WAIT_INTERVAL_SECONDS;
 			if (options.progress === 'json') {
-				process.stdout.write(
-					`${JSON.stringify({ event: 'waiting', provider: provider.key, channel, nextCheckSec: WAIT_INTERVAL_SECONDS })}\n`
-				);
+				process.stdout.write(`${JSON.stringify({ event: 'waiting', provider: provider.key, channel, nextCheckSec: seconds })}\n`);
 			}
-			await sleep(WAIT_INTERVAL_SECONDS * 1000, controller.signal);
+			await wait(seconds * 1000, controller.signal);
 			if (controller.signal.aborted) return null;
 
+			let live = null;
 			try {
-				const live = await provider.getLive(channel);
-				if (live) return live;
+				live = await provider.getLive(channel);
+				if (!live) refused = 0;
 			} catch (err) {
 				// A failed check is not a reason to give up hours of waiting: the
 				// network drops, a site has a bad minute. The next round tries again.
 				if (!(err instanceof UserFacingError)) throw err;
-				warn(`Could not check (${err.message}); trying again in ${WAIT_INTERVAL_SECONDS} s.`);
+				warn(`Could not check (${err.message.replace(/\.$/, '')}); trying again.`);
+			}
+			if (!live) continue;
+			try {
+				const opened = await open(live);
+				return controller.signal.aborted ? null : opened;
+			} catch (err) {
+				notYet(err);
 			}
 		}
 	} finally {
@@ -2370,15 +2532,13 @@ async function runLive(target, provider, options) {
 		throw new UserFacingError(`Recording live streams is not supported on ${provider.label} yet.`);
 	}
 
-	const media = await waitForLive(provider, target.channel, options);
-	if (!media) {
+	const found = await waitForLive(provider, target.channel, options);
+	if (!found) {
 		warn('Stopped waiting.');
 		return 130;
 	}
+	const { media, archive, variants } = found;
 	rememberChannel(provider.key, media.channel);
-
-	const archive = options.fromStart ? await findLiveArchive(provider, media) : null;
-	const variants = archive ?? (await getVariants(media.masterUrl));
 
 	if (options.qualities) {
 		for (const choice of qualityChoices(variants, 0)) process.stdout.write(`${choice.name}\n`);
@@ -2429,7 +2589,8 @@ async function runLive(target, provider, options) {
 	const requestedName = nameOf(media, provider, options, variant);
 	const placed = placeOutput(outputDir, requestedName);
 	mkdirSync(placed.dir, { recursive: true });
-	const { path: outputPath, append } = await liveOutputPath(placed.path, media, variant, Boolean(archive));
+	const place = () => liveOutputPath(placed.path, media, variant, Boolean(archive));
+	let { path: outputPath, append } = await place();
 	info(`File:    ${outputPath}`);
 	if (append) info('A partial recording of this broadcast is there already; carrying it on.');
 	if (archive) describeBacklog(media, variant, placed.dir);
@@ -2443,6 +2604,12 @@ async function runLive(target, provider, options) {
 	}
 
 	const lock = await acquireLock(placed.path);
+	// As for a download: another run may have used the name while a question was
+	// on screen.
+	const settled = await place();
+	if (settled.path !== outputPath) info(`File:    ${settled.path} (another run has used the first name since)`);
+	({ path: outputPath, append } = settled);
+
 	// As for a download: from here until the lock is released, Ctrl+C asks the
 	// recording to stop rather than ending the process, wherever it lands — so
 	// what was recorded is always combined and the lock always released. SIGTERM
