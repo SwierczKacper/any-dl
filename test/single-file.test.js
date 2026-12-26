@@ -574,6 +574,23 @@ test('Ctrl+C keeps the partial and says so; the same command finishes it', { ...
 	});
 });
 
+test('a range saved meanwhile does not keep the whole video from resuming', { ...T, skip: NO_SHELL }, async () => {
+	await withDownload(async ({ start, interrupt, output, dir, files, site }) => {
+		await interrupt();
+		assert.equal((await start({ from: 10, to: 40 })).code, 0);
+		assert.deepEqual(files(), [OUTPUT, `${OUTPUT}.part`, `${OUTPUT}.part.state`]);
+
+		const before = site.log.length;
+		const whole = await start();
+		assert.equal(whole.file, join(dir, OUTPUT.replace('.mp4', ' (2).mp4')));
+		assert.deepEqual(readFileSync(whole.file), BIG);
+		assert.ok(existsSync(output));
+		const starts = site.log.slice(before).map(({ range }) => Number(/=(\d+)-/.exec(range)[1]));
+		assert.ok(!starts.includes(PIECE_BYTES), 'the second piece was not fetched again');
+		assert.equal(files().length, 2);
+	});
+});
+
 test('Ctrl+C while the MP4 is being written goes straight back to writing it', { ...T, skip: NO_SHELL }, async () => {
 	await withDownload(async ({ start, files, inputs, output, site }) => {
 		process.env.FAKE_FFMPEG_MODE = 'hang';

@@ -423,17 +423,38 @@ test('web.kick.com is never told that Node is Chrome, other hosts still are', as
 	);
 });
 
-test('a Kick proxy that cannot be read falls back to the proxy URL itself', async () => {
-	await withFetch(
-		(call) => {
-			if (call.url.endsWith('/playback')) return { playback_url: { vod: 'https://proxy.example/master.m3u8' } };
-			return new Response('nope', { status: 500 });
-		},
-		async () => {
-			const media = await kick.resolvePlayable({ kind: 'vod', id: KICK_ID });
-			assert.equal(media.masterUrl, 'https://proxy.example/master.m3u8');
-		}
-	);
+test('a Kick proxy that cannot be read is asked again, and is then an error rather than a download with adverts', async () => {
+	const MASTER = 'https://proxy.example/master.m3u8';
+	const VARIANT = 'https://proxy.example/v.m3u8';
+	const segment = 'https://stream.kick.com/p/ivs/v1/1/a/media/hls/720p60/0.ts';
+	const get = async (answers) => {
+		const waits = [];
+		const wait = async (ms) => void waits.push(ms);
+		const asked = [];
+		const media = await withFetch(
+			(call) => {
+				if (call.url.endsWith('/playback')) return { playback_url: { vod: MASTER } };
+				asked.push(call.url);
+				return answers(call.url, asked.length);
+			},
+			() => kick.getVideo(KICK_ID, { wait }).catch((error) => ({ error }))
+		);
+		return { media, waits, asked };
+	};
+	const good = (url, first) => (url === MASTER ? '#EXTM3U\nv.m3u8\n' : `#EXTM3U\n#EXTINF:2,\n${first}\n`);
+
+	const once = await get((url, n) => (n === 2 ? new Response('', { status: 503 }) : good(url, segment)));
+	assert.equal(once.media.masterUrl, 'https://stream.kick.com/p/ivs/v1/1/a/media/hls/master.m3u8');
+	assert.deepEqual(once.waits, [1000]);
+	assert.deepEqual(once.asked, [MASTER, VARIANT, VARIANT]);
+
+	const never = await get(() => new Response('nope', { status: 500 }));
+	assert.match(never.media.error.message, /HTTP 500/);
+	assert.deepEqual(never.waits, [1000, 4000]);
+
+	// Read, and pointing nowhere else: the proxy is all there is.
+	const other = await get((url) => good(url, 'https://proxy.example/0.ts'));
+	assert.equal(other.media.masterUrl, MASTER);
 });
 
 test('a Kick VOD the endpoint does not know is reported as expired or private', async () => {

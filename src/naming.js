@@ -220,8 +220,13 @@ export function nameOwnership(path, { key, provider, id }, deps = {}) {
 
 	if (exists(path)) byTags(path);
 
-	// The sound of some videos is a file of its own, and is fetched first.
-	for (const stateFile of [`${path}.part.state`, `${path}.sound.part.state`]) {
+	// The sound of some videos is a file of its own, and is fetched first. Those
+	// with a number are of a cut beside an unfinished whole, see working.js.
+	const beside = listDir(dirname(path));
+	const numbered = beside
+		.filter((entry) => entry.startsWith(`${basename(path)}.`) && /^\.\d+(?:\.sound)?\.part\.state$/.test(entry.slice(basename(path).length)))
+		.map((entry) => join(dirname(path), entry));
+	for (const stateFile of [`${path}.part.state`, `${path}.sound.part.state`, ...numbered]) {
 		if (!exists(stateFile)) continue;
 		const state = readJson(stateFile);
 		if (typeof state?.item === 'string') byKey(state.item);
@@ -231,7 +236,7 @@ export function nameOwnership(path, { key, provider, id }, deps = {}) {
 	// partFilename() pads the number to two digits at least.
 	const stem = basename(path).replace(/\.mp4$/i, '');
 	const partPrefix = `${stem} - part `;
-	for (const entry of listDir(dirname(path))) {
+	for (const entry of beside) {
 		if (!entry.startsWith(partPrefix) || !/^\d{2,}(?: - .*)?\.mp4$/i.test(entry.slice(partPrefix.length))) continue;
 		byTags(join(dirname(path), entry), { part: true });
 	}

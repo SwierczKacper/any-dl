@@ -1,5 +1,51 @@
 # Changelog
 
+## 4.23.0
+
+- **`--from`/`--to` no longer throws away an interrupted download of the whole
+  video.** Both used the same `.part` file, so a short cut deleted what might have
+  been hours of fetching. A different range now gets a working file of its own
+  (`<name>.mp4.2.part`), and the interrupted download resumes when it is asked for
+  again, also when the cut has been saved under the plain name since. The same goes
+  the other way round, and for one cut beside another. Names of finished files do
+  not change, and partials left by earlier versions still resume.
+- **What is left unfinished is named.** A run that finds another unfinished
+  download of the same video says which range it is, how large, and in which
+  file, so that it can be finished or deleted. Nothing is removed on its own.
+- **A download no longer deletes an unfinished `--live` recording** of the same
+  name. It used to write over its `.part` file.
+- **A stopped download carries on when the stream has grown since.** On a stream
+  still running, an interrupted whole, `--from`/`--to` range or `--split` part
+  started over on every run.
+- **A clip that arrives short is no longer reported as saved.** Up to fifteen
+  seconds could be missing, which is half of most clips. The same goes for a whole
+  Facebook video that ffmpeg reads straight from its address. A clip the site
+  itself serves shorter than it lists, which used to fail every time, is saved,
+  with a line saying so.
+- **`--all` and `--batch` no longer skip a VOD because a short `--live` recording
+  has its name.** The recording counts only when it is as long as the VOD.
+- **A finished file is not written over by a run that was waiting for an answer.**
+  With the quality list open in one terminal, a download finished in another under
+  the same name was replaced.
+- **`--live --wait` survives a stream that cannot be opened just as the channel
+  goes live.** One failed request ended the wait with nothing recorded. It now
+  tries again every five seconds for the first minute, then every minute.
+- **`--split` with a `--to` past the end of the video finishes.** It planned parts
+  that do not exist and failed on every run. If the video gets that far later, the
+  same command carries on.
+- **Kick: a failed request no longer lets adverts into the file.** When the
+  recording could not be looked up, the download went on through Kick's advert
+  proxy without a word. It is now asked for again, and then it is an error.
+- **`startTime` in `--json` is always UTC in the form the README shows** for Kick
+  as well, which sometimes gave it with no time zone.
+- **Two runs started at the same moment can no longer both get the lock**, and a
+  lock left behind in a container, where every run has the same process number, no
+  longer blocks all later ones.
+- **A clip stopped with Ctrl+C in a batch is removed** instead of being kept under
+  the finished name, where a later batch could count it as saved.
+- **A `--split` download killed right after its last part is recognised as
+  finished** by later batches.
+
 ## 4.22.0
 
 - **`--list --json` prints `[]` and exits 0 for a channel with nothing to list.**

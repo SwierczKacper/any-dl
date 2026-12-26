@@ -67,10 +67,10 @@ Want one that is not listed? Ask — the order is not fixed.
   recognised by name or by the link in its metadata, but only within the
   output directory and a folder or so below it: one moved further away is
   fetched again.
-- **A cut beside an unfinished whole.** Running `--from`/`--to` on a video whose
-  whole download was interrupted starts the partial over, since both use the
-  same working file. Keeping the two apart would need another name for one of
-  them, and a way to clear up the one that is never finished.
+- **Another quality beside an unfinished one.** Different ranges of a video keep
+  their partials apart, but the same range asked for in another quality still
+  starts the partial over. Keeping both would leave gigabytes behind whenever
+  someone stops a download to take a smaller size instead.
 - **Reaching content that needs an account**, such as a subscriber-only VOD.
   Currently no site is given credentials at all, which is the reason nothing
   gated is downloadable; whether that should change is a decision, not an

@@ -174,27 +174,51 @@ function* uris(playlist, base) {
  * thumbnail — in late December 2026 that became all of them. If the shape ever
  * changes, the proxy URL itself is still playable — just with whatever the
  * proxy inserts.
+ *
+ * That is only for playlists that were read and lead nowhere else. One that could
+ * not be read is asked for again, and then it is an error: going on with the
+ * proxy would put its adverts in the file, and throw away what an earlier run had
+ * fetched of the recording itself.
  */
-async function ivsMasterFromProxy(vodUrl) {
+async function ivsMasterFromProxy(vodUrl, { wait = sleep, signal = null } = {}) {
 	if (!vodUrl) return null;
-	try {
-		// web.kick.com refuses a Chrome user-agent from a client whose TLS does not
-		// look like Chrome, which Node's does not.
-		const options = { headers: { 'User-Agent': WEB_HEADERS['User-Agent'] } };
-		const [variant] = uris(await getText(vodUrl, options), vodUrl);
-		if (!variant) return vodUrl;
-		for (const segment of uris(await getText(variant, options), variant)) {
-			const master = ivsMasterFromSegment(segment);
-			if (master) return master;
+	// web.kick.com refuses a Chrome user-agent from a client whose TLS does not
+	// look like Chrome, which Node's does not.
+	const options = { headers: { 'User-Agent': WEB_HEADERS['User-Agent'] }, signal };
+	const read = async (url) => {
+		for (let attempt = 0; ; attempt += 1) {
+			try {
+				return await getText(url, options);
+			} catch (err) {
+				if (signal?.aborted || attempt >= PLAYLIST_WAITS_MS.length) throw err;
+				await wait(PLAYLIST_WAITS_MS[attempt], signal);
+				signal?.throwIfAborted();
+			}
 		}
-		return vodUrl;
-	} catch {
-		return vodUrl;
+	};
+	const [variant] = uris(await read(vodUrl), vodUrl);
+	if (!variant) return vodUrl;
+	for (const segment of uris(await read(variant), variant)) {
+		const master = ivsMasterFromSegment(segment);
+		if (master) return master;
 	}
+	return vodUrl;
 }
 
-async function playableMaster(playback) {
-	return masterUrlFromPlayback(playback) ?? (await ivsMasterFromProxy(playback?.playback_url?.vod));
+// How long to wait before asking for a playlist again.
+const PLAYLIST_WAITS_MS = [1_000, 4_000];
+
+async function playableMaster(playback, waiting) {
+	return masterUrlFromPlayback(playback) ?? (await ivsMasterFromProxy(playback?.playback_url?.vod, waiting));
+}
+
+/**
+ * A time as Kick gives it, in the one form `--json` promises. Kick writes the
+ * same moment as `2026-08-07T17:28:32+00:00` or as `2026-08-07 17:28:32`, and the
+ * second reads as local time to anyone who is not told it is UTC.
+ */
+function utcTime(value) {
+	return parseTimestamp(value)?.toISOString().replace('.000Z', 'Z') ?? null;
 }
 
 // How a refused playback request is waited out, and how long that may take in
@@ -283,7 +307,7 @@ export function normalizeVod(entry, channelName) {
 		id: entry.id,
 		title: entry.title?.trim() || 'Untitled stream',
 		channel: entry.channel?.slug || channelName || 'kick',
-		startTime: entry.start_time || null,
+		startTime: utcTime(entry.start_time),
 		durationSec: Number(entry.duration) > 0 ? Number(entry.duration) : null,
 		views: Number(entry.viewer_count) || 0,
 		category: entry.category?.name || null,
@@ -325,7 +349,7 @@ function listingOf(list, what) {
 
 export async function getVideo(id, { channel, ...waiting } = {}) {
 	const playback = await requestPlayback(id, channel, waiting);
-	const masterUrl = await playableMaster(playback);
+	const masterUrl = await playableMaster(playback, waiting);
 	if (!masterUrl) throw new UserFacingError(`VOD ${id} has no playable source.`);
 
 	const session = playback.video_session ?? {};
@@ -364,7 +388,7 @@ export async function getVideo(id, { channel, ...waiting } = {}) {
 export async function resolvePlayable(media, waiting = {}) {
 	if (media.masterUrl || media.variants?.length) return media;
 	if (media.kind === 'clip') return clipWithVariants(media.directUrl ? media : await getClip(media.id));
-	const masterUrl = await playableMaster(await requestPlayback(media.id, media.channel, waiting));
+	const masterUrl = await playableMaster(await requestPlayback(media.id, media.channel, waiting), waiting);
 	if (!masterUrl) throw new UserFacingError(`VOD ${media.id} has no playable source.`);
 	return { ...media, masterUrl };
 }
@@ -502,7 +526,7 @@ export function normalizeClip(clip, channelName) {
 		id: clip.id,
 		title: clip.title?.trim() || 'Untitled clip',
 		channel: channelName || clip.channel?.slug || 'kick',
-		startTime: clip.created_at || null,
+		startTime: utcTime(clip.created_at),
 		durationSec: Number(clip.duration) || null,
 		views: Number(clip.views_count ?? clip.views ?? clip.view_count) || 0,
 		category: clip.category?.name || null,
@@ -518,7 +542,7 @@ export function normalizeLive(live, channel) {
 		id: String(live.id),
 		title: live.session_title?.trim() || 'Untitled stream',
 		channel,
-		startTime: live.created_at || null,
+		startTime: utcTime(live.created_at),
 		durationSec: null,
 		views: Number(live.viewers) || 0,
 		category: live.category?.name || null,

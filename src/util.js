@@ -82,7 +82,8 @@ export const NAME_MAX_BYTES = 255;
  * video already holds the name (39 bytes for Kick's 36-character ids), a
  * " (99)" from the free-name search, a " - part 999" from --split, and the
  * ".mp4.part.state" of an unfinished download — the longest of the files kept
- * next to it.
+ * next to it. The ".2" of a second one (see working.js) needs no room of its
+ * own: a --split part never gets one, and " - part 999" is longer.
  *
  * Every name at or under this is exactly what it was when the cap counted
  * characters, so partial downloads and registers on disk are still found.

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { ivsMasterFromSegment, masterUrlFromPlayback, normalizeLive, normalizeVod, parseTarget, playbackRequestBody, webUrl } from '../src/providers/kick.js';
+import { ivsMasterFromSegment, masterUrlFromPlayback, normalizeLive, normalizeClip,
+	normalizeVod, parseTarget, playbackRequestBody, webUrl } from '../src/providers/kick.js';
 
 test('parseTarget reads a channel VOD link', () => {
 	assert.deepEqual(parseTarget('https://kick.com/xmerghani/videos/019fdd44-f600-7184-bf35-ff795a9b372c'), {
@@ -150,11 +151,18 @@ test('normalizeLive shapes the livestream answer, with the IVS playlist as it co
 		id: '145163870',
 		title: 'Back home',
 		channel: 'somechannel',
-		startTime: '2026-12-22T17:56:53.000000Z',
+		startTime: '2026-12-22T17:56:53Z',
 		durationSec: null,
 		views: 24550,
 		category: 'Just Chatting',
 		masterUrl: 'https://fa723fc1b171.us-west-2.playback.live-video.net/api/video/v1/x.m3u8?token=t',
 	});
 	assert.equal(webUrl(media), 'https://kick.com/somechannel');
+});
+
+test('every start time is UTC and says so, whichever way Kick writes it', () => {
+	assert.equal(normalizeVod({ id: '1', start_time: '2026-12-01 10:00:00' }, 'x').startTime, '2026-12-01T10:00:00Z');
+	assert.equal(normalizeVod({ id: '1', start_time: '2026-12-01T10:00:00+00:00' }, 'x').startTime, '2026-12-01T10:00:00Z');
+	assert.equal(normalizeVod({ id: '1' }, 'x').startTime, null);
+	assert.equal(normalizeClip({ id: '1', created_at: '2026-12-01T10:00:00.250Z' }, 'x').startTime, '2026-12-01T10:00:00.250Z');
 });

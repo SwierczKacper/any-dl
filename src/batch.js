@@ -260,6 +260,22 @@ export function keyFromUrl(url, providers) {
 	}
 }
 
+/** Whether a source link is a channel's own page, as a --live recording carries. */
+function isChannelLink(url, providers) {
+	let parsed;
+	try {
+		parsed = new URL(String(url ?? '').trim());
+	} catch {
+		return false;
+	}
+	const provider = providers.find((candidate) => candidate.matchUrl(parsed));
+	try {
+		return provider?.parseTarget(parsed.href).type === 'channel';
+	} catch {
+		return false;
+	}
+}
+
 /**
  * A --split part is titled "<title> (part 2/5)" or "(part 2/5: Chapter)": one
  * piece, not the item. The chapter is a game name and may hold brackets of its
@@ -325,7 +341,9 @@ function inQuality(file, wanted) {
  *
  * Only a file tagged with this very item can be called a cut: one that says
  * nothing about itself (saved before 4.3.0, or by something else) is trusted by
- * its name, as it always was. One that has the link but not the stretch it holds
+ * its name, as it always was. A --live recording has the channel's link, and
+ * holds whatever part of the broadcast was on while it ran: it counts when it is
+ * as long as what is wanted. One that has the link but not the stretch it holds
  * (saved before that was written) is judged by its length when `byLength`, which
  * only a run after whole items can do, and trusted otherwise. A file that does
  * not say its quality has the one in its name. A --split part that says its
@@ -346,8 +364,11 @@ export function copyByName(path, key, wanted, { byLength = true, providers, read
 		return { durationSec: tags.durationSec, stretch, quality: parseQuality(tags.keywords) };
 	};
 	const file = key ? tagsOf(path) : null;
-	if (!file) return path;
-	if (!inOtherQuality(file, wanted) && (file.stretch ? fileHolds(file, wanted) : !byLength || holdsWholeItem(file.durationSec, wanted.itemSec))) return path;
+	const recording = key && !file && isChannelLink(readTags(path)?.comment, providers);
+	if (!file && !recording) return path;
+	if (recording) {
+		if (wanted.from == null && wanted.to == null && holdsWholeItem(readTags(path)?.durationSec, wanted.itemSec)) return path;
+	} else if (!inOtherQuality(file, wanted) && (file.stretch ? fileHolds(file, wanted) : !byLength || holdsWholeItem(file.durationSec, wanted.itemSec))) return path;
 	const stem = path.replace(/\.mp4$/i, '');
 	for (let n = 2; exists(`${stem} (${n}).mp4`); n++) {
 		const copy = tagsOf(`${stem} (${n}).mp4`);

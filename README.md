@@ -790,7 +790,9 @@ and after Ctrl+C:
 `--wait` checks once a minute until the channel goes live and then records, so
 it can be left running before a stream is due. Nothing is asked once it is in
 play — without `--quality` it takes the best — because nobody may be at the
-keyboard when the stream starts. Ctrl+C while waiting simply stops.
+keyboard when the stream starts. A stream that cannot be opened just as the
+channel goes live is tried again every five seconds for a minute, then every
+minute. Ctrl+C while waiting simply stops.
 
 `--json` and `--qualities` work with `--live` too, describing the broadcast
 under way. `--from`, `--to`, `--length`, `--chapter`, `--split`, `--clips`,
@@ -1220,7 +1222,7 @@ and three events of their own:
 | --- | --- | --- |
 | `advert` | `seconds` | after each advert left out, with its length |
 | `missed` | `seconds`, `reason` | after each stretch that could not be fetched; `reason` is `window` (it left the playlist before it could be fetched, as after a lost connection) or `failed` (a piece kept failing) |
-| `waiting` | `provider`, `channel`, `nextCheckSec` | with `--wait`, once before each check while the channel is not live |
+| `waiting` | `provider`, `channel`, `nextCheckSec` | with `--wait`, once before each check while the channel is not live, or its stream cannot be opened yet |
 
 When the recording stops, it is combined into the MP4 with `combining` lines as
 usual. Those do carry `totalSeconds` and `ratio`, since the recorded length is
@@ -1381,6 +1383,18 @@ file recording how far it got. Both disappear once the MP4 is written; if the
 download stops, both stay, and running the same command again continues from
 there.
 
+Every cut of a video has the same name as the whole of it, so what is unfinished
+is told apart by the range noted in that small file. Running another range beside
+an interrupted download leaves it as it is and works in `<name>.mp4.2.part`, or
+the first number that is free; each is found again when its own range is asked for,
+even if another one has been saved as `<name>.mp4` since. Nothing unfinished is
+removed for being old. A run that works beside one says so, in a line beginning
+with `Kept:` that has its range, its size and the name of the file, so that it can
+be finished or deleted. An unfinished `--live` recording is stepped around the same
+way.
+
+Asking for the same range in another quality does start its partial over.
+
 A whole Facebook video is not a playlist but one finished MP4. It is fetched the
 same way all the same, two megabytes at a time, and the `.part` file is then
 simply the beginning of that MP4. Its address is signed anew on every run and
@@ -1467,6 +1481,7 @@ src/segments.js         media playlist parsing and range selection
 src/downloader.js       fetching segments, in order, with resume and retry
 src/join.js             picture and sound served as two files: index, lengths, ffmpeg 4.4
 src/single-file.js      fetching a video served as one MP4 in ranges, so it resumes
+src/working.js          which .part file a download uses, so a cut and the whole do not share one
 src/live.js             --live: polling a live playlist, leaving adverts out, and
                         --from-start: following the site's own recording
 src/parts.js            --split planning, --replan and the parts register
@@ -1811,8 +1826,11 @@ same command again and it continues from the last piece it finished, re-fetching
 at most what arrived in the last couple of seconds. The exceptions are clips,
 and a range or a `--split` part of a Facebook video, which start again (unless it
 is of a size with its sound in a second file, such as `1080p-vp9`). Running
-out of disk is the same story: free some space and run it again. Change the quality or the `--from` / `--to` range
-and it starts again, because that is a different set of pieces.
+out of disk is the same story: free some space and run it again. Change the
+quality and it starts again, because that is a different set of pieces. Another
+`--from` / `--to` range is a download of its own: the unfinished one is kept,
+with a line saying where, and resumes when you ask for its range again. If you no
+longer want it, delete the `.part` file and the `.part.state` beside it.
 
 **Can I run the same download twice at once?**
 No, and the tool now refuses to. Two runs share the `.part` file, the resume
