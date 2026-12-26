@@ -1,5 +1,23 @@
 # Changelog
 
+## 4.20.0
+
+- **A Facebook video whose H.264 file is tiny now says so when there is more.** A
+  run that takes the best size without showing a list, and gets less than 480p,
+  adds a line such as `This is 224p. There is 1080p-vp9 as well, …
+  --quality 1080p-vp9`. What is downloaded does not change. It costs one more look
+  at the page, made while the video downloads.
+- **`--from`, `--to` and `--length` for Facebook's sizes with their sound in a
+  second file**, such as `1080p-vp9`. Only the pieces around the cut are fetched
+  (one megabyte for half a minute out of an 86-minute video), an interrupted cut
+  resumes, and picture and sound start together exactly as in a cut of the H.264
+  file. `--split` is still refused for these sizes.
+- **Facebook's sizes with their sound in a second file download again with newer
+  versions of ffmpeg.** With ffmpeg 9.1, a `1080p-vp9` or the like that took under
+  half a second to join ended with `ffmpeg produced an empty file` or `Combining
+  produced 00:00:00 of video`, although the MP4 was complete. ffmpeg 4.4 was not
+  affected.
+
 ## 4.19.0
 
 - **Each MP4 now names its quality**, in its keywords: `Quality: 720p60`. `--all`

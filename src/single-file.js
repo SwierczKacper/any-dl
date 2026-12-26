@@ -1,5 +1,6 @@
 import { readFile, stat } from 'node:fs/promises';
 import { downloadSegments, fetchSegment, FORMAT_FILE, holdsAt } from './downloader.js';
+import { fragmentIndex, fragmentsBetween, MAX_HEADER } from './join.js';
 import { isWebUrl, UserFacingError } from './util.js';
 
 /**
@@ -144,6 +145,37 @@ function looksLikeMp4(head) {
 	return head.length >= 8 && head.toString('latin1', 4, 8) === 'ftyp';
 }
 
+/** The index of a fragmented MP4, or null when it has none that can be used. */
+async function readIndex({ size, head, fetch }) {
+	let start = head;
+	for (;;) {
+		const index = fragmentIndex(start);
+		if (index) {
+			const last = index.fragments.at(-1);
+			return last.offset + last.length <= size ? index : null;
+		}
+		const next = Math.min(start.length * 4, MAX_HEADER, size);
+		if (next <= start.length) return null;
+		start = Buffer.concat([start, await fetch(start.length, next - start.length)]);
+	}
+}
+
+/**
+ * Where the fragments that hold `from` to `to` of the MP4 at `url` begin, and
+ * where the whole file ends: `{ start, total }` in seconds, or null when its
+ * fragments cannot be had one by one.
+ */
+export async function findCut({ url, renew = null, from, to, signal }) {
+	try {
+		const index = await readIndex(await openRemote({ url, renew, signal }));
+		return index && { start: fragmentsBetween(index, { from, to }).start, total: index.fragments.at(-1).end };
+	} catch (error) {
+		if (signal?.aborted) throw error;
+		if (error.reason === 'no-ranges') return null;
+		throw new UserFacingError(`Could not fetch the video: ${error.message}.`, 'Run the same command again.');
+	}
+}
+
 /**
  * How many bytes of `target` an earlier run of this same download left: 0 when
  * there is nothing, null when there is a file but no record that says it is ours.
@@ -168,22 +200,27 @@ export async function ownPartialBytes(target, owner, { anyFormat = false } = {})
 }
 
 /**
- * Fetch the whole file at `url` into `target`.
+ * Fetch the whole file at `url` into `target`, or with `cut` (`{ from, to }`) only
+ * the header of a fragmented MP4 and the fragments that hold that stretch, one after
+ * the other: a file ffmpeg reads once its index is hidden (see join.js).
  *
  * Resolves what downloadSegments does, or `{ unsuitable }` with nothing touched
  * when this is not the way to get it: 'ranges' (the server serves only the whole
- * file, does not say how long it is, or it is not an MP4) or 'taken' (`target` is
+ * file, does not say how long it is, or it is not an MP4 or not one that can be
+ * taken apart for a cut) or 'taken' (`target` is
  * a file of someone else's). `onRestart` is called when an earlier partial turns
  * out to be of another file and is given up.
  */
-export async function downloadFile({ url, renew = null, target, durationSec, owner, concurrency, pieceBytes = PIECE_BYTES, onProgress, onRestart, signal }) {
+export async function downloadFile({ url, renew = null, target, cut = null, durationSec, owner, concurrency, pieceBytes = PIECE_BYTES, onProgress, onRestart, signal }) {
 	const earlier = await ownPartialBytes(target, owner);
 	if (earlier == null) return { unsuitable: 'taken' };
 
 	const stopped = { bytes: 0, seconds: 0, completed: 0, interrupted: true, resumedFrom: 0 };
 	let remote;
+	let index = null;
 	try {
 		remote = await openRemote({ url, renew, signal });
+		if (cut) index = await readIndex(remote);
 	} catch (error) {
 		if (signal?.aborted) return stopped;
 		if (error.reason === 'no-ranges') return { unsuitable: 'ranges' };
@@ -193,23 +230,31 @@ export async function downloadFile({ url, renew = null, target, durationSec, own
 		);
 	}
 	const { size, etag, head } = remote;
-	if (!looksLikeMp4(head) || size / pieceBytes > MAX_PIECES) return { unsuitable: 'ranges' };
+	if (!looksLikeMp4(head) || size / pieceBytes > MAX_PIECES || (cut && !index)) return { unsuitable: 'ranges' };
 
+	// What of the file is wanted, in the order it is written.
+	const spans = cut ? [{ offset: 0, length: index.headerBytes }, fragmentsBetween(index, cut)] : [{ offset: 0, length: size }];
+	const wanted = spans.reduce((sum, { length }) => sum + length, 0);
 	const segments = [];
-	for (let offset = 0; offset < size; offset += pieceBytes) {
-		const length = Math.min(pieceBytes, size - offset);
-		// The share of the running time, for the progress: the ranges fall where
-		// they fall, and nothing depends on it being exact.
-		segments.push({ index: segments.length, offset, length, seconds: (durationSec * length) / size });
+	for (const span of spans) {
+		for (let done = 0; done < span.length; done += pieceBytes) {
+			const length = Math.min(pieceBytes, span.length - done);
+			// The share of the running time, for the progress: the ranges fall where
+			// they fall, and nothing depends on it being exact.
+			segments.push({ index: segments.length, offset: span.offset + done, length, seconds: (durationSec * length) / wanted });
+		}
 	}
 
 	const verify = async ({ state, bytes }) => {
 		if (etag && state.etag && etag !== state.etag) return false;
-		if (!(await holdsAt(target, 0, head.subarray(0, bytes)))) return false;
-		const length = Math.min(COMPARE_BYTES, bytes);
+		if (!(await holdsAt(target, 0, head.subarray(0, Math.min(bytes, spans[0].length))))) return false;
+		// In a cut, the end of the partial lies further into the site's file.
+		const past = bytes - spans[0].length;
+		const [offset, reached] = past > 0 ? [spans[1].offset, past] : [0, bytes];
+		const length = Math.min(COMPARE_BYTES, reached);
 		let tail;
 		try {
-			tail = await remote.fetch(bytes - length, length);
+			tail = await remote.fetch(offset + reached - length, length);
 		} catch (error) {
 			if (signal?.aborted) throw error;
 			throw new UserFacingError(
@@ -229,7 +274,7 @@ export async function downloadFile({ url, renew = null, target, durationSec, own
 			owner,
 			file: {
 				// The piece size too, because the record counts in pieces.
-				signature: `file:${size}:${pieceBytes}`,
+				signature: `file:${size}:${pieceBytes}${cut ? `:${spans[1].offset}+${spans[1].length}` : ''}`,
 				etag,
 				fetch: (segment, onBytes) => remote.fetch(segment.offset, segment.length, onBytes),
 				verify,

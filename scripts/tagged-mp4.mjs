@@ -11,14 +11,20 @@ export const box = (type, ...bodies) => {
 	return Buffer.concat([head, body]);
 };
 
-const track = (type, seconds) => {
+// `seconds` may be `[media, played]`: longer than what its edit list plays.
+const track = (type, length) => {
+	const [seconds, played] = [length].flat();
 	const mdhd = Buffer.alloc(24);
 	mdhd.writeUInt32BE(1000, 12);
 	mdhd.writeUInt32BE(Math.round(seconds * 1000), 16);
-	return box('trak', box('mdia', box('mdhd', mdhd), box('hdlr', Buffer.alloc(8), Buffer.from(type, 'latin1'), Buffer.alloc(13))));
+	const elst = Buffer.alloc(20);
+	elst.writeUInt32BE(1, 4);
+	elst.writeUInt32BE(Math.round((played ?? 0) * 1000), 8);
+	elst.writeInt32BE(Math.round((seconds - played) * 1000) || 0, 12);
+	return box('trak', ...(played == null ? [] : [box('edts', box('elst', elst))]), box('mdia', box('mdhd', mdhd), box('hdlr', Buffer.alloc(8), Buffer.from(type, 'latin1'), Buffer.alloc(13))));
 };
 
-/** `tracks` is optional: `{ vide: seconds, soun: seconds }`. */
+/** `tracks` is optional: `{ vide: seconds, soun: seconds }`, or `[media, played]` seconds for one with an edit list. */
 export function taggedMp4({ durationSec, tracks = {}, ...tags }) {
 	const mvhd = Buffer.alloc(100);
 	mvhd.writeUInt32BE(1000, 12);

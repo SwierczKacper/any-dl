@@ -885,16 +885,18 @@ What there is and what there is not:
   only the full name takes one: `--quality 1080p-vp9`. With `best`, no
   `--quality` in a script, or a plain `--quality 1080` you get the H.264 file, and
   the last of these says what else there is. For some old videos it matters most:
-  the H.264 file is 224p and the VP9 one 1080p. Many of these sizes have their
+  the H.264 file is 224p and the VP9 one 1080p. When the best H.264 file is under
+  480p, a run without the list says so at the end and names the larger size. Many of these sizes have their
   sound in a second file. Both are fetched, each resuming on its own, and joined
-  without re-encoding; such a size downloads whole only, without `--from`, `--to`
-  or `--split`. A size named in full that the video does not have is replaced by the
+  without re-encoding. `--from`, `--to` and `--length` work on them and fetch only
+  the pieces around the cut; `--split` does not. A size named in full that the video does not have is replaced by the
   next smaller H.264 one, with a message saying so.
 - **Videos and reels of any length**, uploaded last week or years ago, two-hour
   documentaries included. A whole video is fetched in pieces and
   [resumes](#how-it-works) when interrupted, like a stream. `--from`, `--to`,
   `--length` and `--split` work too, but there ffmpeg seeks in the file on
-  Facebook's side, so an interrupted range or part starts again.
+  Facebook's side, so an interrupted range or part starts again. (A range of a
+  size with its sound in a second file does resume.)
 - **No listings.** Facebook does not show a page's videos to a visitor who is
   not logged in, so `--list`, `--all` and `--clips` say so instead of listing.
   A page link, or `any-dl facebook <name>`, is refused the same way.
@@ -1307,9 +1309,10 @@ of each file are then read for its picture size and codec, which is how the
 qualities get their names. A short or share link is opened first and the id
 read off where it lands. The page lists only what it thinks the browser can play,
 and to that bare user-agent it names H.264 alone. So when the larger sizes can
-matter — for the list, `--qualities`, `--json` or a `--quality` above what there
-is — the page is asked for once more as Firefox would, and the VP9 or AV1 sizes
-are read from it.
+matter — for the list, `--qualities`, `--json`, a `--quality` above what there
+is, or a best H.264 file under 480p — the page is asked for once more as Firefox
+would, and the VP9 or AV1 sizes are read from it. In the last case that happens
+while the video downloads, and is given up on two seconds after it is saved.
 
 **2. Ask each site for the stream.** In December 2026 Kick gave every VOD a new
 id and stopped putting the stream URL in its listings: the old endpoints now
@@ -1393,6 +1396,14 @@ working files go, so a video never comes out mute without a word. ffmpeg 4.4 is
 enough for that; it misplaces the sound of such files by a tenth of a second, and
 the download works around it.
 
+Both files consist of short fragments, five seconds of picture or two of sound,
+with an index of them at the start. For `--from` and `--to` only that index and the
+fragments that hold the range are fetched. Each fragment of the picture begins with
+a keyframe, so the MP4 holds up to five seconds more before the start of the range,
+with a note telling the player to begin at the exact place; the sound begins at the
+same keyframe, so a player that ignores the note is early but still in sync. An
+index that is missing, or does not cover the whole video, is an error.
+
 **This needs roughly twice the final size while it runs**, since the pieces and
 the MP4 built from them are on disk together until the last moment. The picker
 and the space check both account for that, so a quality that would not survive
@@ -1449,7 +1460,7 @@ src/browser.js          Chrome detection + reading the Cloudflare-protected API
 src/hls.js              master playlist parsing and quality selection
 src/segments.js         media playlist parsing and range selection
 src/downloader.js       fetching segments, in order, with resume and retry
-src/join.js             picture and sound served as two files: lengths, ffmpeg 4.4
+src/join.js             picture and sound served as two files: index, lengths, ffmpeg 4.4
 src/single-file.js      fetching a video served as one MP4 in ranges, so it resumes
 src/live.js             --live: polling a live playlist, leaving adverts out, and
                         --from-start: following the site's own recording
@@ -1793,9 +1804,9 @@ has. This tool can only see the former.
 Yes. Ctrl+C leaves a `.part` file beside the output and tells you so; run the
 same command again and it continues from the last piece it finished, re-fetching
 at most what arrived in the last couple of seconds. The exceptions are clips,
-and a range or a `--split` part of a Facebook video, which start again. Running
-out of disk is the same story: free some
-space and run it again. Change the quality or the `--from` / `--to` range
+and a range or a `--split` part of a Facebook video, which start again (unless it
+is a range of a size with its sound in a second file, such as `1080p-vp9`). Running
+out of disk is the same story: free some space and run it again. Change the quality or the `--from` / `--to` range
 and it starts again, because that is a different set of pieces.
 
 **Can I run the same download twice at once?**

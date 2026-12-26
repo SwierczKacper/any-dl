@@ -413,12 +413,13 @@ export function variantsFrom(sources, probes = [], aspect = null) {
 }
 
 /** The size of the picture, its codec, and for a fragmented file its length; the whole file's size as `bytes`. */
-async function probe(url) {
+async function probe(url, signal = null) {
 	let bytes = null;
 	try {
 		const head = await getBytes(url, PROBE_BYTES, {
 			headers: { 'User-Agent': 'Mozilla/5.0' },
 			timeout: 15_000,
+			signal,
 			onResponse: (response) => {
 				bytes = Number(/\/(\d+)$/.exec(response.headers.get('content-range') ?? '')?.[1]) || null;
 			},
@@ -510,8 +511,8 @@ const pathOf = (url) => {
  * Facebook serves some as a finished file with sound and some as two; of the
  * same size the finished one is preferred, as it needs no joining.
  */
-export async function moreQualities(media) {
-	const page = await getPage(webUrl(media), { headers: { ...PAGE_HEADERS, 'User-Agent': BROWSER_USER_AGENT } });
+export async function moreQualities(media, { signal = null } = {}) {
+	const page = await getPage(webUrl(media), { headers: { ...PAGE_HEADERS, 'User-Agent': BROWSER_USER_AGENT }, signal });
 	const found = videoFromPage(page.text, media.id);
 	// The page showed the video a moment ago, so this is a page to log in or the
 	// like, not a video without larger sizes.
@@ -522,7 +523,7 @@ export async function moreQualities(media) {
 	const above = Math.max(0, ...(media.variants ?? []).map(({ height }) => height ?? 0));
 	const known = new Set((media.variants ?? []).map(({ url }) => pathOf(url)));
 	const files = found.sources.filter((url) => !known.has(pathOf(url)));
-	const whole = variantsFrom(files, await Promise.all(files.map(probe)))
+	const whole = variantsFrom(files, await Promise.all(files.map((url) => probe(url, signal))))
 		.filter(({ codec, height }) => (codec === 'vp9' || codec === 'av1') && height > above)
 		.map((variant) => ({ ...variant, optIn: true }));
 
@@ -530,8 +531,8 @@ export async function moreQualities(media) {
 	if (apart.length > 0) {
 		// The manifest gives the VP9 sizes their peak bitrate, more than twice the
 		// average. The size of the files is what the space check needs.
-		const sound = apart[0].sound ? await probe(apart[0].sound.url) : null;
-		const pictures = await Promise.all(apart.map(({ url }) => probe(url)));
+		const sound = apart[0].sound ? await probe(apart[0].sound.url, signal) : null;
+		const pictures = await Promise.all(apart.map(({ url }) => probe(url, signal)));
 		apart.forEach((variant, i) => {
 			const { bytes, seconds } = pictures[i];
 			if (bytes && (!sound || sound.bytes)) variant.bandwidth = Math.round(((bytes + (sound?.bytes ?? 0)) * 8) / media.durationSec);
@@ -621,7 +622,7 @@ export async function getVideo(idOrLink) {
 	if (/\/login/.test(new URL(page.url).pathname)) throw new UserFacingError(NOT_SHOWN, NOT_SHOWN_HINT);
 
 	const media = mediaFromPage(page.text, id);
-	const probes = await Promise.all(media.sources.map(probe));
+	const probes = await Promise.all(media.sources.map((url) => probe(url)));
 	const variants = variantsFrom(media.sources, probes, media.aspect);
 	const { sources, aspect, ...rest } = media;
 	return { ...rest, directUrl: variants[0]?.url ?? rest.directUrl, variants };

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildFfmetadata } from './chapters.js';
 import { hideFragmentIndex } from './join.js';
+import { readMp4Tracks } from './mp4tags.js';
 import { formatQuality, formatStretch } from './stretch.js';
 import { formatDate } from './ui.js';
 import { UserFacingError } from './util.js';
@@ -143,7 +144,7 @@ function statOrNull(path) {
 }
 
 /** Exported so the argument construction — notably the --from/--to maths — is testable. */
-export function buildArgs({ url, sound = null, output, from, to, faststart, metadata, chaptersFile = null }) {
+export function buildArgs({ url, sound = null, soundFrom = null, output, from, to, faststart, metadata, chaptersFile = null }) {
 	const args = ['-hide_banner', '-loglevel', 'error'];
 
 	// Long VODs are streamed over HTTP for hours; survive transient drops. These
@@ -163,17 +164,25 @@ export function buildArgs({ url, sound = null, output, from, to, faststart, meta
 	}
 
 	// Placed before -i so ffmpeg seeks instead of decoding through the skipped part.
-	if (from != null) args.push('-ss', String(from));
+	if (from != null && !sound) args.push('-ss', String(from));
 
 	// Picture and sound in two files. ffmpeg would move each to begin at zero by
 	// itself, and sound begins a little before zero, with the encoder's warm-up:
 	// it would end up a tenth of a second late. -copyts keeps the times as they
 	// are. The streams are named so that a missing one is an error, not a silent
 	// video.
+	//
+	// A cut of the two is not a seek: the picture file begins with the keyframe
+	// before the cut, and moving the times back by `from` puts what comes before it
+	// below zero, which the MP4 then says to skip. Only the sound is sought in, to
+	// that keyframe, so that a player that skips nothing still has the two
+	// together. That position is one in the video, not counted from the first
+	// fragment there is, which is what -seek_timestamp says.
 	if (sound) args.push('-copyts');
+	const shift = sound && from != null ? ['-itsoffset', String(-from)] : [];
 
-	args.push('-i', url);
-	if (sound) args.push('-i', sound);
+	args.push(...shift, '-i', url);
+	if (sound) args.push(...shift, ...(soundFrom != null ? ['-seek_timestamp', '1', '-ss', String(soundFrom)] : []), '-i', sound);
 
 	// Chapters come in as a second input holding no streams, only an FFMETADATA
 	// document. Having no streams, it leaves ffmpeg's own choice of video and
@@ -207,9 +216,10 @@ export function buildArgs({ url, sound = null, output, from, to, faststart, meta
  * when the total duration is unknown.
  *
  * `sound` is a second local file whose sound goes with the picture of `url`,
- * local as well.
+ * local as well. For a cut of the two, each holds only the fragments around it, and
+ * `soundFrom` is where the picture's begin.
  */
-export async function download({ url, sound = null, output, durationSec, from, to, faststart = false, metadata, chapters, onProgress }) {
+export async function download({ url, sound = null, soundFrom = null, output, durationSec, from, to, faststart = false, metadata, chapters, onProgress }) {
 	const ffmpegPath = requireFfmpeg();
 
 	// The chapters file lives in its own temporary folder rather than beside the
@@ -222,12 +232,17 @@ export async function download({ url, sound = null, output, durationSec, from, t
 		writeFileSync(chaptersFile, buildFfmetadata(chapters));
 	}
 
-	let restoreIndex = null;
+	const hidden = [];
 	try {
-		if (sound) restoreIndex = hideFragmentIndex(sound);
-		return await runFfmpeg({ ffmpegPath, url, sound, output, durationSec, from, to, faststart, metadata, chaptersFile, onProgress });
+		if (sound) hidden.push(hideFragmentIndex(sound, { always: soundFrom != null }));
+		if (soundFrom != null) hidden.push(hideFragmentIndex(url, { always: true }));
+		const result = await runFfmpeg({ ffmpegPath, url, sound, soundFrom, output, durationSec, from, to, faststart, metadata, chaptersFile, onProgress });
+		// With -copyts, ffmpeg counts the position it reports from the first one it
+		// had to report, and a join over before that comes out as 0. The file knows.
+		if (sound && !result.interrupted) result.seconds = Math.max(0, ...(readMp4Tracks(output) ?? []).map(({ seconds }) => seconds ?? 0));
+		return result;
 	} finally {
-		restoreIndex?.();
+		for (const putBack of hidden) putBack?.();
 		if (chaptersDir) rmSync(chaptersDir, { recursive: true, force: true });
 	}
 }
@@ -269,8 +284,8 @@ export function stopFfmpeg(child, platform = process.platform, graceMs = WINDOWS
 	return () => clearTimeout(timer);
 }
 
-function runFfmpeg({ ffmpegPath, url, sound, output, durationSec, from, to, faststart, metadata, chaptersFile, onProgress }) {
-	const args = buildArgs({ url, sound, output, from, to, faststart, metadata, chaptersFile });
+function runFfmpeg({ ffmpegPath, url, sound, soundFrom, output, durationSec, from, to, faststart, metadata, chaptersFile, onProgress }) {
+	const args = buildArgs({ url, sound, soundFrom, output, from, to, faststart, metadata, chaptersFile });
 
 	const expectedDuration =
 		to != null ? to - (from ?? 0) : durationSec != null ? durationSec - (from ?? 0) : null;
