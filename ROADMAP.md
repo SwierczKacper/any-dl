@@ -199,12 +199,6 @@ before it becomes anything more than a line in this section.
 - **Completion accepts short options with the value attached, any-dl does not.**
   The bash, zsh and fish scripts complete `-q72` or `-dDIR`, which the tool then
   refuses as an unknown option. Either side could give way.
-- **A `--split` plan keeps its name even when nothing was saved from it.** A run
-  that stops before its first part, for lack of disk space say, leaves a
-  `.parts.json` with no part finished. Repeated in another quality, it is saved
-  as `… (2)` although nothing stands in the way. Taking over a plan with no
-  parts and no pieces would be safe on disk, but the first command, run again,
-  would then find its plan gone.
 - **A VOD split while the stream is still running starts over once it has
   grown.** The longer video is another range, so its parts go to `… (2)` and the
   first minutes are downloaded again. Nothing is lost; carrying on from the last

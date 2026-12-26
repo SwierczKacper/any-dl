@@ -757,6 +757,9 @@ async function downloadInParts({ outputDir, outputName: requested, from, to, med
 			const why = claimed.why ? `the plain name already has ${claimed.why}` : 'that is where this download was started';
 			info(`Parts:   ${claimed.registry ? 'carrying on' : 'saved'} as "${stem} - part NN.mp4"; ${why}.`);
 		}
+		if (claimed.replaces != null) {
+			info(`Parts:   an earlier plan under this name${claimed.replaces ? ` (${claimed.replaces})` : ''} had nothing saved from it, so this one takes its place.`);
+		}
 		const code = await downloadPlan({
 			...rest,
 			outputDir,

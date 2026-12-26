@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **A `--split` plan nothing was saved from no longer keeps its name.** A run
+  that stopped before its first part, on a full disk say, left a `.parts.json`
+  behind, and the same video in another quality was then numbered from `… (2)`
+  with nothing in the way. Such a plan is now replaced, and the run says so. One
+  with a finished part, even one moved away since, or with pieces of a part on
+  disk is left alone as before.
+
 ## 4.14.1
 
 - **Ctrl+C during `--split` of a Facebook video no longer leaves an extra

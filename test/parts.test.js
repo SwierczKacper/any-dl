@@ -796,3 +796,56 @@ test('a folder that cannot be listed is a message, not a stack trace', { skip: p
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+// --- a plan nothing was saved from ------------------------------------------------
+
+const unusedPlan = (signature, extra = {}) =>
+	JSON.stringify({ version: 1, signature, parts: [{ index: 1, from: 0, to: 3600, done: false }, { index: 2, from: 3600, to: 7200, done: false }], ...extra });
+
+test('claimPartsName gives the name of a plan nothing was saved from to the next one', async () => {
+	await withFolder({ 's.parts.json': unusedPlan('twitch:42:1080p60:0:7200') }, async (dir) => {
+		const claimed = await claimPartsName({ dir, file: 's.mp4', signature: 'twitch:42:480p30:0:7200' });
+		assert.deepEqual(claimed, { file: 's.mp4', registry: null, why: null, replaces: 'quality 1080p60' });
+		assert.ok((await claimIn(dir)).registry, 'the same download still finds its plan');
+	});
+	// A plan re-cut before anything was saved is no more used than it was.
+	const recut = unusedPlan('twitch:42:720p60:0:7200', { replans: [{ afterPart: 0 }], nameWidth: 2 });
+	await withFolder({ 's.parts.json': recut }, async (dir) => {
+		assert.equal((await claimIn(dir)).file, 's.mp4');
+	});
+	// Under a number: with the plain name taken for good, "(2)" is used again.
+	await withFolder({ 's.parts.json': registerFor('twitch:42:360p30:0:7200'), 's (2).parts.json': unusedPlan('twitch:42:720p60:0:7200') }, async (dir) => {
+		const claimed = await claimIn(dir);
+		assert.equal(claimed.file, 's (2).mp4');
+		assert.equal(claimed.replaces, 'quality 720p60');
+		assert.match(claimed.why, /quality 360p30/);
+	});
+});
+
+test('claimPartsName keeps the name of a plan that anything was, or may be, saved from', async () => {
+	const other = 'twitch:42:720p60:0:7200';
+	const plan = unusedPlan(other);
+	const parts = (change) => JSON.stringify({ ...JSON.parse(plan), parts: JSON.parse(plan).parts.map((part, i) => ({ ...part, ...change[i] })) });
+	const cases = {
+		'a finished part that was moved away': { 's.parts.json': parts([{ done: true }]) },
+		'a part not marked done but with its file noted': { 's.parts.json': parts([{ file: 's - part 01.mp4' }]) },
+		'a finished part on disk': { 's.parts.json': plan, 's - part 01.mp4': 'x' },
+		'pieces of a part': { 's.parts.json': plan, 's - part 01.mp4.part': 'x' },
+		'the record of its pieces': { 's.parts.json': plan, 's - part 01.mp4.part.state': 'x' },
+		'a re-cut made after a finished part': { 's.parts.json': unusedPlan(other, { replans: [{ afterPart: 1 }] }) },
+		'another video': { 's.parts.json': unusedPlan('twitch:43:1080p60:0:7200') },
+		'a version not known here': { 's.parts.json': unusedPlan(other, { version: 2 }) },
+		'a run in progress': { 's.parts.json': plan, 's.mp4.lock': JSON.stringify({ pid: process.ppid }) },
+	};
+	for (const [name, files] of Object.entries(cases)) {
+		await withFolder(files, async (dir) => {
+			const claimed = await claimIn(dir);
+			assert.equal(claimed.file, 's (2).mp4', name);
+			assert.equal(claimed.replaces, undefined, name);
+		});
+	}
+	// This run holds the lock on the plain name itself by then.
+	await withFolder({ 's.parts.json': plan, 's.mp4.lock': JSON.stringify({ pid: process.pid }) }, async (dir) => {
+		assert.equal((await claimIn(dir)).file, 's.mp4');
+	});
+});

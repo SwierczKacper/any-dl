@@ -1549,7 +1549,8 @@ Parts already there are never written over. If the name is taken by another
 download of the same video — a different range, quality or choice of chapters,
 or parts whose `.parts.json` is gone — the new one is numbered from `… (2)`,
 with a `.parts.json` of its own, and says so. Run either command again and each
-finds its own parts:
+finds its own parts. Only a plan nothing was ever saved from, left by a run that
+stopped before its first part, gives up its name:
 
 ```
 › Parts:   saved as "moistcr1tikal - 2026-11-25 - Gta 6 (2) - part NN.mp4"; the plain name already has parts of another download of this video (range 00:00:00 → 00:01:00).

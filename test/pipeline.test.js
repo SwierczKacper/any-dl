@@ -778,3 +778,29 @@ test('a --split batch skips a finished register only when it covers what is aske
 		assert.equal((await run(whole)).status, 'skipped');
 	});
 });
+
+test('a --split plan that nothing was saved from gives its name to the next one', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const options = site.options('--split', '20s');
+		const run = (range) => downloadMedia(vod(site.base), provider, options, range);
+		const register = join(site.dir, `${STEM}.parts.json`);
+
+		// What a run stopped by a full disk leaves: the plan, and no part.
+		assert.equal((await run({ from: null, to: null })).code, 0);
+		const { complete, ...plan } = readJsonFile(register);
+		assert.equal(complete, true);
+		for (const name of site.files()) rmSync(join(site.dir, name));
+		const signature = plan.signature.replace(':360p30:', ':1080p60:');
+		assert.notEqual(signature, plan.signature);
+		writeFileSync(register, JSON.stringify({ ...plan, signature, parts: plan.parts.map(({ index, from, to }) => ({ index, from, to, done: false })) }));
+
+		const result = await run({ from: null, to: null });
+		assert.equal(result.file, join(site.dir, `${STEM}.mp4`));
+		assert.equal(readJsonFile(register).signature, plan.signature);
+		assert.deepEqual(site.files(), [1, 2, 3].map((n) => `${STEM} - part 0${n}.mp4`).concat(`${STEM}.parts.json`));
+
+		// Its parts moved away, it is a finished download and keeps the name.
+		for (const n of [1, 2, 3]) rmSync(join(site.dir, `${STEM} - part 0${n}.mp4`));
+		assert.equal((await run({ from: 0, to: 40 })).file, join(site.dir, `${STEM} (2).mp4`));
+	});
+});

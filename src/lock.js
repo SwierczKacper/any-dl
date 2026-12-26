@@ -46,6 +46,12 @@ async function readHolder(path) {
 	}
 }
 
+/** Whether another process, still running, holds the lock for this output. */
+export async function lockedByAnother(outputPath) {
+	const holder = await readHolder(lockPathFor(outputPath));
+	return holder != null && holder.pid !== process.pid && isRunning(holder.pid);
+}
+
 async function writeLock(path) {
 	const handle = await open(path, 'wx');
 	try {
