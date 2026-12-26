@@ -133,7 +133,7 @@ Options
   -d, --dir <dir>       output directory (default: $ANY_DL_DIR, else current dir)
       --channel-dir     save into a per-channel subdirectory of the output directory
       --provider <site> which site to use, when a link does not already say
-      --from <time>     start at this position, e.g. 00:12:30
+      --from <time>     start at this position, e.g. 00:12:30 or 12m30s
       --to <time>       stop at this position, e.g. 01:45:00
       --length <time>   stop this long after --from (or after the start), instead
                         of --to: 90s, 15m, 1.5h, or a timecode like 00:01:30

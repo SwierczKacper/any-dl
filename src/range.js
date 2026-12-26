@@ -10,12 +10,12 @@ import { parseTimecode, parseUnitDuration, UserFacingError } from './util.js';
  * chapters.js; the parser has already refused it alongside these three.
  */
 
-/**
- * Seconds from a `--length` value: a timecode as `--from` takes it ("90",
- * "1:30", "00:01:30") or a duration as `--split` takes it ("90s", "2m", "1.5h").
- */
+/** Seconds from a timecode ("90", "1:30", "00:01:30") or units ("90s", "1h30m", "1.5h"), or null. */
+const parseTime = (value) => parseTimecode(value) ?? parseUnitDuration(value);
+
+/** Seconds from a `--length` value. */
 export function parseLength(value) {
-	const seconds = parseTimecode(value) ?? parseUnitDuration(value);
+	const seconds = parseTime(value);
 	if (seconds == null) {
 		throw new UserFacingError(
 			`--length is not a valid length: ${value}`,
@@ -28,11 +28,12 @@ export function parseLength(value) {
 
 /** `{ from, to }` in seconds, either one null for "from the start" / "to the end". */
 export function timeRange({ from: fromText = null, to: toText = null, length: lengthText = null } = {}) {
-	const from = fromText == null ? null : parseTimecode(fromText);
-	let to = toText == null ? null : parseTimecode(toText);
+	const from = fromText == null ? null : parseTime(fromText);
+	let to = toText == null ? null : parseTime(toText);
 
-	if (fromText != null && from == null) throw new UserFacingError(`--from is not a valid timecode: ${fromText}`);
-	if (toText != null && to == null) throw new UserFacingError(`--to is not a valid timecode: ${toText}`);
+	const hint = 'Give a timecode such as 01:12:30 or 90, or a time with units such as 1h12m30s or 90m.';
+	if (fromText != null && from == null) throw new UserFacingError(`--from is not a valid time: ${fromText}`, hint);
+	if (toText != null && to == null) throw new UserFacingError(`--to is not a valid time: ${toText}`, hint);
 	if (lengthText != null) {
 		// Also refused by the parser; repeated so this stays correct on its own.
 		if (toText != null) throw new UserFacingError('--length and --to both say where to stop; use one of them.');

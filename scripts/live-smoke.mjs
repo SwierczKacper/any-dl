@@ -31,7 +31,9 @@ import { formatBytes, formatDuration } from '../src/ui.js';
 // long-running channels likely to have something recent; the first one that
 // answers wins. Swap them freely — nothing depends on any particular channel.
 const SITES = [
-	{ provider: kick, channels: ['xqc', 'trainwreckstv', 'adinross', 'roshtein', 'xmerghani'] },
+	// Kick's answers differ between channels: with adverts in front of a VOD, the
+	// way to its recording was once broken while channels without them were fine.
+	{ provider: kick, channels: ['xqc', 'trainwreckstv', 'adinross', 'roshtein', 'xmerghani'], everyVodOf: ['trainwreckstv', 'xqc', 'konvy'] },
 	{ provider: twitch, channels: ['xqc', 'kaicenat', 'jynxzi', 'ibai', 'ewroon'] },
 	// Facebook lists nothing to a visitor who is not logged in, so these are
 	// videos rather than channels: long-standing uploads of large public pages.
@@ -87,6 +89,31 @@ async function findUsableVod({ provider, channels, videos }) {
 	return null;
 }
 
+/** The playlists of a few VODs on each of these channels, all of which have to open. */
+async function checkEveryVod({ provider, everyVodOf = [] }) {
+	const broken = [];
+	let opened = 0;
+	for (const channel of everyVodOf) {
+		let vods;
+		try {
+			vods = await provider.getChannelVods(channel, { limit: 3 });
+		} catch (error) {
+			log(`  ${channel} unavailable: ${error.message}`);
+			continue;
+		}
+		for (const vod of vods.filter(({ durationSec }) => durationSec > 0)) {
+			try {
+				await getVariants((await provider.resolvePlayable(vod)).masterUrl);
+				opened += 1;
+			} catch (error) {
+				broken.push(`${channel}/${vod.id}: ${error.message}`);
+			}
+		}
+	}
+	if (broken.length > 0) throw new Error(`${broken.length} of ${broken.length + opened} VODs could not be opened: ${broken.join('; ')}`);
+	if (opened > 0) log(`✓ ${opened} more VODs open`);
+}
+
 async function checkSite(site) {
 	log(`\n── ${site.provider.label} ──`);
 
@@ -100,6 +127,8 @@ async function checkSite(site) {
 	// A site that serves finished files hands its qualities over directly.
 	const variants = vod.masterUrl ? await getVariants(vod.masterUrl) : vod.variants;
 	log(`✓ playlist parsed — ${variants.length} qualities: ${variants.map((v) => v.name).join(', ')}`);
+
+	await checkEveryVod(site);
 
 	// Lowest quality on purpose: this is a liveness check, not a download.
 	const variant = selectVariant(variants, 'worst');

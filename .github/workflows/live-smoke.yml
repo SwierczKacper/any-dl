@@ -9,7 +9,7 @@ name: Live smoke test
 # is NOT attached to pull requests: these are third-party sites, and their
 # downtime must not block development here.
 #
-# A failure opens an issue. Nobody watches a weekly job, and this one sat broken
+# A failure opens an issue. Nobody watches a scheduled job, and this one sat broken
 # through three releases without anyone noticing, so a red tick that has to be
 # looked for is not a warning at all.
 on:
@@ -20,8 +20,8 @@ on:
         type: boolean
         default: false
   schedule:
-    # Mondays, 06:00 UTC.
-    - cron: '0 6 * * 1'
+    # Every day, 06:00 UTC: Kick changed its answers three times in December 2026.
+    - cron: '0 6 * * *'
 
 permissions:
   contents: read
@@ -67,7 +67,7 @@ jobs:
         if: failure() && (github.event_name == 'schedule' || inputs.simulate_failure)
         run: |
           cat > issue-body.md <<'MARKDOWN'
-          The weekly check against the real sites did not pass.
+          The daily check against the real sites did not pass.
 
           The run log says which site failed and how far it got: the check
           covers each site in turn and keeps going after one fails, so "one is
@@ -101,7 +101,7 @@ jobs:
           # Created on first use rather than assumed to exist, so this still
           # works in a fork or a fresh clone of the repository.
           gh label create live-smoke \
-            --description 'Opened automatically when the weekly live check fails' \
+            --description 'Opened automatically when the live check fails' \
             --color B60205 2>/dev/null || true
 
           existing="$(gh issue list --label live-smoke --state open --limit 1 --json number --jq '.[0].number // empty')"
