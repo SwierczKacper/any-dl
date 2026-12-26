@@ -1104,6 +1104,11 @@ Entries carry the fields above and nothing else. The stream URL is deliberately
 absent: producing one means fetching every playlist, and a listing has to stay
 cheap enough to poll.
 
+A channel with nothing to list prints `[]` and exits 0, with `--clips` too, so
+an empty channel can be told from a failure. A channel that does not exist, or a
+site that cannot be reached, prints nothing on stdout and exits 1. Without
+`--json`, an empty listing is still an error.
+
 **Metadata and the direct stream URL** for one VOD, without downloading:
 
 ```bash

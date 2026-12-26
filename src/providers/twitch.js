@@ -417,7 +417,16 @@ function edgesOf(connection, channel, what) {
 	if (!connection) {
 		throw new UserFacingError(`Twitch has no channel "${channel}".`, `Check the spelling — a login is what appears in the URL.`);
 	}
-	return (connection[what]?.edges ?? []).map((edge) => edge.node).filter(Boolean);
+	// No list at all is not the same as an empty one, which `--list --json` reports
+	// as a channel with nothing on it.
+	const edges = connection[what]?.edges;
+	if (!Array.isArray(edges)) {
+		throw new UserFacingError(
+			`Twitch answered, but not with a list of ${what === 'videos' ? 'VODs' : what}.`,
+			'Twitch may have changed its site. Check for a newer version of any-dl.'
+		);
+	}
+	return edges.map((edge) => edge.node).filter(Boolean);
 }
 
 async function vodPage(channel, sort, first) {

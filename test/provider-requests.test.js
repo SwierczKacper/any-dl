@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
+import { run } from '../src/cli.js';
 import { getText } from '../src/http.js';
 import * as kick from '../src/providers/kick.js';
 import * as twitch from '../src/providers/twitch.js';
@@ -619,4 +620,72 @@ test('Ctrl+C ends the wait for Kick', async () => {
 	const { results } = await askKick([refusal(403)], { signal: controller.signal, onSleep: () => controller.abort() });
 	assert.equal(results[0].outcome, controller.signal.reason);
 	assert.equal(results[0].requests, 1);
+});
+
+// --- An empty channel ----------------------------------------------------------
+
+/** The command itself with its output collected: `[]` on stdout, or the error. */
+async function list(args, answer) {
+	const out = [];
+	const { write } = process.stdout;
+	const { write: writeErr } = process.stderr;
+	// Only the listing: the test runner reports over stdout as well.
+	process.stdout.write = function capture(chunk, ...rest) {
+		if (typeof chunk === 'string' && chunk.startsWith('[')) return out.push(chunk) > 0;
+		return write.call(this, chunk, ...rest);
+	};
+	process.stderr.write = () => true;
+	try {
+		const code = await withFetch(answer, () => run(args));
+		return { code, out: out.join('') };
+	} catch (error) {
+		return { error, out: out.join('') };
+	} finally {
+		process.stdout.write = write;
+		process.stderr.write = writeErr;
+	}
+}
+
+const kickAnswers = (listing) => (call) => (/\/api\/v2\/channels\/somechannel$/.test(call.url) ? { id: 7 } : listing);
+const twitchAnswers = (user) => () => ({ data: { user } });
+const EMPTY = [
+	['kick', [], kickAnswers({ data: [], message: 'Success' })],
+	['kick', ['--clips'], kickAnswers({ data: { clips: [], cursor: null } })],
+	['twitch', [], twitchAnswers({ videos: { totalCount: 0, pageInfo: { hasNextPage: false }, edges: [] } })],
+	['twitch', ['--clips', '--period', 'day'], twitchAnswers({ clips: { pageInfo: { hasNextPage: false }, edges: [] } })],
+];
+
+for (const [site, extra, answer] of EMPTY) {
+	const name = [site, ...extra].join(' ');
+
+	test(`--list --json of a channel with nothing on it is an empty list: ${name}`, async () => {
+		const { code, out, error } = await list([site, 'somechannel', '--list', '--json', ...extra], answer);
+		assert.equal(error, undefined);
+		assert.equal(code, 0);
+		assert.deepEqual(JSON.parse(out), []);
+	});
+
+	test(`without --json that is still an error: ${name}`, async () => {
+		const { error, out } = await list([site, 'somechannel', '--list', ...extra], answer);
+		assert.equal(error?.name, 'UserFacingError');
+		assert.match(error.message, /^No (VODs|clips) found for channel "somechannel"\.$/);
+		assert.equal(out, '');
+	});
+}
+
+test('an answer without a list, or a channel that does not exist, is never an empty list', async () => {
+	const cases = [
+		['kick', [], kickAnswers({ message: 'Success' }), /^Kick answered, but not with a list of VODs/],
+		['kick', ['--clips'], kickAnswers({ data: {} }), /^Kick answered, but not with a list of clips/],
+		['twitch', [], twitchAnswers({ videos: null }), /^Twitch answered, but not with a list of VODs/],
+		['twitch', ['--clips', '--period', 'day'], twitchAnswers({}), /^Twitch answered, but not with a list of clips/],
+		['twitch', [], twitchAnswers(null), /^Twitch has no channel "somechannel"/],
+		['kick', [], () => new Response('{}', { status: 404 }), /^Channel "somechannel" not found on Kick/],
+	];
+	for (const [site, extra, answer, message] of cases) {
+		const { error, out } = await list([site, 'somechannel', '--list', '--json', ...extra], answer);
+		assert.equal(error?.name, 'UserFacingError', String(message));
+		assert.match(error.message, message);
+		assert.equal(out, '');
+	}
 });
