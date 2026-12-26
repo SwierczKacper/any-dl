@@ -55,7 +55,7 @@ Want one that is not listed? Ask — the order is not fixed.
   channels out of folders, default file names and the history of channels
   looked up, but not out of files saved under a template other than
   `{channel}/...`. The history covers most of that ground; reading arbitrary
-  templates back into names would mean matching each one in three shells.
+  templates back into names would mean matching each one in four shells.
 - **The middle of a Twitch channel with more than 200 VODs.** `--all` takes
   the newest 100 and the oldest 100 and says what lies between. Some channels
   keep hundreds (736 and 1,630 were seen). `options: { gameIDs: [...] }` on the
@@ -173,11 +173,6 @@ before it becomes anything more than a line in this section.
   behind when a field in the middle of a name comes out empty, which today
   leaves "channel - - title" for a video with no date.
 
-- **PowerShell completion.** `--completion` covers bash, zsh and fish, none of
-  which is the shell most Windows users have. PowerShell takes a script block
-  registered with `Register-ArgumentCompleter`; the option table already holds
-  everything it would need, but channel suggestions from file names would have
-  to be written again in PowerShell's terms.
 - **Retrying the register's rename on Windows.** The `.parts.json` register is
   written to a temporary file and renamed over the old one. Windows refuses
   that rename with `EPERM` while another program, an antivirus scanner most

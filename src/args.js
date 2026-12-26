@@ -3,7 +3,7 @@ import { validateTemplate } from './naming.js';
 import { UserFacingError } from './util.js';
 
 export const PROGRESS_MODES = ['auto', 'json', 'none'];
-export const COMPLETION_SHELLS = ['bash', 'zsh', 'fish'];
+export const COMPLETION_SHELLS = ['bash', 'zsh', 'fish', 'powershell'];
 // How many entries a channel listing shows when --limit does not say. --all
 // has no such default: it means every VOD the site still lists.
 export const DEFAULT_LIST_LIMIT = 20;
@@ -148,8 +148,8 @@ Options
       --progress <m>    auto (default), json for NDJSON on stdout, or none
       --no-progress     alias for --progress none
       --completion <shell>
-                        print a completion script for bash, zsh or fish
-                        (the README says where to put it)
+                        print a completion script for bash, zsh, fish or
+                        powershell (the README says where to put it)
   -h, --help            show this help
   -v, --version         show the version
 
@@ -238,7 +238,7 @@ export function parseArgs(argv) {
 		json: false,
 		// auto | json | none — see PROGRESS_MODES.
 		progress: 'auto',
-		// bash | zsh | fish: print that shell's completion script and exit.
+		// bash | zsh | fish | powershell: print that shell's completion script and exit.
 		completion: null,
 		help: false,
 		version: false,

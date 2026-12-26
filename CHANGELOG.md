@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Tab completion for PowerShell.** `any-dl --completion powershell` prints a
+  script for Windows PowerShell 5.1 and PowerShell 7 that completes what the
+  bash, zsh and fish ones do: options and their values, quality names, sites,
+  and the channels used before. The README says which line to add to your
+  profile.
+
 ## 4.11.1
 
 - **A cut of a VOD no longer passes for the whole of it in a bulk run.** A

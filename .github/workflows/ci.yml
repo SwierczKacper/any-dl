@@ -62,8 +62,9 @@ jobs:
   # Windows users run the published package with Windows Node, where paths,
   # signals and browser locations all differ. A separate job rather than a
   # matrix entry, so the names of the required Linux checks stay as they are.
-  # The pty prompt tests, the shell completion checks and the child-SIGINT
-  # tests skip themselves here; everything else runs, ffmpeg included.
+  # The pty prompt tests, the bash, zsh and fish completion checks and the
+  # child-SIGINT tests skip themselves here; everything else runs, ffmpeg and the
+  # PowerShell completion checks included.
   windows:
     runs-on: windows-latest
     timeout-minutes: 20
