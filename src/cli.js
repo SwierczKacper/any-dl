@@ -23,7 +23,7 @@ import { chapterRange, chaptersInRange } from './chapters.js';
 import { listingToJson, mediaToJson } from './contract.js';
 import { discardPartial, downloadSegments } from './downloader.js';
 import { download, fileMetadata, remuxFellShort } from './ffmpeg.js';
-import { describeVariant, estimateBytes, getVariants, selectVariant } from './hls.js';
+import { asksForMore, describeVariant, estimateBytes, getVariants, optInInstead, selectVariant } from './hls.js';
 import { rememberChannel } from './history.js';
 import { acquireLock } from './lock.js';
 import { discardLivePartial, partialBelongs, recordLive, sleep } from './live.js';
@@ -73,7 +73,8 @@ import {
 } from './util.js';
 import { downloadFile, ownPartialBytes } from './single-file.js';
 import { claimName, outputName, placeOutput, templateUses } from './naming.js';
-import { readMp4Tags } from './mp4tags.js';
+import { readMp4Tags, readMp4Tracks } from './mp4tags.js';
+import { lengthsMatch } from './join.js';
 import { stretchOf } from './stretch.js';
 
 // Below this, ffmpeg wrote a container header and nothing else.
@@ -125,8 +126,10 @@ export function qualityChoices(variants, seconds, freeBytes = null, peakMultipli
 		// when the disk fills up an hour into a download. The size shown is the
 		// file's, but the space needed is the peak: a stream is assembled from
 		// pieces that sit beside the MP4 until it is written.
-		const needed = bytes == null ? null : bytes * peakMultiplier;
+		// Picture and sound in two files are always fetched before they are joined.
+		const needed = bytes == null ? null : bytes * (variant.sound ? 2 : peakMultiplier);
 		if (needed != null && freeBytes != null && needed > freeBytes) columns.push(' — not enough space');
+		else if (variant.optIn) columns.push(` — ${variant.codec.toUpperCase()}, not every player shows it`);
 		else if (index === 0) columns.push(' (recommended)');
 
 		// trimEnd only: runs of spaces *between* columns are how the list stays
@@ -533,6 +536,7 @@ async function combine({
 	metadata,
 	chapters,
 	progressFields,
+	sound = null,
 }) {
 	reporter.done();
 
@@ -559,6 +563,7 @@ async function combine({
 	// already stopped at the right place.
 	const result = await download({
 		url: partPath,
+		sound: sound?.path ?? null,
 		output: outputPath,
 		from: leadingSeconds > 0 ? leadingSeconds : null,
 		to: sliceSeconds > 0 && (from != null || to != null) ? leadingSeconds + sliceSeconds : null,
@@ -597,6 +602,7 @@ async function combine({
 		// combine them again and fail the same way, so they go.
 		if (fetched.resumedFrom >= pieces) {
 			await discardPartial(partPath);
+			if (sound) await discardPartial(sound.path);
 			throw new UserFacingError(
 				`Combining produced ${formatDuration(result.seconds)} of video out of ${formatDuration(expected)} of ${contents}, again.`,
 				'The pieces were removed, so running the same command again has them fetched again.'
@@ -608,6 +614,23 @@ async function combine({
 			`Combining produced ${formatDuration(result.seconds)} of video out of ${formatDuration(expected)} of ${contents}.`,
 			'The pieces are kept, so running the same command again finishes the job. If another copy of this download is running, stop that first.'
 		);
+	}
+
+	if (sound) {
+		// ffmpeg says how far it got, not in which track, and exits 0 either way.
+		// The file itself is asked, so that a video never comes out mute.
+		const tracks = readMp4Tracks(outputPath) ?? [];
+		const secondsOf = (type) => tracks.find((track) => track.type === type)?.seconds ?? 0;
+		try {
+			assertSameLength(sound.quality, secondsOf('vide'), secondsOf('soun'));
+			if (!(secondsOf('soun') > 0)) throw new UserFacingError(`${sound.quality} came out without its sound, so it was not kept.`, 'Take another --quality.');
+		} catch (err) {
+			// Both are complete, so combining them again would end the same way.
+			rmSync(outputPath, { force: true });
+			await Promise.all([discardPartial(partPath), discardPartial(sound.path)]);
+			throw err;
+		}
+		await discardPartial(sound.path);
 	}
 
 	await discardPartial(partPath);
@@ -628,6 +651,7 @@ async function fetchRange({
 	sourceUrl,
 	outputPath,
 	inPieces = false,
+	sound = null,
 	renew = null,
 	from,
 	to,
@@ -659,7 +683,7 @@ async function fetchRange({
 	// web addresses: file:, concat:, subfile:, tcp: and the rest would have it
 	// read a local file or another host on the site's say-so. Only a web
 	// address is ever handed on.
-	if (!isWebUrl(sourceUrl)) {
+	if (!isWebUrl(sourceUrl) || (sound && !isWebUrl(sound.url))) {
 		throw new UserFacingError(
 			`${provider.label} gave a stream address that is not a web address.`,
 			'Nothing was downloaded. Please report the link.'
@@ -685,6 +709,24 @@ async function fetchRange({
 	// where the server allows it; `inPieces` says there is room for that.
 	const owner = mediaKey(provider, media);
 	const partPath = `${outputPath}.part`;
+	const soundPath = soundPartOf(outputPath);
+	// First, being a hundredth of the whole: if it cannot be had, nothing else is
+	// fetched for a video that would have no sound.
+	let soundBytes = 0;
+	if (sound) {
+		const { interrupted, unsuitable } = await downloadFile({
+			url: sound.url,
+			renew: renew ? () => renew('sound') : null,
+			target: soundPath,
+			durationSec: media.durationSec,
+			owner,
+			concurrency: options.connections,
+			signal,
+		});
+		if (unsuitable) throw notJoinable(unsuitable, soundPath, sound, provider);
+		if (interrupted) return { interrupted: true, seconds: 0, partial: partPath, completed: 0, size: 0 };
+		soundBytes = fileSize(soundPath);
+	}
 	const fetched = inPieces
 		? await downloadFile({
 				url: sourceUrl,
@@ -693,11 +735,12 @@ async function fetchRange({
 				durationSec: media.durationSec,
 				owner,
 				concurrency: options.connections,
-				onProgress: reporter.onProgress,
+				onProgress: reporter.onProgress && ((stats) => reporter.onProgress({ ...stats, bytes: stats.bytes + soundBytes })),
 				onRestart: () => info('What an earlier run left is of another quality, or the video has been replaced since: starting over.'),
 				signal,
 			})
 		: null;
+	if (sound && fetched.unsuitable) throw notJoinable(fetched.unsuitable, partPath, sound, provider);
 	if (fetched?.unsuitable === 'taken') {
 		info(`${basename(partPath)} was not left by this download, so it is not touched. An interrupted download will start again.`);
 	} else if (fetched?.unsuitable) {
@@ -741,7 +784,8 @@ async function fetchRange({
 			fetched,
 			pieces: fetched.completed,
 			contents: 'downloaded video',
-			notice: 'Writing the MP4…',
+			notice: sound ? 'Joining picture and sound into the MP4…' : 'Writing the MP4…',
+			sound: sound && { path: soundPath, quality: sound.quality },
 			partPath,
 			outputPath,
 			sliceSeconds,
@@ -799,7 +843,18 @@ async function fetchRange({
 	// the partial is of no more use now that the video is saved.
 	if (direct && inPieces && !result.interrupted && (await ownPartialBytes(partPath, owner))) await discardPartial(partPath);
 
+	// A run for a quality with its sound apart may have been given up for this one.
+	if (!isStream && !sound && inPieces && !result.interrupted && (await ownPartialBytes(soundPath, owner))) await discardPartial(soundPath);
+
 	return { ...result, size };
+}
+
+/** Why a picture and sound in two files cannot be fetched, which has no other way. */
+function notJoinable(unsuitable, path, { quality }, provider) {
+	if (unsuitable === 'taken') {
+		return new UserFacingError(`${basename(path)} was not left by this download, so it is not touched.`, 'Move or delete it and run the same command again.');
+	}
+	return new UserFacingError(`${provider.label} does not serve ${quality} in a way it can be joined from.`, 'Take another --quality.');
 }
 
 /** Size of a file in bytes, or 0 when there is none. */
@@ -1204,7 +1259,8 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	// A VOD's qualities come from its playlist. A clip's, where the site offers
 	// more than one, are handed over by the provider — there is no playlist to
 	// read, but from here on they are the same thing and take the same path.
-	const variants = media.masterUrl ? await getVariants(media.masterUrl) : (media.variants ?? []);
+	const ordinary = media.masterUrl ? await getVariants(media.masterUrl) : (media.variants ?? []);
+	const variants = [...ordinary, ...(await optInVariants(media, provider, options, ordinary))];
 
 	// One --chapter is a range, known only now that the chapters are. With
 	// --split chapters the names pick parts instead, in downloadInParts. --json
@@ -1233,6 +1289,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 				mediaToJson(media, provider, {
 					selectedQuality: chosen?.name ?? 'original',
 					sourceUrl: chosen ? chosen.url : media.directUrl,
+					soundUrl: chosen?.sound?.url,
 					availableQualities: variants.map((v) => v.name),
 				}),
 				null,
@@ -1320,6 +1377,22 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 		pickedFromList = true;
 	}
 
+	const instead = variants.length > 0 ? optInInstead(variants, options.quality, variant) : null;
+	if (instead) {
+		info(
+			`Taking ${variant.name}. There is ${instead.name} as well, but not every player shows ${instead.codec.toUpperCase()} in an MP4; to get it, ask for it by name: --quality ${instead.name}`
+		);
+	}
+	if (variant?.sound) {
+		if (from != null || to != null || options.split) {
+			throw new UserFacingError(
+				`${variant.name} comes as picture and sound in two files, which are only downloaded whole.`,
+				`Leave out ${options.split ? '--split' : '--from/--to'}, or take ${selectVariant(variants, 'best').name}, which can be cut.`
+			);
+		}
+		assertSameLength(variant.name, variant.seconds, variant.sound.seconds);
+	}
+
 	const sourceUrl = variant ? variant.url : media.directUrl;
 	if (!sourceUrl) throw new UserFacingError('No downloadable stream URL found for this item.');
 
@@ -1358,9 +1431,13 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	// way; it is over in seconds.
 	const oneFile = !isStream && media.kind === 'vod' && !options.split && from == null && to == null && media.durationSec > 0;
 	const alreadyFetched =
-		oneFile || (isStream && !options.split) ? ((await ownPartialBytes(`${outputPath}.part`, mediaKey(provider, media), { anyFormat: isStream })) ?? 0) : 0;
+		oneFile || (isStream && !options.split)
+			? ((await ownPartialBytes(`${outputPath}.part`, mediaKey(provider, media), { anyFormat: isStream })) ?? 0) +
+				(variant?.sound ? ((await ownPartialBytes(soundPartOf(outputPath), mediaKey(provider, media))) ?? 0) : 0)
+			: 0;
 	const roomForPieces = estimate == null || freeBytes == null || estimate * 2 - alreadyFetched <= freeBytes;
-	const inPieces = oneFile && (roomForPieces || alreadyFetched > 0);
+	// Picture and sound in two files have no other way.
+	const inPieces = oneFile && (roomForPieces || alreadyFetched > 0 || Boolean(variant?.sound));
 	const peakBytes = estimate == null ? null : isStream || inPieces ? estimate * 2 - alreadyFetched : estimate;
 	// Not asked when splitting: the whole stream is expected not to fit — that is
 	// the reason for splitting — and each part is checked against the free space
@@ -1452,7 +1529,8 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 			sourceUrl,
 			outputPath,
 			inPieces,
-			renew: provider.resolvePlayable ? () => freshAddress(media, provider, variant) : null,
+			sound: variant?.sound ? { ...variant.sound, quality: variant.name } : null,
+			renew: provider.resolvePlayable ? (which) => freshAddress(media, provider, variant, which) : null,
 			from,
 			to,
 			media,
@@ -1466,7 +1544,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 			if (result.partial) {
 				// Kept deliberately, and named so it is obvious it is not the finished
 				// file. Running the same command again picks up from here.
-				const partialSize = fileSize(result.partial);
+				const partialSize = fileSize(result.partial) + (variant?.sound ? fileSize(soundPartOf(outputPath)) : 0);
 				if (partialSize === 0) {
 					warn('Stopped before anything was downloaded.');
 					return done(130, 'stopped', outputPath, media);
@@ -1494,16 +1572,58 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
  * The address of the same file, looked up again. An address is signed and stops
  * working after a while, which a long download on a slow line can outlast. The
  * item is handed over without its addresses, as a listing entry comes, so the
- * site is asked rather than the old ones given back.
+ * site is asked rather than the old ones given back. `which` is 'sound' for the
+ * second file of a quality that has its sound apart.
  */
-async function freshAddress(media, provider, variant) {
+async function freshAddress(media, provider, variant, which = 'picture') {
 	const fresh = await provider.resolvePlayable({ ...media, masterUrl: null, directUrl: null, variants: null });
 	if (!variant) return fresh.directUrl;
+	if (variant.optIn) {
+		const again = (await provider.moreQualities(fresh)).find((candidate) => candidate.name === variant.name);
+		return (which === 'sound' ? again?.sound?.url : again?.url) ?? null;
+	}
 	// A size that could not be read this time leaves another name in the same
 	// place. Whether it is the same file is checked before any of it is used.
 	const place = media.variants?.findIndex((candidate) => candidate.name === variant.name) ?? -1;
 	const same = fresh.variants?.length === media.variants?.length ? fresh.variants?.[place] : null;
 	return (fresh.variants?.find((candidate) => candidate.name === variant.name) ?? same)?.url ?? null;
+}
+
+/**
+ * The sizes a site has that must be asked for by name, when this run could end
+ * up with one or should mention it: in the picker, in --qualities and --json, and
+ * for a --quality the ordinary ones do not have. Anything else would be a request
+ * per item for nothing.
+ */
+async function optInVariants(media, provider, options, ordinary) {
+	if (!provider.moreQualities || ordinary.length === 0) return [];
+	const asked = options.quality != null && asksForMore(ordinary, options.quality);
+	const shown = options.qualities || options.json || (options.quality == null && !options.yes && isInteractive());
+	if (!asked && !shown) return [];
+	try {
+		return await provider.moreQualities(media);
+	} catch (err) {
+		if (err?.name !== 'UserFacingError') throw err;
+		const message = `${provider.label} did not say which larger sizes there are: ${err.message}`;
+		// Asked for by name, another size would not do; the next run may find it.
+		if (asked && /-(vp9|av1)$/i.test(options.quality.trim())) throw new UserFacingError(message, 'Run the same command again, or pick another --quality.');
+		warn(message);
+		return [];
+	}
+}
+
+/** The working file for the sound, where it is fetched apart from the picture. */
+function soundPartOf(outputPath) {
+	return `${outputPath}.sound.part`;
+}
+
+/** Refuse a picture and a sound whose lengths, where known, do not belong together. */
+function assertSameLength(quality, pictureSec, soundSec) {
+	if (pictureSec == null || soundSec == null || lengthsMatch(pictureSec, soundSec)) return;
+	throw new UserFacingError(
+		`The picture of ${quality} is ${formatDuration(pictureSec)} long and its sound ${formatDuration(soundSec)}, so they were not joined.`,
+		'Take another --quality: the ordinary ones have both in one file.'
+	);
 }
 
 function done(code, status, file, media) {

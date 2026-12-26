@@ -184,11 +184,13 @@ export async function getPage(url, options = {}) {
 /**
  * The first `length` bytes of a file, asked for as a range so that a
  * multi-gigabyte video costs one small request. A server that ignores the range
- * is cut off once enough has arrived rather than read to the end.
+ * is cut off once enough has arrived rather than read to the end. `onResponse`
+ * sees the headers, where the size of the whole file is.
  */
 export async function getBytes(url, length, options = {}) {
 	const ranged = { ...options, headers: { Range: `bytes=0-${length - 1}`, ...options.headers } };
 	return request(url, ranged, async (response) => {
+		options.onResponse?.(response);
 		const chunks = [];
 		let received = 0;
 		try {

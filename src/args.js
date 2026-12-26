@@ -99,7 +99,8 @@ Usage
 Supported sites
   kick.com     VODs, clips and live streams
   twitch.tv    VODs, clips and live streams
-  facebook.com public videos and reels, by link (up to 720p; no listings)
+  facebook.com public videos and reels, by link (no listings); up to 720p, and
+               larger as VP9 or AV1 when asked for by name (-q 1080p-vp9)
 
   A link picks its site by itself. A bare channel name cannot, so name the site
   first, use --provider, or set ANY_DL_PROVIDER — otherwise you are asked which

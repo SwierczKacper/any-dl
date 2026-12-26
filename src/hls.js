@@ -94,13 +94,19 @@ export const TYPICAL_VARIANTS = ['1080p60', '720p60', '720p30', '480p30', '360p3
  * Some Kick channels also list the sound on its own ("audio_only"). It is the
  * smallest of all, but nobody asking for the worst quality or for a small
  * picture means none at all, so it is only ever taken by its name.
+ *
+ * The same goes for a variant marked `optIn` (Facebook's VP9 and AV1 sizes): it
+ * plays in fewer places than an MP4 is expected to, so neither "best" nor a
+ * height leads to it.
  */
 export function selectVariant(variants, quality = 'best') {
 	const wanted = String(quality).trim().toLowerCase();
 
-	if (!wanted || BEST_WORDS.includes(wanted)) return variants[0];
-	const withPicture = variants.filter((variant) => variant.height);
-	const candidates = withPicture.length > 0 ? withPicture : variants;
+	const ordinary = variants.filter((variant) => !variant.optIn);
+	const offered = ordinary.length > 0 ? ordinary : variants;
+	if (!wanted || BEST_WORDS.includes(wanted)) return offered[0];
+	const withPicture = offered.filter((variant) => variant.height);
+	const candidates = withPicture.length > 0 ? withPicture : offered;
 	if (WORST_WORDS.includes(wanted)) return candidates[candidates.length - 1];
 
 	const exact = variants.find((variant) => variant.name.toLowerCase() === wanted);
@@ -109,7 +115,7 @@ export function selectVariant(variants, quality = 'best') {
 	const heightMatch = wanted.match(/^(\d{3,4})p?/);
 	if (heightMatch) {
 		const height = Number(heightMatch[1]);
-		const sameHeight = variants.filter((variant) => variant.height === height);
+		const sameHeight = offered.filter((variant) => variant.height === height);
 		if (sameHeight.length > 0) return sameHeight[0];
 
 		// Fall back to the closest quality that does not exceed what was asked for.
@@ -121,6 +127,30 @@ export function selectVariant(variants, quality = 'best') {
 		`Quality "${quality}" is not available.`,
 		`Available: ${variants.map((variant) => variant.name).join(', ')}`
 	);
+}
+
+/**
+ * Whether --quality asks for more than `variants` have: a height above all of
+ * them, or a name that is no height at all. Only then is it worth asking the site
+ * for its opt-in variants, which are all larger than these.
+ */
+export function asksForMore(variants, quality) {
+	const wanted = String(quality ?? 'best').trim().toLowerCase();
+	if (!wanted || BEST_WORDS.includes(wanted) || WORST_WORDS.includes(wanted)) return false;
+	if (variants.some((variant) => variant.name.toLowerCase() === wanted)) return false;
+	const height = Number(wanted.match(/^(\d{3,4})p?/)?.[1]);
+	return !(height <= Math.max(0, ...variants.map((variant) => variant.height ?? 0)));
+}
+
+/**
+ * The opt-in variant someone asking for `quality` may have meant when they got
+ * the smaller `chosen` instead: the tallest one not above the height they named.
+ */
+export function optInInstead(variants, quality, chosen) {
+	const height = Number(String(quality ?? '').trim().match(/^(\d{3,4})p?/i)?.[1]);
+	if (!height || !chosen || chosen.optIn) return null;
+	const meant = variants.filter((variant) => variant.optIn && variant.height > (chosen.height ?? 0) && variant.height <= height);
+	return meant.sort((a, b) => b.height - a.height)[0] ?? null;
 }
 
 /**

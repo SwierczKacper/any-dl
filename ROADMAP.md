@@ -25,11 +25,12 @@ cutting a whole video served as one file.
   them; older ones, including two-hour documentaries: five of seven), while
   recorded live broadcasts mostly do not — their page holds nothing about the
   video, exactly like a private or deleted one. What remains:
-  - **Above 720p.** Facebook's larger sizes are DASH files, VP9 or AV1
-    picture separate from AAC sound. An MP4 can hold VP9 or AV1 by stream copy,
-    so offering them as an opt-in (named as such, like `1080p-vp9`) would need
-    a second ffmpeg input for the sound and nothing else. Whether any video
-    still gets H.264 DASH sizes above the progressive files is not known.
+  - **Cutting a size with its sound apart.** `1080p-vp9` and the like download
+    whole only. `--from`/`--to` could be cut from the two local files once both
+    are there; `--split` would need the index of each file read, as below.
+  - **Old videos whose H.264 file is tiny.** For some, the only H.264 is 224p
+    while a 1080p or 720p VP9 file exists. A run that takes the default without
+    a list does not say so, because finding out costs a second request a video.
   - **Page listings.** Not shown without logging in; an unauthenticated
     GraphQL query for a page's video tab was not looked for.
   - **Recorded live broadcasts.** Whether the embed player or another
@@ -84,6 +85,13 @@ Want one that is not listed? Ask — the order is not fixed.
 Kept because the answer was not what this list assumed, and the next person to
 wonder should not have to measure it again.
 
+- **Facebook has no H.264 above its finished MP4s.** Of 14 public videos and
+  reels from 2015 to 2026, half had a picture larger than their H.264 file, four
+  of them above 720p, and it was always VP9 or AV1: three as picture and sound
+  apart, four as one finished VP9 file. The one manifest with taller H.264 was a
+  360-degree video's, projections that only its own player unfolds. What a page
+  lists depends on the user-agent: a bare `Mozilla/5.0` gets H.264 only, up to
+  720p; Firefox and Chrome get VP9 or AV1 instead.
 - **Twitch's next page cannot be had without its web player, and does not
   need to be.** Any `after:` cursor — the real one, a made-up one, on another
   root (`user(id:)`), under another operation name, inlined rather than a

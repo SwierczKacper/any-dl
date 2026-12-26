@@ -45,6 +45,7 @@ test('mediaToJson emits exactly the agreed fields', () => {
 		'provider',
 		'schemaVersion',
 		'selectedQuality',
+		'soundUrl',
 		'sourceUrl',
 		'startTime',
 		'title',

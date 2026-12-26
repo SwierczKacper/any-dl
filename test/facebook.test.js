@@ -230,6 +230,103 @@ test('the same size twice is listed once', () => {
 	assert.equal(variants.length, 1);
 });
 
+// --- Larger sizes --------------------------------------------------------------
+
+const representation = ({ codecs, width, height, bandwidth, url }) =>
+	`<Representation id="1" bandwidth="${bandwidth}" codecs="${codecs}" mimeType="x/mp4"${width ? ` width="${width}" height="${height}"` : ''} FBQualityLabel="360p"><BaseURL>${url}</BaseURL><SegmentBase indexRange="1-2"/></Representation>`;
+const manifest = (...list) => `<?xml version="1.0"?><MPD type="static"><Period><AdaptationSet>${list.map(representation).join('')}</AdaptationSet></Period></MPD>`;
+const AAC = { codecs: 'mp4a.40.5', bandwidth: 50_000, url: 'https://video.xx.fbcdn.net/a.mp4?x=1&amp;y=2' };
+const vp9 = (width, height, bandwidth, name = height) => ({ codecs: 'vp09.00.40.08.00', width, height, bandwidth, url: `https://video.xx.fbcdn.net/${name}.mp4` });
+const av1 = (width, height, bandwidth, name) => ({ codecs: 'av01.0.05M.08', width, height, bandwidth, url: `https://video.xx.fbcdn.net/${name}.mp4` });
+
+test('a manifest gives the VP9 sizes above the ordinary ones, with their sound', () => {
+	const variants = facebook.largerFromManifest(manifest(vp9(1920, 1080, 3_290_000), vp9(1280, 720, 2_540_000), AAC), { above: 720 });
+	assert.equal(variants.length, 1);
+	assert.deepEqual(variants[0], {
+		name: '1080p-vp9',
+		width: 1920,
+		height: 1080,
+		codec: 'vp9',
+		frameRate: null,
+		bandwidth: 3_340_000,
+		url: 'https://video.xx.fbcdn.net/1080.mp4',
+		optIn: true,
+		sound: { url: 'https://video.xx.fbcdn.net/a.mp4?x=1&y=2' },
+	});
+});
+
+test('AV1 sizes are named by the picture, not by the label, and the best of each is kept', () => {
+	const list = [av1(720, 1280, 1_010_000, 'q30'), av1(1080, 1920, 4_170_000, 'q80'), av1(1080, 1920, 3_000_000, 'q75'), av1(1440, 2560, 4_500_000, 'q90'), AAC];
+	const variants = facebook.largerFromManifest(manifest(...list), { above: 720 });
+	assert.deepEqual(variants.map(({ name, width, url }) => [name, width, url.slice(-7)]), [
+		['1440p-av1', null, 'q90.mp4'],
+		['1080p-av1', null, 'q80.mp4'],
+	]);
+});
+
+test('a manifest without sound offers nothing, unless the video has none', () => {
+	const mute = manifest(vp9(1920, 1080, 3_000_000));
+	assert.deepEqual(facebook.largerFromManifest(mute, { above: 720 }), []);
+	const [silent] = facebook.largerFromManifest(mute, { above: 720, silent: true });
+	assert.equal(silent.sound, null);
+	assert.equal(silent.optIn, true);
+});
+
+test('H.264 in a manifest and a broken manifest offer nothing', () => {
+	assert.deepEqual(facebook.largerFromManifest(manifest({ ...vp9(3840, 1536, 1), codecs: 'avc1.4D402A' }, AAC)), []);
+	for (const text of ['', '<MPD', '<Representation '.repeat(1000), '<Representation codecs="vp09" width="1920" height="1080"><BaseURL>']) {
+		assert.deepEqual(facebook.largerFromManifest(text), []);
+	}
+});
+
+test('sound: the best bitrate, and xHE-AAC only when there is nothing else', () => {
+	const xhe = { codecs: 'mp4a.40.42', bandwidth: 90_000, url: 'https://video.xx.fbcdn.net/xhe.mp4' };
+	const low = { ...AAC, bandwidth: 20_000, url: 'https://video.xx.fbcdn.net/low.mp4' };
+	const soundOf = (...sounds) => facebook.largerFromManifest(manifest(vp9(1920, 1080, 1), ...sounds))[0].sound.url;
+	assert.match(soundOf(low, xhe, AAC), /\/a\.mp4/);
+	assert.match(soundOf(xhe), /xhe/);
+});
+
+const browserPage = (fields) => `<script type="application/json">${JSON.stringify({ video: { id: '55555', ...fields } })}</script>`;
+const ORDINARY = { id: '55555', durationSec: 100, variants: [{ name: '720p', height: 720, url: 'https://video.xx.fbcdn.net/hd.mp4?sig=1' }] };
+
+/** moreQualities against a page with these fields; every file is `sizes[path]` bytes long and VP9. */
+async function more(fields, sizes = {}, media = ORDINARY) {
+	return withFetch(
+		(call) => {
+			if (call.url.startsWith('https://www.facebook.com/')) {
+				assert.match(call.headers['user-agent'], /Firefox/, 'the bare one is shown H.264 only');
+				return landed(browserPage(fields), call.url);
+			}
+			const { pathname } = new URL(call.url);
+			return new Response(mp4({ width: 1920, height: 1080, code: 'vp09' }), { status: 206, headers: { 'content-range': `bytes 0-99/${sizes[pathname] ?? 1000}` } });
+		},
+		(calls) => facebook.moreQualities(media).then((variants) => ({ variants, calls }))
+	);
+}
+
+test('moreQualities: the bitrate comes from the size of the files, not from the peak in the manifest', async () => {
+	const { variants } = await more({ dash_manifest_xml_string: manifest(vp9(1920, 1080, 9_000_000), AAC) }, { '/1080.mp4': 12_000_000, '/a.mp4': 500_000 });
+	assert.deepEqual(variants.map(({ name, bandwidth }) => [name, bandwidth]), [['1080p-vp9', 1_000_000]]);
+});
+
+test('moreQualities: a finished VP9 file is preferred to joining, and a known one is not looked at', async () => {
+	const { variants, calls } = await more({
+		browser_native_hd_url: 'https://video.xx.fbcdn.net/source.mp4',
+		browser_native_sd_url: 'https://video.xx.fbcdn.net/hd.mp4?sig=2',
+		dash_manifest_xml_string: manifest(vp9(1920, 1080, 9_000_000), AAC),
+	});
+	assert.deepEqual(variants.map(({ name, optIn, sound }) => [name, optIn, sound]), [['1080p-vp9', true, undefined]]);
+	assert.equal(calls.length, 2, 'the page and the one new file');
+});
+
+test('moreQualities: nothing for a 360-degree video, a page without the video or one with nothing larger', async () => {
+	const big = manifest(vp9(1920, 1080, 9_000_000), AAC);
+	assert.deepEqual((await more({ is_spherical: true, dash_manifest_xml_string: big })).variants, []);
+	assert.deepEqual((await more({ dash_manifest_xml_string: big }, {}, { ...ORDINARY, id: '66666' })).variants, []);
+	assert.deepEqual((await more({ dash_manifest_xml_string: manifest(vp9(1280, 720, 1), AAC) })).variants, []);
+});
+
 // --- Requests ------------------------------------------------------------------
 
 async function withFetch(answer, run) {
