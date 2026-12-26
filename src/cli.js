@@ -23,7 +23,7 @@ import { chapterRange, chaptersInRange } from './chapters.js';
 import { listingToJson, mediaToJson } from './contract.js';
 import { discardPartial, downloadSegments } from './downloader.js';
 import { download, fileMetadata, remuxFellShort } from './ffmpeg.js';
-import { asksForMore, describeVariant, estimateBytes, getVariants, optInInstead, selectVariant } from './hls.js';
+import { asksForMore, BEST_WORDS, describeVariant, estimateBytes, getVariants, optInInstead, selectVariant } from './hls.js';
 import { rememberChannel } from './history.js';
 import { acquireLock } from './lock.js';
 import { discardLivePartial, partialBelongs, recordLive, sleep } from './live.js';
@@ -84,6 +84,12 @@ const MINIMUM_USEFUL_SECONDS = 0.1;
 // five seconds, so it may take one more at either end than was asked for.
 const CUT_MARGIN_SECONDS = 10;
 
+// A best ordinary size below this is worth a word about the larger ones. Of the
+// Facebook videos looked at, seven of the eight whose best H.264 file was smaller
+// had a VP9 one of two to five times the height; the rest all had 720p.
+const SMALL_PICTURE_HEIGHT = 480;
+// The question runs beside the download. One over sooner waits this long for it.
+const LARGER_SIZE_GRACE_MS = 2000;
 
 function readVersion() {
 	try {
@@ -676,8 +682,10 @@ async function fetchRange({
 	part = null,
 	parts = null,
 	chapter = null,
+	onFetch = null,
 	signal = null,
 }) {
+	onFetch?.();
 	// Where a stream really ends is known only from its playlist.
 	const metadataFor = (playlist = null) =>
 		fileMetadata({
@@ -1009,7 +1017,7 @@ function keepExistingFile(path) {
 }
 
 /** The downloading itself, once it is settled which name the parts go under. */
-async function downloadPlan({ isStream = true, sourceUrl, outputDir, outputName, registry, grown = false, signature, from, openEnd = false, rangeTo, media, options, variant, provider, signal = null }) {
+async function downloadPlan({ isStream = true, sourceUrl, outputDir, outputName, registry, grown = false, signature, from, openEnd = false, rangeTo, media, options, variant, provider, onFetch = null, signal = null }) {
 	const byChapter = isChapterSplit(options.split);
 	const bytesPerSecond = variant?.bandwidth ? variant.bandwidth / 8 : null;
 	// Worked out only when a plan by time is actually made or checked: a resumed
@@ -1169,6 +1177,7 @@ async function downloadPlan({ isStream = true, sourceUrl, outputDir, outputName,
 			part: part.index,
 			parts: total,
 			chapter: part.title ?? null,
+			onFetch,
 			signal,
 		});
 
@@ -1423,9 +1432,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	if (variant && namesCodec(options.quality) && variant.name.toLowerCase() !== options.quality.trim().toLowerCase()) {
 		info(`This video has no ${options.quality.trim()}. Taking ${variant.name}${instead ? `; there is ${instead.name} as well, by that name` : ''}.`);
 	} else if (instead) {
-		info(
-			`Taking ${variant.name}. There is ${instead.name} as well, but not every player shows ${instead.codec.toUpperCase()} in an MP4; to get it, ask for it by name: --quality ${instead.name}`
-		);
+		info(`Taking ${variant.name}. ${largerSizeNote(instead)}`);
 	}
 	if (variant?.sound) {
 		if (options.split) {
@@ -1550,6 +1557,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	const interrupt = new AbortController();
 	const onSigint = () => interrupt.abort();
 	process.on('SIGINT', onSigint);
+	const larger = largerSizeQuestion(media, provider, options, variant);
 	try {
 		// A stream, or a whole video served as one file (Facebook), which ffmpeg
 		// cuts by seeking in it. A clip is never split, as before.
@@ -1565,8 +1573,10 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 				options,
 				variant,
 				provider,
+				onFetch: larger?.ask,
 				signal: interrupt.signal,
 			});
+			if (code === 0) await larger?.tell(interrupt.signal);
 			const status = code === 0 ? 'saved' : code === 75 ? 'no-space' : 'stopped';
 			return done(code, status, path, media);
 		}
@@ -1585,6 +1595,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 			estimate,
 			quality: qualityName(variant),
 			provider,
+			onFetch: larger?.ask,
 			signal: interrupt.signal,
 		});
 
@@ -1609,8 +1620,10 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 		}
 
 		success(`Saved ${c.bold(outputPath)} (${formatBytes(result.size)})`);
+		await larger?.tell(interrupt.signal);
 		return done(0, 'saved', outputPath, media);
 	} finally {
+		larger?.drop();
 		process.off('SIGINT', onSigint);
 		await lock.release();
 	}
@@ -1646,8 +1659,7 @@ async function freshAddress(media, provider, variant, which = 'picture') {
 async function optInVariants(media, provider, options, ordinary) {
 	if (!provider.moreQualities || ordinary.length === 0) return [];
 	const asked = options.quality != null && asksForMore(ordinary, options.quality);
-	const shown = options.qualities || options.json || (options.quality == null && !options.yes && isInteractive());
-	if (!asked && !shown) return [];
+	if (!asked && !showsSizes(options)) return [];
 	try {
 		return await provider.moreQualities(media);
 	} catch (err) {
@@ -1658,6 +1670,43 @@ async function optInVariants(media, provider, options, ordinary) {
 		warn(message);
 		return [];
 	}
+}
+
+/** Whether this run lists the sizes, or lets one be picked from a list. */
+function showsSizes(options) {
+	return Boolean(options.qualities || options.json || (options.quality == null && !options.yes && isInteractive()));
+}
+
+/**
+ * For a run that takes a tiny best size without having seen a list: whether the
+ * site has a larger one to be asked for by name. `ask()` sends the question once
+ * the download begins, `tell()` says so once it is over, `drop()` gives up on it.
+ * It never holds the download up, and no answer is no error. Null for any other run.
+ */
+function largerSizeQuestion(media, provider, options, variant) {
+	const best = options.quality == null || BEST_WORDS.includes(options.quality.trim().toLowerCase());
+	if (!provider.moreQualities || !best || showsSizes(options) || !(variant?.height < SMALL_PICTURE_HEIGHT)) return null;
+	const controller = new AbortController();
+	let answer = null;
+	return {
+		ask: () => {
+			answer ??= (async () => provider.moreQualities(media, { signal: controller.signal }))().catch(() => []);
+		},
+		tell: async (signal) => {
+			if (!answer) return;
+			signal.addEventListener('abort', () => controller.abort(), { once: true });
+			const found = (await Promise.race([answer, sleep(LARGER_SIZE_GRACE_MS, controller.signal)])) ?? [];
+			// Ends the wait as well, which would otherwise keep the program running.
+			controller.abort();
+			const [tallest] = found.filter(({ height }) => height > variant.height).sort((a, b) => b.height - a.height);
+			if (tallest) info(`This is ${variant.name}. ${largerSizeNote(tallest)}`);
+		},
+		drop: () => controller.abort(),
+	};
+}
+
+function largerSizeNote({ name, codec }) {
+	return `There is ${name} as well, but not every player shows ${codec.toUpperCase()} in an MP4; to get it, ask for it by name: --quality ${name}`;
 }
 
 /** Whether --quality is the full name of a size only taken by name, such as "1080p-vp9". */

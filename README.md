@@ -885,7 +885,8 @@ What there is and what there is not:
   only the full name takes one: `--quality 1080p-vp9`. With `best`, no
   `--quality` in a script, or a plain `--quality 1080` you get the H.264 file, and
   the last of these says what else there is. For some old videos it matters most:
-  the H.264 file is 224p and the VP9 one 1080p. Many of these sizes have their
+  the H.264 file is 224p and the VP9 one 1080p. When the best H.264 file is under
+  480p, a run without the list says so at the end and names the larger size. Many of these sizes have their
   sound in a second file. Both are fetched, each resuming on its own, and joined
   without re-encoding. `--from`, `--to` and `--length` work on them and fetch only
   the pieces around the cut; `--split` does not. A size named in full that the video does not have is replaced by the
@@ -1308,9 +1309,10 @@ of each file are then read for its picture size and codec, which is how the
 qualities get their names. A short or share link is opened first and the id
 read off where it lands. The page lists only what it thinks the browser can play,
 and to that bare user-agent it names H.264 alone. So when the larger sizes can
-matter — for the list, `--qualities`, `--json` or a `--quality` above what there
-is — the page is asked for once more as Firefox would, and the VP9 or AV1 sizes
-are read from it.
+matter — for the list, `--qualities`, `--json`, a `--quality` above what there
+is, or a best H.264 file under 480p — the page is asked for once more as Firefox
+would, and the VP9 or AV1 sizes are read from it. In the last case that happens
+while the video downloads, and is given up on two seconds after it is saved.
 
 **2. Ask each site for the stream.** In December 2026 Kick gave every VOD a new
 id and stopped putting the stream URL in its listings: the old endpoints now

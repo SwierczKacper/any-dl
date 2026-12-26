@@ -178,7 +178,7 @@ const SOUND = fragmented({ skip: 5058, length: 90_000 });
 const WHOLE = Buffer.concat([box('ftyp', Buffer.from('isom')), Buffer.alloc(300_000, 7)]);
 const DURATION = 100;
 
-async function withDownload(run, { pictureSec = DURATION, soundSec = DURATION, picture = PICTURE, sound = SOUND } = {}) {
+async function withDownload(run, { pictureSec = DURATION, soundSec = DURATION, picture = PICTURE, sound = SOUND, height = 720 } = {}) {
 	const site = await startFaultServer({ '/v.mp4': picture, '/a.mp4': sound, '/hd.mp4': WHOLE });
 	const dir = mkdtempSync(join(tmpdir(), 'any-dl-join-'));
 	const log = `${dir}.log`;
@@ -196,7 +196,7 @@ async function withDownload(run, { pictureSec = DURATION, soundSec = DURATION, p
 		category: null,
 		masterUrl: null,
 		directUrl: site.url('/hd.mp4'),
-		variants: [{ name: '720p', width: 1280, height: 720, codec: 'h264', bandwidth: 24_000, url: site.url('/hd.mp4') }],
+		variants: [{ name: `${height}p`, width: Math.round((height * 16) / 9), height, codec: 'h264', bandwidth: 24_000, url: site.url('/hd.mp4') }],
 	};
 	const provider = {
 		key: 'test',
@@ -527,6 +527,58 @@ test('a cut that does not fit on the disk is refused before anything is fetched'
 		assert.match(said(), /This needs about/);
 		assert.equal(site.log.length, 0);
 	}, CUTTABLE);
+});
+
+// --- a tiny ordinary file -----------------------------------------------------
+
+test('a tiny best size is taken as before, with a word about the larger one', T, async () => {
+	for (const options of [[], ['-q', 'best']]) {
+		await withDownload(async ({ start, site, said, lookups }) => {
+			assert.equal((await start(options)).status, 'saved');
+			assert.equal(lookups(), 1);
+			assert.equal(site.hits('/v.mp4'), 0);
+			assert.match(said(), /Saved [^]*This is 224p\. There is 1080p-vp9 as well, .*--quality 1080p-vp9/);
+		}, { height: 224 });
+	}
+});
+
+test('no question is asked where the answer would not matter', T, async () => {
+	for (const [height, options] of [[480, []], [224, ['-q', 'worst']], [224, ['-q', '224p']]]) {
+		await withDownload(async ({ start, lookups, said }) => {
+			assert.equal((await start(options)).status, 'saved');
+			assert.equal(lookups(), 0);
+			assert.doesNotMatch(said(), /as well/);
+		}, { height });
+	}
+	await withDownload(async ({ start, lookups, site }) => {
+		site.fault('/hd.mp4', { status: 404 });
+		await assert.rejects(start([]));
+		assert.equal(lookups(), 1);
+		assert.equal((await start(['--split', '50s'])).status, 'saved');
+		assert.equal(lookups(), 2);
+		assert.equal((await start(['--split', '50s'])).status, 'saved');
+		assert.equal(lookups(), 2, 'all parts were there already');
+	}, { height: 224 });
+});
+
+test('a question that fails, or is never answered, costs the download nothing', T, async () => {
+	await withDownload(async ({ start, provider, said }) => {
+		provider.moreQualities = async () => {
+			throw Object.assign(new Error('HTTP 400.'), { name: 'UserFacingError' });
+		};
+		assert.equal((await start([])).status, 'saved');
+		assert.doesNotMatch(said(), /as well|HTTP 400/);
+
+		let given = null;
+		provider.moreQualities = (_, { signal }) => {
+			given = signal;
+			return new Promise(() => {});
+		};
+		const before = Date.now();
+		assert.equal((await start(['-o', 'other.mp4'])).status, 'saved');
+		assert.ok(Date.now() - before < 10_000);
+		assert.equal(given.aborted, true, 'and the request is given up');
+	}, { height: 224 });
 });
 
 test('a .sound.part that is not ours is never touched', T, async () => {

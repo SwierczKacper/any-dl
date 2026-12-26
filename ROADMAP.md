@@ -29,9 +29,6 @@ cutting a whole video served as one file.
     `1080p-vp9` and the like, by fetching only the fragments the index lists for
     the range. A part would be cut the same way, but the plan, its register and
     `--replan` know of one working file a part, not two.
-  - **Old videos whose H.264 file is tiny.** For some, the only H.264 is 224p
-    while a 1080p or 720p VP9 file exists. A run that takes the default without
-    a list does not say so, because finding out costs a second request a video.
   - **Page listings.** Not shown without logging in; an unauthenticated
     GraphQL query for a page's video tab was not looked for.
   - **Recorded live broadcasts.** Whether the embed player or another

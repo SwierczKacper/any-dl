@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A Facebook video whose H.264 file is tiny now says so when there is more.** A
+  run that takes the best size without showing a list, and gets less than 480p,
+  adds a line such as `This is 224p. There is 1080p-vp9 as well, …
+  --quality 1080p-vp9`. What is downloaded does not change. It costs one more look
+  at the page, made while the video downloads.
 - **`--from`, `--to` and `--length` for Facebook's sizes with their sound in a
   second file**, such as `1080p-vp9`. Only the pieces around the cut are fetched
   (one megabyte for half a minute out of an 86-minute video), an interrupted cut
