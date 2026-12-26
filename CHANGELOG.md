@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.14.0
 
 - **Record a running broadcast from its beginning** with `--live --from-start`.
   What was already shown is fetched first, then recording carries on until the
@@ -14,6 +14,9 @@
   was given no advert where the channel page got one, so what was on during it
   is in the recording. Qualities are the same. An advert that does appear is
   still recognised and left out.
+- **`--quality worst` no longer picks sound without a picture.** Some Kick
+  channels list an `audio_only` quality, which is the smallest and so was taken
+  for the worst. It is now chosen only by its name.
 
 ## 4.13.1
 

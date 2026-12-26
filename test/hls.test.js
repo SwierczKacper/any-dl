@@ -188,3 +188,22 @@ test('parseAttributes keeps commas inside quotes', () => {
 		RESOLUTION: '1x2',
 	});
 });
+
+test('selectVariant takes sound without a picture only when it is asked for by name', () => {
+	const variants = parseMasterPlaylist(
+		[
+			'#EXTM3U',
+			'#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=852x480,FRAME-RATE=30,VIDEO="480p30"',
+			'480p30/playlist.m3u8',
+			'#EXT-X-STREAM-INF:BANDWIDTH=230000,RESOLUTION=284x160,FRAME-RATE=30,VIDEO="160p30"',
+			'160p30/playlist.m3u8',
+			'#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS="mp4a.40.2",VIDEO="audio_only"',
+			'audio_only/playlist.m3u8',
+		].join('\n'),
+		'https://example.com/master.m3u8'
+	);
+	assert.equal(selectVariant(variants, 'worst').name, '160p30');
+	assert.equal(selectVariant(variants, 'audio_only').name, 'audio_only');
+	assert.throws(() => selectVariant(variants, '144p'), /not available/);
+	assert.equal(selectVariant([variants.at(-1)], 'worst').name, 'audio_only', 'when there is nothing else');
+});

@@ -90,12 +90,18 @@ export const TYPICAL_VARIANTS = ['1080p60', '720p60', '720p30', '480p30', '360p3
 /**
  * Resolve a --quality value against the available variants.
  * Accepts "best", "worst", an exact name ("1080p60"), or a height ("720", "720p").
+ *
+ * Some Kick channels also list the sound on its own ("audio_only"). It is the
+ * smallest of all, but nobody asking for the worst quality or for a small
+ * picture means none at all, so it is only ever taken by its name.
  */
 export function selectVariant(variants, quality = 'best') {
 	const wanted = String(quality).trim().toLowerCase();
 
 	if (!wanted || BEST_WORDS.includes(wanted)) return variants[0];
-	if (WORST_WORDS.includes(wanted)) return variants[variants.length - 1];
+	const withPicture = variants.filter((variant) => variant.height);
+	const candidates = withPicture.length > 0 ? withPicture : variants;
+	if (WORST_WORDS.includes(wanted)) return candidates[candidates.length - 1];
 
 	const exact = variants.find((variant) => variant.name.toLowerCase() === wanted);
 	if (exact) return exact;
@@ -107,7 +113,7 @@ export function selectVariant(variants, quality = 'best') {
 		if (sameHeight.length > 0) return sameHeight[0];
 
 		// Fall back to the closest quality that does not exceed what was asked for.
-		const belowOrEqual = variants.find((variant) => (variant.height ?? 0) <= height);
+		const belowOrEqual = candidates.find((variant) => (variant.height ?? 0) <= height);
 		if (belowOrEqual) return belowOrEqual;
 	}
 
