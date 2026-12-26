@@ -18,6 +18,12 @@
   `-dvideos`, and those without one joined, as in `-ly`. Tab completion already
   offered the first form, which was then refused as an unknown option. A long
   option typed with one dash (`-dir`) is still refused, now with a hint.
+- **A VOD Kick refuses to play for a moment is asked for again.** Kick has
+  answered such requests with HTTP 403 for a while and then served the same VODs,
+  and in a bulk run each of them failed at once. It is now asked twice more,
+  after 5 and 20 seconds, or after as long as Kick says if that is under a minute
+  in all. When that does not help, the message says what to do, and the items
+  after it wait two seconds rather than going through all of it again.
 
 ## 4.14.1
 

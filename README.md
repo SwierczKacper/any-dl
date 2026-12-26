@@ -1412,6 +1412,14 @@ Too many requests in a short time, most often. Wait a minute and run the command
 again, or install any Chromium-based browser (or set `CHROME_PATH` to one) so
 there is something to fall back on. See [Requirements](#requirements).
 
+**`Kick keeps refusing the playback request (HTTP 403).`** (or 429)
+Kick at times refuses to hand out VODs for some minutes and then serves the same
+ones again. The run asks again after 5 and then 20 seconds, or after as long as
+Kick asks for if that keeps the whole wait under a minute, before it gives up.
+In a bulk run the item then counts as failed, and the ones after it are asked
+again only once, two seconds later, so a refusal that lasts does not hold up a
+long list. Run the same command later: it fetches what is missing.
+
 **`ffmpeg was not found on your PATH.`**
 Install ffmpeg, or set `FFMPEG_PATH`. Note that some bundled/static ffmpeg builds
 crash under WSL2 — if you hit a segfault, use your distribution's package instead.

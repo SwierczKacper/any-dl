@@ -1,5 +1,6 @@
 import { clipPagingDone } from '../batch.js';
 import { fetchJson, findChrome } from '../browser.js';
+import { retryAfterMs, sleep } from '../downloader.js';
 import { getVariants } from '../hls.js';
 import { getJson, getText, postJson } from '../http.js';
 import { isUuid, parseTimestamp, UserFacingError, uuidV7Timestamp } from '../util.js';
@@ -189,11 +190,71 @@ async function playableMaster(playback) {
 	return masterUrlFromPlayback(playback) ?? (await ivsMasterFromProxy(playback?.playback_url?.vod));
 }
 
-async function requestPlayback(id, channel) {
-	try {
-		return await postJson(`${WEB_API}/stream/${encodeURIComponent(id)}/playback`, playbackRequestBody(id, channel), {
+// How a refused playback request is waited out, and how long that may take in
+// all. Kick was seen refusing most of them with a 403 while several channels
+// were being read at once, and serving the same VODs again minutes later.
+const REFUSAL_WAITS_MS = [5_000, 20_000];
+const REFUSAL_WAIT_LIMIT_MS = 60_000;
+// Once one item has been through all of that, the rest of the run only looks
+// whether it is over. A refusal that lasts then costs every item of a long
+// batch a couple of seconds, not half a minute.
+const LATER_REFUSAL_WAITS_MS = [2_000];
+const LATER_REFUSAL_WAIT_LIMIT_MS = 5_000;
+
+/**
+ * A way to make requests that waits and asks again when Kick answers 403 or
+ * 429, and remembers for the ones after it when waiting did not help.
+ *
+ * A Retry-After longer than the planned wait is honoured, as long as all the
+ * waiting for one request stays within the limit; asked for more than that, it
+ * gives up at once, since asking earlier is known to be no use. `onWait` is
+ * told of each wait, and `signal` ends one, throwing its reason.
+ *
+ * Made by a function so that each test gets a memory, and a clock, of its own.
+ */
+export function createRefusalRetry({ wait = sleep } = {}) {
+	let lasting = false;
+
+	return async function ask(request, { signal = null, onWait = null } = {}) {
+		const [waits, limit] = lasting ? [LATER_REFUSAL_WAITS_MS, LATER_REFUSAL_WAIT_LIMIT_MS] : [REFUSAL_WAITS_MS, REFUSAL_WAIT_LIMIT_MS];
+		let waited = 0;
+		for (let attempt = 0; ; attempt += 1) {
+			try {
+				return await request();
+			} catch (err) {
+				if (err.status !== 403 && err.status !== 429) throw err;
+				const asked = retryAfterMs(err.retryAfter) ?? 0;
+				const delay = Math.max(waits[attempt] ?? 0, asked);
+				if (attempt >= waits.length || waited + delay > limit) {
+					lasting = true;
+					const refusal = new UserFacingError(
+						`Kick keeps refusing the playback request (HTTP ${err.status}${asked > 0 ? `, asking to wait ${Math.ceil(asked / 1000)} s` : ''}).`,
+						'It has done so for some minutes at a time and then stopped: wait a while and run the same command again. A VOD refused every time may not be open to everyone.'
+					);
+					refusal.status = err.status;
+					refusal.retryAfter = err.retryAfter;
+					throw refusal;
+				}
+				onWait?.(`Kick refused the playback request (HTTP ${err.status}); asking again in ${Math.ceil(delay / 1000)} s.`);
+				await wait(delay, signal);
+				signal?.throwIfAborted();
+				waited += delay;
+			}
+		}
+	};
+}
+
+// One for the whole run: every item of a batch shares what was learned.
+const askForPlayback = createRefusalRetry();
+
+async function requestPlayback(id, channel, { signal = null, onWait = null, ask = askForPlayback } = {}) {
+	const request = () =>
+		postJson(`${WEB_API}/stream/${encodeURIComponent(id)}/playback`, playbackRequestBody(id, channel), {
 			headers: { ...WEB_HEADERS, 'Content-Type': 'application/json' },
+			signal,
 		});
+	try {
+		return await ask(request, { signal, onWait });
 	} catch (err) {
 		if (err.status === 400 || err.status === 404) {
 			throw new UserFacingError(
@@ -239,8 +300,8 @@ async function listVods(id) {
 	return Array.isArray(data?.data) ? data.data : [];
 }
 
-export async function getVideo(id, { channel } = {}) {
-	const playback = await requestPlayback(id, channel);
+export async function getVideo(id, { channel, ...waiting } = {}) {
+	const playback = await requestPlayback(id, channel, waiting);
 	const masterUrl = await playableMaster(playback);
 	if (!masterUrl) throw new UserFacingError(`VOD ${id} has no playable source.`);
 
@@ -277,10 +338,10 @@ export async function getVideo(id, { channel } = {}) {
  * lacks is the choice of sizes, when that playlist is a master — read here, so
  * only the clip being downloaded costs the request.
  */
-export async function resolvePlayable(media) {
+export async function resolvePlayable(media, waiting = {}) {
 	if (media.masterUrl || media.variants?.length) return media;
 	if (media.kind === 'clip') return clipWithVariants(media.directUrl ? media : await getClip(media.id));
-	const masterUrl = await playableMaster(await requestPlayback(media.id, media.channel));
+	const masterUrl = await playableMaster(await requestPlayback(media.id, media.channel, waiting));
 	if (!masterUrl) throw new UserFacingError(`VOD ${media.id} has no playable source.`);
 	return { ...media, masterUrl };
 }
@@ -307,8 +368,6 @@ const CLIP_PERIOD = { day: 'day', week: 'week', month: 'month', all: 'all' };
 // requests ("Request blocked by security policy"); it lets up after a minute.
 const PAGE_PAUSE_MS = 400;
 const RATE_LIMIT_WAITS_MS = [5_000, 20_000, 60_000];
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * Follow the listing's cursor until the end, or until nothing further can
@@ -527,7 +586,7 @@ const SAME_BROADCAST_MS = 5 * 60_000;
  * are seconds apart; an entry hours older is the broadcast before this one, not
  * yet marked as over.
  */
-export async function getLiveArchive(media) {
+export async function getLiveArchive(media, waiting = {}) {
 	const startedAt = parseTimestamp(media.startTime)?.getTime();
 	const running = (await listVods(await channelId(media.channel))).find((entry) => {
 		if (!entry.id || !entry.is_live) return false;
@@ -535,7 +594,7 @@ export async function getLiveArchive(media) {
 		return !startedAt || !listedAt || Math.abs(listedAt - startedAt) < SAME_BROADCAST_MS;
 	});
 	if (!running) return null;
-	return (await requestPlayback(running.id, media.channel))?.playback_url?.dvr || null;
+	return (await requestPlayback(running.id, media.channel, waiting))?.playback_url?.dvr || null;
 }
 
 /**

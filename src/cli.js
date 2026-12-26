@@ -179,8 +179,8 @@ const LISTED = Symbol('listed');
  * Resolve the CLI target into a single VOD/clip, prompting when needed.
  * Returns LISTED after --list, and null when the picker was cancelled.
  */
-async function resolveMedia(target, provider, options) {
-	if (target.type === 'video') return provider.getVideo(target.id, { channel: target.channel });
+async function resolveMedia(target, provider, options, signal = null) {
+	if (target.type === 'video') return provider.getVideo(target.id, { channel: target.channel, signal, onWait: info });
 	if (target.type === 'clip') return provider.getClip(target.id);
 
 	// The picker can swap between a channel's VODs and its clips, which means
@@ -1084,7 +1084,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	// A listing entry may not carry a stream URL: on some sites getting one means
 	// a signed request per entry, which is too much work to draw a menu. Filling
 	// it in here means only the item actually picked is paid for.
-	const media = provider.resolvePlayable ? await provider.resolvePlayable(chosen) : chosen;
+	const media = provider.resolvePlayable ? await provider.resolvePlayable(chosen, { signal: batch?.signal ?? null, onWait: info }) : chosen;
 
 	// In a batch, every progress line says which item it belongs to.
 	if (batch && options.progress === 'json') {
@@ -1613,8 +1613,11 @@ async function runBatch(options) {
 	if (options.quality == null) info('No --quality given, so each item is taken in the best quality it has.');
 
 	let stopping = false;
+	// For what an item may be waiting for before its download has begun.
+	const interrupt = new AbortController();
 	const onSigint = () => {
 		stopping = true;
+		interrupt.abort();
 	};
 	process.on('SIGINT', onSigint);
 
@@ -1636,12 +1639,12 @@ async function runBatch(options) {
 						env: process.env.ANY_DL_PROVIDER,
 						chooseSite: null,
 					});
-					media = await resolveMedia(provider.parseTarget(item.target), provider, { ...itemOptions, batch: true });
+					media = await resolveMedia(provider.parseTarget(item.target), provider, { ...itemOptions, batch: true }, interrupt.signal);
 				}
 				const result = await downloadMedia(media, provider, itemOptions, {
 					from,
 					to,
-					batch: { index: index + 1, shouldStop: () => stopping, idIndex, partIndex },
+					batch: { index: index + 1, shouldStop: () => stopping, signal: interrupt.signal, idIndex, partIndex },
 				});
 
 				if (result.status === 'stopped' || result.status === 'cancelled') {
@@ -1653,12 +1656,16 @@ async function runBatch(options) {
 					outcome = { label: item.label, status: result.status, file: result.file, id: result.id, skippedBy: result.skippedBy ?? null };
 				}
 			} catch (err) {
-				const reason = err?.name === 'UserFacingError' ? err.message : String(err?.message ?? err);
-				error(reason);
-				if (err?.name === 'UserFacingError') {
+				const interrupted = interrupt.signal.aborted && err?.name === 'AbortError';
+				const reason = interrupted ? null : err?.name === 'UserFacingError' ? err.message : String(err?.message ?? err);
+				if (interrupted) {
+					warn('Stopped before the download began.');
+				} else if (err?.name === 'UserFacingError') {
+					error(reason);
 					if (err.hint) process.stderr.write(`  ${c.gray(err.hint)}\n`);
 				} else {
 					// Not a message meant for the user: a bug, so the stack is worth seeing.
+					error(reason);
 					process.stderr.write(`${err?.stack ?? ''}\n`);
 				}
 				outcome = { label: item.label, status: stopping ? 'stopped' : 'failed', reason, id: item.media?.id ?? null };
@@ -1798,7 +1805,7 @@ export async function findLiveArchive(provider, media, { wait = sleep } = {}) {
 	for (let attempt = 1; ; attempt += 1) {
 		let worthAsking = (Date.now() - Date.parse(media.startTime ?? '')) / 1000 < ARCHIVE_EXPECTED_WITHIN_SECONDS;
 		try {
-			const masterUrl = await provider.getLiveArchive?.(media);
+			const masterUrl = await provider.getLiveArchive?.(media, { onWait: info });
 			if (masterUrl) return await getVariants(masterUrl);
 			why = 'the site offers none, as when a channel keeps no VODs';
 		} catch (err) {

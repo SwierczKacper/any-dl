@@ -205,12 +205,6 @@ before it becomes anything more than a line in this section.
   Kick's clips run up to four seconds longer than the site lists them (a clip
   listed as 46 s is 50 s as a file), and a file is compared with the listed
   length, so a cut that leaves out just those seconds is not told apart.
-- **Kick refused a VOD's playback request for a while.** Seen once, in
-  December 2026: while several channels were being read at the same time, most
-  requests for one channel's VODs got HTTP 403, and minutes later the same VODs
-  were served without a complaint, thirty-odd requests in a row. A batch counts
-  such an item as failed and fetches it on the next run. Whether it is a rate
-  limit, and so worth waiting out as the clip listing does, is not known.
 - **Folding accents also strips emoji variation selectors.** U+FE0F goes, so
   `❤️` in a title is saved as the plain-text `❤`. Harmless, and left alone on
   purpose: keeping it would rename files that resuming and skipping look for.
