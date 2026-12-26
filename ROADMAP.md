@@ -72,10 +72,7 @@ Want one that is not listed? Ask — the order is not fixed.
 - **What a batch still cannot tell from what is on disk.** A saved file is
   recognised by name or by the link in its metadata, but only within the
   output directory and a folder or so below it: one moved further away is
-  fetched again. A file found by name is trusted whatever its length, so a
-  `--from`/`--to` cut saved under the default name passes for the whole VOD in
-  a later run without a range; the length check the metadata lookup makes
-  could apply there too. And a `--split` download is recognised only by its
+  fetched again. A `--split` download is recognised only by its
   register, not by the parts' metadata, so parts kept without their
   `.parts.json` are fetched again.
 - **Reaching content that needs an account**, such as a subscriber-only VOD.
@@ -194,6 +191,16 @@ before it becomes anything more than a line in this section.
 
 ## Known issues
 
+- **A cut of a very short clip still passes for the whole.** A file may be ten
+  seconds shorter than the item before it counts as a cut, so for a clip of ten
+  seconds or less any cut does. A tolerance that shrinks with the length would
+  fix it, once it is known how far clip listings round.
+- **Kick refused a VOD's playback request for a while.** Seen once, in
+  December 2026: while several channels were being read at the same time, most
+  requests for one channel's VODs got HTTP 403, and minutes later the same VODs
+  were served without a complaint, thirty-odd requests in a row. A batch counts
+  such an item as failed and fetches it on the next run. Whether it is a rate
+  limit, and so worth waiting out as the clip listing does, is not known.
 - **Folding accents also strips emoji variation selectors.** U+FE0F goes, so
   `❤️` in a title is saved as the plain-text `❤`. Harmless, and left alone on
   purpose: keeping it would rename files that resuming and skipping look for.

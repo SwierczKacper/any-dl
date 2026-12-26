@@ -568,7 +568,8 @@ Each item goes through exactly the path a single download does, with the same
   site has edited since. Only each file's header is read, a few hundred bytes
   however big the video, and only once per run. A file has to be about as long
   as the item to count, so a `--from` / `--to` cut of a VOD does not stand in
-  for the whole of it. Files from versions before 4.3.0, which have no link in
+  for the whole of it — not even one saved under the name the whole would get,
+  which is then downloaded next to it as `… (2).mp4`. Files from versions before 4.3.0, which have no link in
   them, are still recognised by name only. This lookup is not made when the
   run itself cuts or sorts differently — with `--from` / `--to` / `--length`,
   `--chapter`, `--split`, or a template using `{quality}` — and the files keep

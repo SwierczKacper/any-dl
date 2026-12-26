@@ -275,6 +275,33 @@ export function holdsWholeItem(fileSec, itemSec) {
 }
 
 /**
+ * The file to take for an item whose name is already on disk at `path`, or null
+ * when what is there is only a cut of it and the whole is still to be fetched.
+ *
+ * Only a file tagged with this very item can be called a cut: one that says
+ * nothing about itself (saved before 4.3.0, or by something else) is trusted by
+ * its name, as it always was.
+ *
+ * The whole then goes to "<name> (2).mp4", so the numbered copies are looked at
+ * as well. Any of them that is this item counts, whatever its length: should a
+ * site list a video as longer than it can be downloaded, the fetch is made once
+ * more and not on every run from then on.
+ */
+export function wholeCopyByName(path, key, itemSec, { providers, readTags = readMp4Tags, exists = existsSync } = {}) {
+	const tagsOf = (file) => {
+		const tags = readTags(file);
+		return tags?.comment && !isPartTitle(tags.title) && keyFromUrl(tags.comment, providers) === key ? tags : null;
+	};
+	const tags = key ? tagsOf(path) : null;
+	if (!tags || holdsWholeItem(tags.durationSec, itemSec)) return path;
+	const stem = path.replace(/\.mp4$/i, '');
+	for (let n = 2; exists(`${stem} (${n}).mp4`); n++) {
+		if (tagsOf(`${stem} (${n}).mp4`)) return `${stem} (${n}).mp4`;
+	}
+	return null;
+}
+
+/**
  * The MP4s under `root`, down to `depth` folders below it, by the id in their
  * tags: `{ found: Map key → [{ path, durationSec }], stats }`. Hidden folders
  * and symlinks are not followed; files without a source link (made before the

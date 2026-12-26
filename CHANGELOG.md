@@ -1,5 +1,14 @@
 # Changelog
 
+## 4.11.1
+
+- **A cut of a VOD no longer passes for the whole of it in a bulk run.** A
+  `--from` / `--to` cut saved under the default name made `--all` and `--batch`
+  skip the VOD as already saved. A file found by name now has to be about as
+  long as the video, as one found by its link already had to; otherwise the
+  whole is downloaded next to it as `… (2).mp4`. Files without a link in their
+  metadata (from before 4.3.0) are recognised by name as before.
+
 ## 4.11.0
 
 - **Kick channel listings no longer need Chrome.** `--list`, `--all`, `--clips`
