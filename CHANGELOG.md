@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.13.1
 
 - **`--split` no longer writes over parts of another download.** All parts of
   one video share a name, so splitting another range of it, another quality or
