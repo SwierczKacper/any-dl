@@ -349,3 +349,39 @@ test('a broadcast that has only just begun is given time for its recording to ap
 	assert.equal(value, null);
 	assert.ok(waits >= 1 && waits <= 3, `waited ${waits} times`);
 });
+
+const NEW_LIST = 'https://cdn.example.net/rec-2/160p30/list.m3u8';
+const undated = (text) => text.replace(/^#EXT-X-PROGRAM-DATE-TIME.*\n/gm, '');
+const position = (reader, text) => reader.pending(parseLivePlaylist(text, NEW_LIST, { byteRanges: true }), 1)[0]?.end;
+
+test('a run stopped just after the site moved to another recording still finds its place', () => {
+	const reader = createArchiveReader({ next: 40, source: '/rec-1/160p30/list.m3u8', lastPdt: T0 + 80_000, seconds: 80 });
+	reader.open(NEW_LIST);
+	// Stopped here, before the new list was read: the number still belongs to the old one.
+	const resumed = createArchiveReader(reader.snapshot());
+	resumed.open(NEW_LIST);
+	// The new list begins at 60 s, so what follows 80 s is its eleventh piece.
+	assert.equal(resumed.pending(parseLivePlaylist(dvr(20, { from: T0 + 60_000 }), NEW_LIST, { byteRanges: true }), 1)[0].byteRange.offset, 0);
+	assert.equal(resumed.snapshot().next, 10);
+	assert.equal(resumed.snapshot().source, '/rec-2/160p30/list.m3u8');
+});
+
+test('without dates, the seconds dealt with say where to carry on in another recording', () => {
+	const reader = createArchiveReader({ next: 5, source: '/rec-1/160p30/list.m3u8', seconds: 50 });
+	reader.open(NEW_LIST);
+	assert.ok(position(reader, undated(dvr(40))) > 25);
+	assert.equal(reader.snapshot().next, 25, 'fifty seconds are twenty-five pieces of two');
+});
+
+test('a clock running behind does not keep the wait for a recording going for ever', async () => {
+	let waits = 0;
+	const media = { id: 'b1', channel: 'chan', startTime: new Date(Date.now() + 3_600_000).toISOString() };
+	const original = process.stderr.write;
+	process.stderr.write = () => true;
+	try {
+		assert.equal(await findLiveArchive({ getLiveArchive: async () => null }, media, { wait: async () => void (waits += 1) }), null);
+	} finally {
+		process.stderr.write = original;
+	}
+	assert.equal(waits, 11);
+});

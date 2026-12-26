@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
 import { mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -689,7 +690,7 @@ test('registerCovers compares the stretch of the video, not the quality or the c
 	assert.ok(covers(WANTED));
 	assert.ok(covers('twitch:42:360p30:0:7200:chapters'));
 	assert.ok(covers(WANTED, { from: 60, to: 120 }), 'a range inside it');
-	assert.ok(covers(WANTED, { to: null }), 'nothing to compare the end with');
+	assert.equal(covers(WANTED, { to: null }), false, 'of unknown length: it may well be longer');
 	assert.ok(covers('twitch:42:1080p60:0:7198', { openEnd: true }), 'a listing that moved by two seconds');
 	assert.equal(covers('twitch:42:1080p60:0:7198'), false, 'an end asked for by name is not rounded');
 	assert.equal(covers('twitch:42:1080p60:0:7190', { openEnd: true }), false);
@@ -777,4 +778,21 @@ test('the longest name still fits with a number, a chapter and the pieces of a p
 	const name = sanitizeFilename(stem);
 	const part = partFilename(`${name} (99).mp4`, 3, 9, 'A chapter with a rather long title of its own');
 	assert.ok(Buffer.byteLength(`${part}.part.state`) <= NAME_MAX_BYTES);
+});
+
+test('a register covers nothing when the length asked for is unknown', () => {
+	const register = { signature: 'twitch:1:1080p60:0:60', complete: true };
+	assert.equal(registerCovers(register, { provider: 'twitch', id: '1', from: 0, to: 60 }), true);
+	assert.equal(registerCovers(register, { provider: 'twitch', id: '1', from: 0, to: undefined, openEnd: true }), false);
+});
+
+test('a folder that cannot be listed is a message, not a stack trace', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'any-dl-unlistable-'));
+	try {
+		chmodSync(dir, 0o300);
+		await assert.rejects(async () => claimPartsName({ dir, file: 'x.mp4', signature: 'twitch:1:1080p60:0:60' }), (error) => error instanceof UserFacingError && /Could not look into/.test(error.message));
+	} finally {
+		chmodSync(dir, 0o700);
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

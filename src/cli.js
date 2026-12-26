@@ -942,7 +942,14 @@ async function downloadPlan({ isStream = true, sourceUrl, outputDir, outputName,
 			signal,
 		});
 
-		if (result.interrupted) return stopped(part);
+		if (result.interrupted) {
+			// ffmpeg closes a file read straight from its address properly even when
+			// stopped, so what is there plays and carries this part's tags. The next
+			// run starts the part again and must not take it for someone's finished
+			// file. A stream keeps its pieces in the .part file, which stays.
+			if (!isStream) rmSync(partPath, { force: true });
+			return stopped(part);
+		}
 
 		part.done = true;
 		part.file = name;
@@ -1747,6 +1754,9 @@ async function liveOutputPath(path, media, variant, fromStart) {
 const ARCHIVE_EXPECTED_WITHIN_SECONDS = 120;
 const ARCHIVE_RETRY_SECONDS = 10;
 const ARCHIVE_ATTEMPTS = 3;
+// The age above comes from two clocks, the site's and this computer's. One that
+// runs behind would keep any broadcast young, so the asking is counted as well.
+const ARCHIVE_MOST_ATTEMPTS = ARCHIVE_EXPECTED_WITHIN_SECONDS / ARCHIVE_RETRY_SECONDS;
 
 /**
  * --from-start: the qualities of the recording the site is making of this
@@ -1768,7 +1778,7 @@ export async function findLiveArchive(provider, media, { wait = sleep } = {}) {
 			why = err.message.replace(/\.$/, '');
 			if (![403, 404].includes(err.status)) worthAsking ||= attempt < ARCHIVE_ATTEMPTS;
 		}
-		if (!worthAsking) break;
+		if (!worthAsking || attempt >= ARCHIVE_MOST_ATTEMPTS) break;
 		await wait(ARCHIVE_RETRY_SECONDS * 1000);
 	}
 	warn(`No recording of this broadcast to start from (${why}).`);

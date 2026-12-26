@@ -497,6 +497,25 @@ test('a --split part of a single file that comes out short is not recorded as do
 	});
 });
 
+test('Ctrl+C during a --split part of a single file leaves nothing the next run would keep beside it', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		process.env.FAKE_FFMPEG_MODE = 'hang';
+		const listeners = process.listeners('SIGINT');
+		const running = downloadMedia(singleFile(site.base), provider, site.options('--split', '300s'), { from: null, to: null });
+		const isPart = (name) => name.endsWith('.mp4');
+		while (!site.files().some(isPart)) await new Promise((resolve) => setTimeout(resolve, 20));
+		// Until ffmpeg has its own handler in place, so that it closes the file.
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		pressCtrlC(listeners);
+		assert.equal((await running).code, 130);
+		assert.deepEqual(site.files().filter(isPart), []);
+
+		delete process.env.FAKE_FFMPEG_MODE;
+		assert.equal((await downloadMedia(singleFile(site.base), provider, site.options('--split', '300s'), { from: null, to: null })).code, 0);
+		assert.deepEqual(site.files().filter(isPart), ['tester - 2026-12-01 - Pipeline - part 01.mp4', 'tester - 2026-12-01 - Pipeline - part 02.mp4']);
+	});
+});
+
 // Two VODs of one channel on one day with the same title: the default name is
 // the same for both. The second must never take over the first one's files.
 const SAME_NAME = 'tester - 2026-12-01 - Pipeline';

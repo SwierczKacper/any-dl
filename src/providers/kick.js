@@ -2,7 +2,7 @@ import { clipPagingDone } from '../batch.js';
 import { fetchJson, findChrome } from '../browser.js';
 import { getVariants } from '../hls.js';
 import { getJson, getText, postJson } from '../http.js';
-import { isUuid, UserFacingError, uuidV7Timestamp } from '../util.js';
+import { isUuid, parseTimestamp, UserFacingError, uuidV7Timestamp } from '../util.js';
 
 const API_BASE = 'https://kick.com/api';
 
@@ -508,6 +508,8 @@ export async function getLive(channel) {
 	return normalizeLive(live, channel);
 }
 
+const SAME_BROADCAST_MS = 5 * 60_000;
+
 /**
  * The recording Kick is making of the broadcast `media` (from getLive), as a
  * master playlist, or null when there is none. For --live --from-start.
@@ -521,10 +523,17 @@ export async function getLive(channel) {
  * cannot be told from its middle.
  *
  * Playback wants the broadcast's UUID, which the livestream answer lacks; the
- * channel's video list has it, on the entry marked as live.
+ * channel's video list has it, on the entry marked as live. The two start times
+ * are seconds apart; an entry hours older is the broadcast before this one, not
+ * yet marked as over.
  */
 export async function getLiveArchive(media) {
-	const running = (await listVods(await channelId(media.channel))).find((entry) => entry.id && entry.is_live);
+	const startedAt = parseTimestamp(media.startTime)?.getTime();
+	const running = (await listVods(await channelId(media.channel))).find((entry) => {
+		if (!entry.id || !entry.is_live) return false;
+		const listedAt = parseTimestamp(entry.start_time)?.getTime();
+		return !startedAt || !listedAt || Math.abs(listedAt - startedAt) < SAME_BROADCAST_MS;
+	});
 	if (!running) return null;
 	return (await requestPlayback(running.id, media.channel))?.playback_url?.dvr || null;
 }
