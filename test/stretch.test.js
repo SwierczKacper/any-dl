@@ -174,6 +174,20 @@ test('fileHolds judges a range by where the file was cut', () => {
 	assert.equal(fileHolds(file(46, 'Video from 00:00:00 to 00:00:48 (of 00:00:46)'), { from: null, to: 48, itemSec: 46 }), true);
 });
 
+test('fileHolds takes the last stretch of a video listed a little longer than it is', () => {
+	const holds = (durationSec, text, itemSec = 3601.5, from = 3580) => fileHolds(file(durationSec, text), { from, to: null, itemSec });
+	const tail = 'Video from 00:59:40 to 01:00:00, its end (of 01:00:01.5)';
+	assert.equal(holds(20, tail), true, 'all there was after its start');
+	assert.equal(holds(18.5, tail), false, 'shorter than it says');
+	assert.equal(holds(20, tail, 3610), false, 'the video has grown');
+	assert.equal(holds(20, 'Video from 00:59:40 to 01:00:00 (of 01:00:01.5)'), false, 'a cut, not the end');
+	// Further off than a listing is known to be, the end may be missing.
+	assert.equal(holds(20, 'Video from 00:59:40 to 01:00:00, its end (of 01:00:05)', 3605), false);
+	assert.equal(holds(20, 'Video from 00:59:40 to 01:00:00, its end so far (of 01:00:01.5)', 3603), false);
+	// The whole video is held to its listed length as it always was.
+	assert.equal(fileHolds(file(17.5, 'Video from 00:00:00 to 00:00:18.5, its end (of 00:00:20)'), { ...WHOLE, itemSec: 20 }), false);
+});
+
 test('copyByName goes by the stretch where there is one, and as before where there is none', () => {
 	const files = {};
 	const put = (name, durationSec, description = null) => {
@@ -336,6 +350,7 @@ async function withSite(run) {
 	site.run = async (media, range = {}, ...extra) => {
 		// The stand-in knows nothing of a clip's length: what ffmpeg would copy.
 		if (media.kind === 'clip') process.env.FAKE_FFMPEG_SECONDS = String(Math.min(range.to ?? Infinity, site.clipSec) - (range.from ?? 0));
+		else if (site.copies) process.env.FAKE_FFMPEG_SECONDS = String(site.copies);
 		else delete process.env.FAKE_FFMPEG_SECONDS;
 		const options = parseArgs(['x', '--yes', '--progress', 'none', '--dir', site.dir, ...extra]);
 		const index = createIdIndex({ providers: PROVIDERS });
@@ -552,6 +567,19 @@ test('a part that does not say its stretch is not taken for the whole, whatever 
 		// One chapter kept of two, almost as long as the whole.
 		writeFileSync(join(site.dir, 'a.mp4'), taggedMp4({ durationSec: 59.5, title: 'Stretch (part 1/1: SAROS)', comment: LINK }));
 		assert.equal(await site.run(site.vod()), 'saved');
+	});
+});
+
+test('a range up to the end of a VOD listed longer than its playlist is not fetched again', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		// Asked for 21.5 s, ffmpeg copies the 20 there are.
+		site.copies = 20;
+		assert.equal(await site.run(site.vod(61.5), { from: 40 }), 'saved');
+		assert.equal(readMp4Tags(join(site.dir, `${STEM}.mp4`)).durationSec, 20);
+		assert.equal(site.saysOf(`${STEM}.mp4`), 'Video from 00:00:40 to 00:01:00, its end (of 00:01:01.5)');
+		assert.equal(await site.run(site.vod(61.5), { from: 40 }), 'skipped by name');
+		site.rename(`${STEM}.mp4`, 'tail.mp4');
+		assert.equal(await site.run(site.vod(61.5), { from: 40 }), 'skipped by id');
 	});
 });
 

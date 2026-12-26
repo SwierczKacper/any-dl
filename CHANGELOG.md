@@ -18,6 +18,9 @@
   parts from before 4.17.0 are not taken.
 - **A `--split` part renamed to the name of the whole video no longer passes for
   it** in a bulk run, when its description says which stretch it holds.
+- **A short `--from` range up to the end of a VOD is no longer downloaded twice**
+  when the site lists the video one or two seconds longer than it is. The second
+  bulk run took the file for incomplete and saved it again as `… (2).mp4`.
 
 ## 4.18.0
 

@@ -135,8 +135,11 @@ export function stretchCovers(stretch, { from = null, to = null, itemSec = null 
 export function stretchSeconds({ from, to, end, soFar, total }) {
 	if (total == null) return to == null ? null : to - from;
 	// "Its end" has to be near the listed one, whatever position is given for it.
-	// An end asked for a little past the listed one may not have been there.
-	return (end && !soFar ? total : Math.min(to ?? total, total)) - from;
+	// Within what a listing may be off by, the position is the better of the two:
+	// near the end of a video that difference is much of a short range. An end
+	// asked for a little past the listed one may not have been there.
+	const farFromListed = to == null || to < total - LISTING_TOLERANCE_SECONDS;
+	return (end && !soFar && farFromListed ? total : Math.min(to ?? total, total)) - from;
 }
 
 /**
