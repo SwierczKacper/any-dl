@@ -2,9 +2,9 @@ import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 
 /**
  * The tags this tool writes into every MP4 (title, artist = channel, date,
- * comment = the source link and description = the stretch of the video it
- * holds, see stretch.js), read straight out of the file's boxes, with no
- * ffmpeg or ffprobe.
+ * comment = the source link, description = the stretch of the video it holds
+ * and keywords = its quality, see stretch.js), read straight out of the file's
+ * boxes, with no ffmpeg or ffprobe.
  *
  * Only box headers and two small boxes are ever read. The top level is walked
  * header by header until `moov` turns up — at the front with faststart, at the
@@ -29,11 +29,13 @@ const TAG_NAMES = {
 	'\u00a9day': 'date',
 	'\u00a9cmt': 'comment',
 	desc: 'description',
+	keyw: 'keywords',
 };
 
 /**
- * `{ title, artist, date, comment, description, durationSec, bytesRead }` for the
- * file at `path`, any tag missing being null; null when the file is not a readable MP4.
+ * `{ title, artist, date, comment, description, keywords, durationSec, bytesRead }`
+ * for the file at `path`, any tag missing being null; null when the file is not a
+ * readable MP4.
  */
 export function readMp4Tags(path) {
 	let fd;
@@ -99,7 +101,7 @@ function findBox(reader, from, limit, type) {
 }
 
 function readMoov(reader, moov) {
-	const result = { title: null, artist: null, date: null, comment: null, description: null, durationSec: null };
+	const result = { title: null, artist: null, date: null, comment: null, description: null, keywords: null, durationSec: null };
 	let offset = moov.body;
 	for (let i = 0; i < MAX_BOXES; i++) {
 		const box = boxAt(reader, offset, moov.end);

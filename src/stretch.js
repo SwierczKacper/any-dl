@@ -89,6 +89,22 @@ export function parseStretch(description) {
 	return { from, to, end: Boolean(match[3] ?? match[5]), soFar: Boolean(match[4] ?? match[6]), total: secondsOf(match[7]) };
 }
 
+/**
+ * The quality a file was saved in, by the name it has in --quality and in a
+ * {quality} template: "Quality: 1080p60". It is a tag of its own (the keywords)
+ * rather than more words in the description, because versions 4.17 and 4.18 take
+ * a description with anything added for a damaged one, and would fetch again
+ * every file that had it.
+ */
+export function formatQuality(name) {
+	return `Quality: ${name}`;
+}
+
+/** The quality in a keywords tag, or null when it is not one written here. */
+export function parseQuality(keywords) {
+	return /^Quality: ([^\s,;]{1,64})$/.exec(String(keywords ?? ''))?.[1] ?? null;
+}
+
 /** Whether the video is still as long as when the file was saved. */
 function sameLength(stretch, itemSec) {
 	if (!(itemSec > 0)) return true;
@@ -119,8 +135,11 @@ export function stretchCovers(stretch, { from = null, to = null, itemSec = null 
 export function stretchSeconds({ from, to, end, soFar, total }) {
 	if (total == null) return to == null ? null : to - from;
 	// "Its end" has to be near the listed one, whatever position is given for it.
-	// An end asked for a little past the listed one may not have been there.
-	return (end && !soFar ? total : Math.min(to ?? total, total)) - from;
+	// Within what a listing may be off by, the position is the better of the two:
+	// near the end of a video that difference is much of a short range. An end
+	// asked for a little past the listed one may not have been there.
+	const farFromListed = to == null || to < total - LISTING_TOLERANCE_SECONDS;
+	return (end && !soFar && farFromListed ? total : Math.min(to ?? total, total)) - from;
 }
 
 /**

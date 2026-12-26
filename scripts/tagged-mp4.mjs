@@ -1,7 +1,7 @@
 // The smallest file src/mp4tags.js reads: an MP4 with a length and tags, no
 // video. Laid out as ffmpeg writes it (moov/mvhd and moov/udta/meta/ilst), for
 // the tests that need files of many lengths with many different tags.
-const ATOMS = { title: '\u00a9nam', artist: '\u00a9ART', date: '\u00a9day', comment: '\u00a9cmt', description: 'desc' };
+const ATOMS = { title: '\u00a9nam', artist: '\u00a9ART', date: '\u00a9day', comment: '\u00a9cmt', description: 'desc', keywords: 'keyw' };
 
 export const box = (type, ...bodies) => {
 	const body = Buffer.concat(bodies);

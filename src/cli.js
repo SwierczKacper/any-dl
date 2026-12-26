@@ -658,6 +658,7 @@ async function fetchRange({
 	media,
 	options,
 	estimate,
+	quality,
 	provider,
 	part = null,
 	parts = null,
@@ -673,6 +674,7 @@ async function fetchRange({
 			parts,
 			chapter,
 			stretch: stretchOf({ from, to, itemSec: media.durationSec, playlist }),
+			quality,
 		});
 	const sliceSeconds = (to ?? media.durationSec ?? 0) - (from ?? 0);
 	// Measured against the whole VOD; the file starts at `from`, so they move with
@@ -1123,6 +1125,7 @@ async function downloadPlan({ isStream = true, sourceUrl, outputDir, outputName,
 			media,
 			options,
 			estimate,
+			quality: qualityName(variant),
 			provider,
 			part: part.index,
 			parts: total,
@@ -1538,6 +1541,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 			media,
 			options,
 			estimate,
+			quality: qualityName(variant),
 			provider,
 			signal: interrupt.signal,
 		});
@@ -1660,6 +1664,11 @@ function outputDirFor(media, options) {
 	});
 }
 
+/** What a quality is called, in {quality} and in the file's own tags. */
+function qualityName(variant) {
+	return variant ? variant.name : 'original';
+}
+
 /**
  * The name this item downloads under: the one its options ask for, unless
  * another item's files already hold that name (two streams with the same day
@@ -1670,7 +1679,7 @@ function nameOf(media, provider, options, variant) {
 		output: options.output,
 		template: options.outputTemplate,
 		provider: provider.key,
-		quality: variant ? variant.name : 'original',
+		quality: qualityName(variant),
 	});
 	return claimName(
 		outputDirFor(media, options),
@@ -1688,7 +1697,7 @@ function nameOf(media, provider, options, variant) {
  *
  * Failing that, a batch looks for a file tagged with this item's link: one
  * renamed or moved since, or saved under a title the site has edited since; a
- * --split batch looks for a complete set of parts instead (see savedParts).
+ * --split batch looks for a complete set of parts first (see savedParts).
  * Resolves `{ path, by }`, by being "name" or "id", or null.
  */
 function savedPath(media, provider, options, variant, batch = null) {
@@ -1696,10 +1705,10 @@ function savedPath(media, provider, options, variant, batch = null) {
 	const key = mediaKey(provider, media);
 	if (alreadySaved(path)) {
 		// A --from/--to cut saved under the same name must not pass for the whole,
-		// or for another cut. Which games --chapter kept is in no tag, so there the
-		// name has to do.
-		const byLength = isWhole(batch) && Boolean(batch.idIndex || batch.partIndex);
-		const file = batch && !options.chapters?.length ? copyByName(path, key, wantedStretch(media, batch), { byLength, providers: PROVIDERS }) : path;
+		// or for another cut. A name with the quality in it was never judged by the
+		// length of a file that does not say what it holds, and still is not.
+		const byLength = isWhole(batch) && Boolean(batch.idIndex || batch.partIndex) && !templateUses(options.outputTemplate, 'quality');
+		const file = batch ? copyByName(path, key, wantedFile(media, options, variant, batch), { byLength, providers: PROVIDERS }) : path;
 		if (file) return { path: file, by: 'name' };
 	}
 	if (options.split) {
@@ -1711,7 +1720,7 @@ function savedPath(media, provider, options, variant, batch = null) {
 	if (!batch?.idIndex) return null;
 	if (!key) return null;
 	const { root, depth } = searchRoot(options, dir);
-	const found = batch.idIndex.find(root, depth, key, wantedStretch(media, batch));
+	const found = batch.idIndex.find(root, depth, key, wantedFile(media, options, variant, batch));
 	return found ? { path: found, by: 'id' } : null;
 }
 
@@ -1732,9 +1741,16 @@ function savedParts(media, provider, options, variant, batch) {
 	if (unfinishedInParts(path, wanted)) return null;
 
 	const { root, depth } = searchRoot(options, dir);
-	const held = batch.partIndex.findPartsHolding(root, depth, key, wanted);
+	const wantedAsFile = wantedFile(media, options, variant, batch);
+	const { quality } = wantedAsFile;
+	const held = batch.partIndex.findPartsHolding(root, depth, key, { ...wanted, quality });
 	if (held) return { path: held.base, by: 'id', parts: held.files };
-	if (!isWhole(batch)) return null;
+	// Saved as one file by a run without --split: under its own name that has
+	// always counted, so it does under another.
+	const file = batch.partIndex.find(root, depth, key, wantedAsFile);
+	if (file) return { path: file, by: 'id' };
+	// Parts that do not say their stretch do not say their quality either.
+	if (!isWhole(batch) || quality != null) return null;
 
 	let plan = null;
 	if (isChapterSplit(options.split)) {
@@ -1760,9 +1776,14 @@ function isWhole(batch) {
 	return batch?.from == null && batch?.to == null;
 }
 
-/** What a batch asks for of one item, as copyByName takes it. */
-function wantedStretch(media, batch) {
-	return { from: batch.from ?? null, to: batch.to ?? null, itemSec: media.durationSec ?? null };
+/**
+ * What a batch asks for of one item, as copyByName takes it. The quality only
+ * matters when the names carry it: someone keeping one file per quality wants
+ * each of them, while for anyone else the video is saved already.
+ */
+function wantedFile(media, options, variant, batch) {
+	const quality = templateUses(options.outputTemplate, 'quality') ? qualityName(variant) : null;
+	return { from: batch.from ?? null, to: batch.to ?? null, itemSec: media.durationSec ?? null, quality };
 }
 
 /** The same, as registerCovers takes it. */
@@ -1784,17 +1805,6 @@ function searchRoot(options, dir) {
 		rel = '';
 	}
 	return { root, depth: Math.max(1, rel.split(sep).filter(Boolean).length) };
-}
-
-/**
- * Whether a batch may recognise files by the link in their tags. Not when the
- * files are cut or sorted by something the tags do not say: the games picked
- * with --chapter, or a template with {quality}, which keeps one file per quality
- * on purpose. A --split run looks for parts instead of whole files (see
- * savedParts), under the same conditions.
- */
-function matchesById(options) {
-	return !options.chapters?.length && !templateUses(options.outputTemplate, 'quality');
 }
 
 /**
@@ -1885,8 +1895,9 @@ async function runBatch(options) {
 	const itemOptions = { ...options, yes: true };
 	const json = options.progress === 'json';
 	// One scan of the output directory per run, made only once an item is not
-	// found by name, and shared by every item after it.
-	const index = matchesById(options) ? createIdIndex({ providers: PROVIDERS }) : null;
+	// found by name, and shared by every item after it. A --split run looks for
+	// parts before whole files (see savedParts).
+	const index = createIdIndex({ providers: PROVIDERS });
 	const [idIndex, partIndex] = options.split ? [null, index] : [index, null];
 
 	// Clip titles repeat, so in bulk a clip's name carries its id, or the second

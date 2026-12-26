@@ -166,9 +166,9 @@ This one:
   the pieces are being combined, it goes straight back to combining)
 - **Retries a single failed piece** rather than losing hours of transfer to one
   bad response
-- **Labels the file itself** with the title, channel, stream date, source link
-  and which stretch of the video it holds, so it still says what it is after
-  being moved or renamed
+- **Labels the file itself** with the title, channel, stream date, source link,
+  quality and which stretch of the video it holds, so it still says what it is
+  after being moved or renamed
 - **Tab completion for bash, zsh, fish and PowerShell** — options, quality
   names, sites, and the channels you have used before
 - **Keeps Twitch's chapters** — what was played and when — as real chapters in
@@ -595,9 +595,7 @@ Each item goes through exactly the path a single download does, with the same
   a file you renamed, sorted into a channel folder, or saved under a title the
   site has edited since. Only each file's header is read, a few hundred bytes
   however big the video, and only once per run. Files from versions before
-  4.3.0, which have no link in them, are still recognised by name only. This
-  lookup is not made with `--chapter` or a template using `{quality}`, where
-  files are matched by name:
+  4.3.0, which have no link in them, are still recognised by name only:
 
   ```
   › [1/2] line 1: https://www.twitch.tv/shroud/clip/DelightfulModernSandstormPogChamp-naCORUnyW-uWir2s
@@ -626,6 +624,13 @@ Each item goes through exactly the path a single download does, with the same
   counts for nothing. Files from earlier versions do not have it: those have to
   be about as long as the item to pass for the whole, and a run with a range
   goes by their name.
+- **With `{quality}` in the `--output-template`, each quality counts on its
+  own.** Every MP4 names its quality in its keywords, `Quality: 720p60`, so a
+  720p60 file does not stand in for the 1080p60 one, even renamed to its name,
+  and is still found after a rename when 720p60 is asked for. Without
+  `{quality}` in the name, a video saved in any quality counts as saved. Files
+  that do not name their quality, as earlier versions left them, go by their
+  name alone when the template has `{quality}`.
 - **`--split` parts are recognised without their `.parts.json`** when, by the
   same description, they hold everything the run asks for with no gap, however
   they were cut: at another `--split`, re-cut with `--replan`, or carried on
@@ -635,8 +640,10 @@ Each item goes through exactly the path a single download does, with the same
   each once, saved in order and as long as this run's `--split` would make it
   (with `--split chapters`, also named after the same chapters; `--split auto`
   accepts any even cut). Anything else is downloaded. An unfinished
-  `.parts.json` is always resumed instead. A run without `--split` wants one
-  file, and does not take parts for it:
+  `.parts.json` is always resumed instead. A video saved as one file counts for a
+  `--split` run too, whatever its name. A run without `--split` wants one
+  file, so it takes a part only when that one holds everything asked for by its
+  description, as with a video that fitted in a single part:
 
   ```
   › [1/1] line 1: https://www.twitch.tv/videos/2940771271
@@ -1456,7 +1463,7 @@ src/batch.js            --batch and --all: the list, the order, clip filters, wh
 src/mp4tags.js          an MP4's tags read from its header, to recognise saved files
 src/args.js             argument parsing and the option table
 src/range.js            --from, --to and --length turned into one range
-src/stretch.js          the stretch of the video a file says it holds, written and read back
+src/stretch.js          the stretch of the video and the quality a file says it holds, written and read back
 src/completion.js       bash, zsh, fish and PowerShell completion, generated from that table
 src/history.js          the channels looked up before, offered by completion
 src/ui.js               colours and formatting

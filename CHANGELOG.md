@@ -1,5 +1,29 @@
 # Changelog
 
+## 4.19.0
+
+- **Each MP4 now names its quality**, in its keywords: `Quality: 720p60`. `--all`
+  and `--batch` with `{quality}` in the `--output-template` go by it, so for files
+  saved from this version on:
+  - A renamed or moved file is found again, for its own quality only. Until now
+    such a run went by the name alone and downloaded it once more. The same goes
+    for `--split` parts without their `.parts.json`.
+  - A file in one quality no longer passes for another because it has its name.
+
+  Files that do not name their quality are recognised as before, and without
+  `{quality}` in the name a video saved in any quality still counts as saved.
+- **A bulk run without `--split` takes a single `--split` part that holds
+  everything it asks for**, such as a video that fitted in one part, instead of
+  downloading it again. It goes by the stretch in the file's description, so
+  parts from before 4.17.0 are not taken.
+- **A bulk run with `--split` finds a video saved as one file after a rename.**
+  Until now it did so only under the file's original name.
+- **A `--split` part renamed to the name of the whole video no longer passes for
+  it** in a bulk run, when its description says which stretch it holds.
+- **A short `--from` range up to the end of a VOD is no longer downloaded twice**
+  when the site lists the video one or two seconds longer than it is. The second
+  bulk run took the file for incomplete and saved it again as `… (2).mp4`.
+
 ## 4.18.0
 
 - **`--from` and `--to` take times with units**, `90m` or `1h2m3s`, besides

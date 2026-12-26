@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildFfmetadata } from './chapters.js';
 import { hideFragmentIndex } from './join.js';
-import { formatStretch } from './stretch.js';
+import { formatQuality, formatStretch } from './stretch.js';
 import { formatDate } from './ui.js';
 import { UserFacingError } from './util.js';
 
@@ -99,9 +99,10 @@ function parseProgressChunk(text) {
  * into the description, which ffmpeg writes to MP4 without any muxer option and
  * players show, if at all, as a line about the video. A tag of our own would
  * need `-movflags use_metadata_tags`, which writes every tag in another form that
- * most players do not read.
+ * most players do not read. `quality`, the name of the quality, goes into the
+ * keywords for the same reasons.
  */
-export function fileMetadata({ title, channel, startTime, webUrl, part = null, parts = null, chapter = null, stretch = null }) {
+export function fileMetadata({ title, channel, startTime, webUrl, part = null, parts = null, chapter = null, stretch = null, quality = null }) {
 	// The same calendar day the file name carries: both are read in local time,
 	// so a stream that started at 23:30 UTC is not dated a day apart from its name.
 	const date = startTime ? formatDate(startTime).slice(0, 10) : null;
@@ -112,6 +113,7 @@ export function fileMetadata({ title, channel, startTime, webUrl, part = null, p
 		date: /^\d{4}-\d{2}-\d{2}$/.test(date ?? '') ? date : null,
 		comment: webUrl,
 		...(stretch && { description: formatStretch(stretch) }),
+		...(quality && { keywords: formatQuality(quality) }),
 	};
 }
 

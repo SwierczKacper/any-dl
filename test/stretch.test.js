@@ -14,7 +14,7 @@ import { readMp4Tags } from '../src/mp4tags.js';
 import { planParts } from '../src/parts.js';
 import { PROVIDERS } from '../src/providers/index.js';
 import * as twitch from '../src/providers/twitch.js';
-import { chainStretches, formatStretch, parseStretch, stretchOf } from '../src/stretch.js';
+import { chainStretches, formatQuality, formatStretch, parseQuality, parseStretch, stretchOf } from '../src/stretch.js';
 
 // The stand-in is found once per process, so it is set before cli.js looks.
 const SKIP = process.platform === 'win32' ? 'the stand-in ffmpeg is a shell script' : false;
@@ -70,6 +70,13 @@ test('a description that is not ours says nothing, and a damaged one vouches for
 	}
 });
 
+test('a quality is read back as it was written, and not out of anything else', () => {
+	for (const name of ['1080p60', '360p', '1080p-vp9', 'audio_only', 'original']) assert.equal(parseQuality(formatQuality(name)), name);
+	for (const text of [null, undefined, '', 'Quality: ', '720p60', 'quality: 720p60', 'fun, Quality: 720p60', 'Quality: 720p60, fun', `Quality: ${'x'.repeat(500)}`]) {
+		assert.equal(parseQuality(text), null, text);
+	}
+});
+
 test('stretchOf takes the end of a stream from its playlist', () => {
 	const vod = { totalSeconds: 100.5, complete: true };
 	assert.deepEqual(stretchOf({ itemSec: 100, playlist: vod }), stretch(0, 100.5, 100, atEnd));
@@ -103,14 +110,15 @@ const REAL_FFMPEG = (() => {
 		return false;
 	}
 })();
-test('the description ffmpeg writes is the one read back', { skip: REAL_FFMPEG ? false : 'no ffmpeg with x264 on PATH' }, () => {
+test('the description and the quality ffmpeg writes are the ones read back', { skip: REAL_FFMPEG ? false : 'no ffmpeg with x264 on PATH' }, () => {
 	const dir = mkdtempSync(join(tmpdir(), 'any-dl-stretch-'));
 	try {
 		const path = join(dir, 'a.mp4');
-		const { description } = fileMetadata({ stretch: stretch(600, 1200, 12665) });
-		execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=s=32x32:d=1', '-metadata', `comment=${LINK}`, '-metadata', `description=${description}`, path]);
+		const { description, keywords } = fileMetadata({ stretch: stretch(600, 1200, 12665), quality: '720p60' });
+		execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=s=32x32:d=1', '-metadata', `comment=${LINK}`, '-metadata', `description=${description}`, '-metadata', `keywords=${keywords}`, path]);
 		const tags = readMp4Tags(path);
 		assert.equal(tags.description, description);
+		assert.equal(tags.keywords, 'Quality: 720p60');
 		assert.equal(tags.comment, LINK);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
@@ -164,6 +172,20 @@ test('fileHolds judges a range by where the file was cut', () => {
 	assert.equal(holds(tail, 3540, 7200), true, 'past the end is the end');
 	// The same command twice: an end a little past the listing, never the end.
 	assert.equal(fileHolds(file(46, 'Video from 00:00:00 to 00:00:48 (of 00:00:46)'), { from: null, to: 48, itemSec: 46 }), true);
+});
+
+test('fileHolds takes the last stretch of a video listed a little longer than it is', () => {
+	const holds = (durationSec, text, itemSec = 3601.5, from = 3580) => fileHolds(file(durationSec, text), { from, to: null, itemSec });
+	const tail = 'Video from 00:59:40 to 01:00:00, its end (of 01:00:01.5)';
+	assert.equal(holds(20, tail), true, 'all there was after its start');
+	assert.equal(holds(18.5, tail), false, 'shorter than it says');
+	assert.equal(holds(20, tail, 3610), false, 'the video has grown');
+	assert.equal(holds(20, 'Video from 00:59:40 to 01:00:00 (of 01:00:01.5)'), false, 'a cut, not the end');
+	// Further off than a listing is known to be, the end may be missing.
+	assert.equal(holds(20, 'Video from 00:59:40 to 01:00:00, its end (of 01:00:05)', 3605), false);
+	assert.equal(holds(20, 'Video from 00:59:40 to 01:00:00, its end so far (of 01:00:01.5)', 3603), false);
+	// The whole video is held to its listed length as it always was.
+	assert.equal(fileHolds(file(17.5, 'Video from 00:00:00 to 00:00:18.5, its end (of 00:00:20)'), { ...WHOLE, itemSec: 20 }), false);
 });
 
 test('copyByName goes by the stretch where there is one, and as before where there is none', () => {
@@ -300,7 +322,7 @@ test('findPartSet does not take a part for the plan when its tag says it was cut
 
 // --- the whole way: saved, the register lost, run again ---------------------------------
 
-const MASTER = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=51200,RESOLUTION=640x360\nmedia.m3u8\n';
+const MASTER = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=51200,RESOLUTION=640x360\nmedia.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=25600,RESOLUTION=284x160\nmedia.m3u8\n';
 const STEM = 'tester - 2026-12-01 - Stretch';
 
 /** A site with one VOD of 10 s segments and one clip, and a batch run against it. */
@@ -328,6 +350,7 @@ async function withSite(run) {
 	site.run = async (media, range = {}, ...extra) => {
 		// The stand-in knows nothing of a clip's length: what ffmpeg would copy.
 		if (media.kind === 'clip') process.env.FAKE_FFMPEG_SECONDS = String(Math.min(range.to ?? Infinity, site.clipSec) - (range.from ?? 0));
+		else if (site.copies) process.env.FAKE_FFMPEG_SECONDS = String(site.copies);
 		else delete process.env.FAKE_FFMPEG_SECONDS;
 		const options = parseArgs(['x', '--yes', '--progress', 'none', '--dir', site.dir, ...extra]);
 		const index = createIdIndex({ providers: PROVIDERS });
@@ -337,6 +360,8 @@ async function withSite(run) {
 	};
 	site.lose = (name = STEM) => rmSync(join(site.dir, `${name}.parts.json`));
 	site.saysOf = (name) => readMp4Tags(join(site.dir, name)).description;
+	site.qualityOf = (name) => parseQuality(readMp4Tags(join(site.dir, name)).keywords);
+	site.rename = (from, to) => renameSync(join(site.dir, from), join(site.dir, to));
 
 	const write = process.stderr.write;
 	process.stderr.write = () => true;
@@ -417,12 +442,171 @@ test('a range saved as one file does not stand in for another one', { skip: SKIP
 	});
 });
 
+const QUALITY_NAMES = ['--output-template', '{title} [{quality}]'];
+
+test('with {quality} in the name, a renamed file is found again, and only for its own quality', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const take = (quality, range = {}) => site.run(site.vod(), range, ...QUALITY_NAMES, '-q', quality);
+		assert.equal(await take('360p'), 'saved');
+		assert.equal(site.qualityOf('Stretch [360p].mp4'), '360p');
+		assert.equal(site.saysOf('Stretch [360p].mp4'), 'Video from 00:00:00 to 00:01:00, its end (of 00:01:00)', 'as earlier versions read it');
+		site.rename('Stretch [360p].mp4', 'mine.mp4');
+		assert.equal(await take('360p'), 'skipped by id');
+		assert.equal(await take('best'), 'skipped by id', 'whatever it was asked for as');
+		assert.equal(await take('160p'), 'saved');
+		assert.deepEqual(readdirSync(site.dir).sort(), ['Stretch [160p].mp4', 'mine.mp4']);
+
+		// The stretch still has to be right.
+		rmSync(join(site.dir, 'mine.mp4'));
+		assert.equal(await take('360p', { from: 0, to: 20 }), 'saved');
+		site.rename('Stretch [360p].mp4', 'cut.mp4');
+		assert.equal(await take('360p', { from: 0, to: 20 }), 'skipped by id');
+		assert.equal(await take('360p'), 'saved');
+	});
+});
+
+test('a file named after a quality it is not in does not pass for it', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const take = (quality) => site.run(site.vod(), {}, ...QUALITY_NAMES, '-q', quality);
+		assert.equal(await take('160p'), 'saved');
+		site.rename('Stretch [160p].mp4', 'Stretch [360p].mp4');
+		const before = readFileSync(join(site.dir, 'Stretch [360p].mp4'));
+		assert.equal(await take('360p'), 'saved');
+		assert.deepEqual(readFileSync(join(site.dir, 'Stretch [360p].mp4')), before, 'left alone');
+		assert.equal(site.qualityOf('Stretch [360p] (2).mp4'), '360p');
+		assert.equal(await take('360p'), 'skipped by name');
+		assert.equal(await take('160p'), 'skipped by id');
+	});
+});
+
+test('without {quality} in the name, any quality counts', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		assert.equal(await site.run(site.vod(), {}, '-q', '160p'), 'saved');
+		assert.equal(await site.run(site.vod(), {}, '-q', '360p'), 'skipped by name');
+		site.rename(`${STEM}.mp4`, 'mine.mp4');
+		assert.equal(await site.run(site.vod(), {}, '-q', '360p'), 'skipped by id');
+	});
+});
+
+test('with {quality} in the name, a file that does not say its quality goes by its name', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const take = () => site.run(site.vod(), {}, ...QUALITY_NAMES, '-q', '360p');
+		const put = (extra) =>
+			writeFileSync(join(site.dir, 'Stretch [360p].mp4'), taggedMp4({ durationSec: 60, title: 'Stretch', comment: LINK, ...extra }));
+		const description = 'Video from 00:00:00 to 00:01:00, its end (of 00:01:00)';
+		for (const extra of [{}, { description }, { description, keywords: 'holiday, 360p' }]) {
+			put(extra);
+			assert.equal(await take(), 'skipped by name');
+			site.rename('Stretch [360p].mp4', 'renamed.mp4');
+			assert.equal(await take(), 'saved', 'nothing says it is this quality');
+			for (const name of readdirSync(site.dir)) rmSync(join(site.dir, name));
+		}
+		// Without its stretch either, its length was never looked at under such a name.
+		put({ durationSec: 20 });
+		assert.equal(await take(), 'skipped by name');
+	});
+});
+
+test('a clip in one size is told apart as "original"', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		assert.equal(await site.run(site.clip, {}, ...QUALITY_NAMES), 'saved');
+		site.rename('Stretch [original].mp4', 'mine.mp4');
+		assert.equal(await site.run(site.clip, {}, ...QUALITY_NAMES), 'skipped by id');
+	});
+});
+
+test('--split parts named by quality are recognised without their register, for that quality', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const take = (quality) => site.run(site.vod(), {}, ...QUALITY_NAMES, '-q', quality, '--split', '20s');
+		assert.equal(await take('360p'), 'saved');
+		site.lose('Stretch [360p]');
+		assert.equal(await take('360p'), 'skipped by id');
+		assert.equal(await take('160p'), 'saved');
+		site.lose('Stretch [160p]');
+		// Renamed, parts of both lie in one folder under no common name.
+		for (const quality of ['160p', '360p']) {
+			for (const n of [1, 2, 3]) site.rename(`Stretch [${quality}] - part 0${n}.mp4`, `${quality} ${n}.mp4`);
+		}
+		assert.equal(await take('360p'), 'skipped by id');
+		rmSync(join(site.dir, '360p 2.mp4'));
+		assert.equal(await take('360p'), 'saved', 'the gap is not filled from the other quality');
+	});
+});
+
+test('a run without --split takes a single part that holds all it wants, and never several', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		assert.equal(await site.run(site.vod(), {}, '--split', '1h'), 'saved');
+		assert.match(readMp4Tags(join(site.dir, `${STEM} - part 01.mp4`)).title, /\(part 1\/1\)$/);
+		assert.equal(await site.run(site.vod()), 'skipped by id');
+		assert.equal(await site.run(site.vod(), { from: 10, to: 20 }), 'skipped by id');
+		// The video has grown since: the part no longer holds all of it.
+		site.length = 9;
+		assert.equal(await site.run(site.vod()), 'saved');
+	});
+	await withSite(async (site) => {
+		assert.equal(await site.run(site.vod(), {}, '--split', '20s'), 'saved');
+		assert.equal(await site.run(site.vod(), { from: 20, to: 40 }), 'skipped by id', 'the second part is that range');
+		assert.equal(await site.run(site.vod(), { from: 10, to: 30 }), 'saved', 'spread over two');
+		assert.equal(await site.run(site.vod()), 'saved');
+	});
+});
+
+test('a --split run finds a video saved as one file after a rename, and no cut of it', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		assert.equal(await site.run(site.vod()), 'saved');
+		assert.equal(await site.run(site.vod(), {}, '--split', '20s'), 'skipped by name');
+		site.rename(`${STEM}.mp4`, 'renamed.mp4');
+		assert.equal(await site.run(site.vod(), {}, '--split', '20s'), 'skipped by id');
+		assert.equal(await site.run(site.vod(), { from: 10, to: 30 }, '--split', '10s'), 'skipped by id');
+		// It has grown since, so the file no longer holds all of it.
+		site.length = 9;
+		assert.equal(await site.run(site.vod(), {}, '--split', '20s'), 'saved');
+	});
+	await withSite(async (site) => {
+		assert.equal(await site.run(site.vod(), { from: 10, to: 50 }), 'saved');
+		site.rename(`${STEM}.mp4`, 'cut.mp4');
+		assert.equal(await site.run(site.vod(), {}, '--split', '20s'), 'saved');
+	});
+});
+
+test('a part renamed to the name of the whole video does not pass for it', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		assert.equal(await site.run(site.vod(), {}, '--split', '20s'), 'saved');
+		site.rename(`${STEM} - part 01.mp4`, `${STEM}.mp4`);
+		const before = readFileSync(join(site.dir, `${STEM}.mp4`));
+		assert.equal(await site.run(site.vod()), 'saved');
+		assert.deepEqual(readFileSync(join(site.dir, `${STEM}.mp4`)), before);
+		assert.equal(await site.run(site.vod()), 'skipped by name');
+	});
+});
+
+test('a part that does not say its stretch is not taken for the whole, whatever its length', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		// One chapter kept of two, almost as long as the whole.
+		writeFileSync(join(site.dir, 'a.mp4'), taggedMp4({ durationSec: 59.5, title: 'Stretch (part 1/1: SAROS)', comment: LINK }));
+		assert.equal(await site.run(site.vod()), 'saved');
+	});
+});
+
+test('a range up to the end of a VOD listed longer than its playlist is not fetched again', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		// Asked for 21.5 s, ffmpeg copies the 20 there are.
+		site.copies = 20;
+		assert.equal(await site.run(site.vod(61.5), { from: 40 }), 'saved');
+		assert.equal(readMp4Tags(join(site.dir, `${STEM}.mp4`)).durationSec, 20);
+		assert.equal(site.saysOf(`${STEM}.mp4`), 'Video from 00:00:40 to 00:01:00, its end (of 00:01:01.5)');
+		assert.equal(await site.run(site.vod(61.5), { from: 40 }), 'skipped by name');
+		site.rename(`${STEM}.mp4`, 'tail.mp4');
+		assert.equal(await site.run(site.vod(61.5), { from: 40 }), 'skipped by id');
+	});
+});
+
 test('taggedMp4 makes files the reader takes for real ones', () => {
 	const dir = mkdtempSync(join(tmpdir(), 'any-dl-stretch-'));
 	try {
-		writeFileSync(join(dir, 'a.mp4'), taggedMp4({ durationSec: 12.5, title: 'Zażółć', comment: LINK, description: 'd' }));
+		writeFileSync(join(dir, 'a.mp4'), taggedMp4({ durationSec: 12.5, title: 'Zażółć', comment: LINK, description: 'd', keywords: 'Quality: 720p60' }));
 		const { bytesRead, ...tags } = readMp4Tags(join(dir, 'a.mp4'));
-		assert.deepEqual(tags, { title: 'Zażółć', artist: null, date: null, comment: LINK, description: 'd', durationSec: 12.5 });
+		assert.deepEqual(tags, { title: 'Zażółć', artist: null, date: null, comment: LINK, description: 'd', keywords: 'Quality: 720p60', durationSec: 12.5 });
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
