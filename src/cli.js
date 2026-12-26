@@ -214,6 +214,15 @@ async function resolveMedia(target, provider, options, signal = null) {
 		}
 
 		if (items.length === 0) {
+			// To a program polling a channel, nothing there yet is an answer, not a
+			// failure. A channel that does not exist, or an answer that could not be
+			// read, has thrown before this point.
+			if (options.list && options.json) {
+				info(`No ${label} found for channel "${target.channel}".`);
+				process.stdout.write('[]\n');
+				return LISTED;
+			}
+
 			// Only a fresh run has nothing to fall back to. Having switched, the
 			// list we came from is known to have had something in it.
 			if (clips === options.clips) {

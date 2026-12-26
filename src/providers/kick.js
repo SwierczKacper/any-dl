@@ -307,7 +307,20 @@ async function channelId(channel) {
 
 async function listVods(id) {
 	const data = await getJson(`${WEB_API}/channels/${id}/videos`, { headers: WEB_HEADERS });
-	return Array.isArray(data?.data) ? data.data : [];
+	return listingOf(data?.data, 'VODs');
+}
+
+/**
+ * The list out of an answer, empty or not. Anything that is not a list means
+ * Kick changed the answer, which must not pass for a channel with nothing on it:
+ * `--list --json` reports that as a plain empty listing.
+ */
+function listingOf(list, what) {
+	if (Array.isArray(list)) return list;
+	throw new UserFacingError(
+		`Kick answered, but not with a list of ${what}.`,
+		'Kick may have changed its site. Check for a newer version of any-dl.'
+	);
 }
 
 export async function getVideo(id, { channel, ...waiting } = {}) {
@@ -465,7 +478,7 @@ export async function getChannelClips(
 		if (cursor) url.searchParams.set('cursor', cursor);
 		const data = await getJson(url.href, { headers: WEB_HEADERS });
 		return {
-			clips: (data?.data?.clips ?? []).map((clip) => normalizeClip(clip, channel)),
+			clips: listingOf(data?.data?.clips, 'clips').map((clip) => normalizeClip(clip, channel)),
 			cursor: data?.data?.cursor || null,
 		};
 	};

@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.22.0
+
+- **`--list --json` prints `[]` and exits 0 for a channel with nothing to list.**
+  It used to end with `No VODs found` and exit code 1, so a program polling a
+  channel could not tell an empty one from a failure. The same goes for
+  `--clips --list --json`. A script that relied on the error has to look for the
+  empty list instead. A channel that does not exist is still an error, and so is
+  an empty listing without `--json`.
+- **An answer from Kick or Twitch that holds no list at all is now an error**
+  rather than being taken for a channel without VODs or clips.
+
 ## 4.21.0
 
 - **`--split` for Facebook's sizes with their sound in a second file**, such as
