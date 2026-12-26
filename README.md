@@ -640,7 +640,8 @@ Each item goes through exactly the path a single download does, with the same
   each once, saved in order and as long as this run's `--split` would make it
   (with `--split chapters`, also named after the same chapters; `--split auto`
   accepts any even cut). Anything else is downloaded. An unfinished
-  `.parts.json` is always resumed instead. A run without `--split` wants one
+  `.parts.json` is always resumed instead. A video saved as one file counts for a
+  `--split` run too, whatever its name. A run without `--split` wants one
   file, so it takes a part only when that one holds everything asked for by its
   description, as with a video that fitted in a single part:
 

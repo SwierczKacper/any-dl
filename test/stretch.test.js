@@ -551,6 +551,24 @@ test('a run without --split takes a single part that holds all it wants, and nev
 	});
 });
 
+test('a --split run finds a video saved as one file after a rename, and no cut of it', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		assert.equal(await site.run(site.vod()), 'saved');
+		assert.equal(await site.run(site.vod(), {}, '--split', '20s'), 'skipped by name');
+		site.rename(`${STEM}.mp4`, 'renamed.mp4');
+		assert.equal(await site.run(site.vod(), {}, '--split', '20s'), 'skipped by id');
+		assert.equal(await site.run(site.vod(), { from: 10, to: 30 }, '--split', '10s'), 'skipped by id');
+		// It has grown since, so the file no longer holds all of it.
+		site.length = 9;
+		assert.equal(await site.run(site.vod(), {}, '--split', '20s'), 'saved');
+	});
+	await withSite(async (site) => {
+		assert.equal(await site.run(site.vod(), { from: 10, to: 50 }), 'saved');
+		site.rename(`${STEM}.mp4`, 'cut.mp4');
+		assert.equal(await site.run(site.vod(), {}, '--split', '20s'), 'saved');
+	});
+});
+
 test('a part renamed to the name of the whole video does not pass for it', { skip: SKIP }, async () => {
 	await withSite(async (site) => {
 		assert.equal(await site.run(site.vod(), {}, '--split', '20s'), 'saved');

@@ -70,8 +70,7 @@ Want one that is not listed? Ask — the order is not fixed.
 - **What a batch still cannot tell from what is on disk.** A saved file is
   recognised by name or by the link in its metadata, but only within the
   output directory and a folder or so below it: one moved further away is
-  fetched again. A run with `--split` finds a video saved as one file under its
-  own name only, not once that file has been renamed.
+  fetched again.
 - **Reaching content that needs an account**, such as a subscriber-only VOD.
   Currently no site is given credentials at all, which is the reason nothing
   gated is downloadable; whether that should change is a decision, not an

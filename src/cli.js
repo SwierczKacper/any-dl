@@ -1697,7 +1697,7 @@ function nameOf(media, provider, options, variant) {
  *
  * Failing that, a batch looks for a file tagged with this item's link: one
  * renamed or moved since, or saved under a title the site has edited since; a
- * --split batch looks for a complete set of parts instead (see savedParts).
+ * --split batch looks for a complete set of parts first (see savedParts).
  * Resolves `{ path, by }`, by being "name" or "id", or null.
  */
 function savedPath(media, provider, options, variant, batch = null) {
@@ -1741,9 +1741,14 @@ function savedParts(media, provider, options, variant, batch) {
 	if (unfinishedInParts(path, wanted)) return null;
 
 	const { root, depth } = searchRoot(options, dir);
-	const { quality } = wantedFile(media, options, variant, batch);
+	const wantedAsFile = wantedFile(media, options, variant, batch);
+	const { quality } = wantedAsFile;
 	const held = batch.partIndex.findPartsHolding(root, depth, key, { ...wanted, quality });
 	if (held) return { path: held.base, by: 'id', parts: held.files };
+	// Saved as one file by a run without --split: under its own name that has
+	// always counted, so it does under another.
+	const file = batch.partIndex.find(root, depth, key, wantedAsFile);
+	if (file) return { path: file, by: 'id' };
 	// Parts that do not say their stretch do not say their quality either.
 	if (!isWhole(batch) || quality != null) return null;
 
@@ -1891,7 +1896,7 @@ async function runBatch(options) {
 	const json = options.progress === 'json';
 	// One scan of the output directory per run, made only once an item is not
 	// found by name, and shared by every item after it. A --split run looks for
-	// parts instead of whole files (see savedParts).
+	// parts before whole files (see savedParts).
 	const index = createIdIndex({ providers: PROVIDERS });
 	const [idIndex, partIndex] = options.split ? [null, index] : [index, null];
 
