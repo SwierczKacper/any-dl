@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.13.0
 
 - **`--split` parts are recognised in a bulk run without their `.parts.json`.**
   With the register gone, `--all --split` and `--batch --split` downloaded
