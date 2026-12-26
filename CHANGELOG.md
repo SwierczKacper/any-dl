@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **An interrupted download of a Facebook video resumes.** Run the same command
+  again and it carries on from where it stopped, after Ctrl+C, a crash or a full
+  disk, instead of starting from zero. The video is fetched in pieces first and
+  the MP4 written from them, so it now needs about twice its size while it runs;
+  where only the video itself fits, or the site will not serve the file in
+  parts, it downloads the old way and says that it cannot be resumed. If the
+  video was replaced on the site in the meantime, the download starts over
+  rather than joining two different files. An address that expires during a long
+  download is looked up again. A `--from`/`--to` range and a `--split` part still
+  start again. With `--progress json` such a download now ends with `combining`
+  lines, as a stream's does.
 - **A crash or a full disk while the resume record is being written no longer
   loses the download.** The record was overwritten in place, so being stopped at
   that moment could leave it empty and the next run started from zero. This

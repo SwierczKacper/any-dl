@@ -71,6 +71,7 @@ import {
 	uniquePath,
 	UserFacingError,
 } from './util.js';
+import { downloadFile, ownPartialBytes } from './single-file.js';
 import { claimName, outputName, placeOutput, templateUses } from './naming.js';
 import { readMp4Tags } from './mp4tags.js';
 
@@ -485,13 +486,58 @@ async function downloadStream({
 		signal,
 	});
 
+	return combine({
+		fetched,
+		pieces: wanted.length,
+		contents: 'segments',
+		notice: `Combining ${fetched.completed} parts…`,
+		partPath,
+		outputPath,
+		from,
+		to,
+		leadingSeconds,
+		sliceSeconds,
+		faststart,
+		reporter,
+		progressMode,
+		estimatedBytes,
+		metadata,
+		chapters,
+		progressFields,
+	});
+}
+
+/**
+ * Turn a fetched `.part` file into the MP4, check that it all made it across,
+ * and remove the working files. What a fetch that was stopped left is reported
+ * as such and kept.
+ */
+async function combine({
+	fetched,
+	pieces,
+	contents,
+	notice,
+	partPath,
+	outputPath,
+	from = null,
+	to = null,
+	leadingSeconds = 0,
+	sliceSeconds,
+	faststart,
+	reporter,
+	progressMode,
+	estimatedBytes,
+	metadata,
+	chapters,
+	progressFields,
+}) {
 	reporter.done();
 
 	if (fetched.interrupted) {
 		return { interrupted: true, seconds: fetched.seconds, partial: partPath, completed: fetched.completed };
 	}
 
-	info(`Combining ${fetched.completed} parts…`);
+	info(notice);
 
 	// Its own reporter, counting from zero: this pass reads the whole range again,
 	// and on a 26 GB file it is minutes of apparently nothing happening. Reusing
@@ -546,17 +592,17 @@ async function downloadStream({
 		// reached every offset its record names — nothing was cut off, the pieces
 		// themselves hold less than the playlist says. Kept, every later run would
 		// combine them again and fail the same way, so they go.
-		if (fetched.resumedFrom >= wanted.length) {
+		if (fetched.resumedFrom >= pieces) {
 			await discardPartial(partPath);
 			throw new UserFacingError(
-				`Combining produced ${formatDuration(result.seconds)} of video out of ${formatDuration(expected)} of segments, again.`,
+				`Combining produced ${formatDuration(result.seconds)} of video out of ${formatDuration(expected)} of ${contents}, again.`,
 				'The pieces were removed, so running the same command again has them fetched again.'
 			);
 		}
 		// The pieces stay: they are a valid prefix, so the next run carries on from
 		// where this one got to instead of fetching the range again.
 		throw new UserFacingError(
-			`Combining produced ${formatDuration(result.seconds)} of video out of ${formatDuration(expected)} of segments.`,
+			`Combining produced ${formatDuration(result.seconds)} of video out of ${formatDuration(expected)} of ${contents}.`,
 			'The pieces are kept, so running the same command again finishes the job. If another copy of this download is running, stop that first.'
 		);
 	}
@@ -579,6 +625,8 @@ async function fetchRange({
 	isStream,
 	sourceUrl,
 	outputPath,
+	inPieces = false,
+	renew = null,
 	from,
 	to,
 	media,
@@ -621,35 +669,80 @@ async function fetchRange({
 	// Keyed on the master playlist, not on having picked a variant: a Twitch clip
 	// has variants too, but each one is a finished MP4 rather than a playlist, so
 	// it goes straight to ffmpeg as before.
-	const result = isStream
-		? await downloadStream({
-				playlistUrl: sourceUrl,
-				outputPath,
-				from,
-				to,
-				sliceSeconds,
-				connections: options.connections,
-				faststart: options.faststart,
-				reporter,
-				progressMode: options.progress,
-				estimatedBytes: estimate,
-				metadata,
-				chapters,
-				progressFields: options.progressFields,
-				owner: mediaKey(provider, media),
+	//
+	// A whole video served as one file is fetched in ranges for the same reasons,
+	// where the server allows it; `inPieces` says there is room for that.
+	const owner = mediaKey(provider, media);
+	const partPath = `${outputPath}.part`;
+	const fetched = inPieces
+		? await downloadFile({
+				url: sourceUrl,
+				renew,
+				target: partPath,
+				durationSec: media.durationSec,
+				owner,
+				concurrency: options.connections,
+				onProgress: reporter.onProgress,
+				onRestart: () => info('What an earlier run left is of another quality, or the video has been replaced since: starting over.'),
 				signal,
 			})
-		: await download({
-				url: sourceUrl,
-				output: outputPath,
-				durationSec: media.durationSec,
-				from,
-				to,
-				faststart: options.faststart,
-				metadata,
-				chapters,
-				onProgress: reporter.onProgress,
-			});
+		: null;
+	if (fetched?.unsuitable === 'taken') {
+		info(`${basename(partPath)} was not left by this download, so it is not touched. An interrupted download will start again.`);
+	} else if (fetched?.unsuitable) {
+		info(`${provider.label} serves this file only whole, so an interrupted download will start again.`);
+	}
+	const direct = !isStream && (!fetched || Boolean(fetched.unsuitable));
+
+	let result;
+	if (isStream) {
+		result = await downloadStream({
+			playlistUrl: sourceUrl,
+			outputPath,
+			from,
+			to,
+			sliceSeconds,
+			connections: options.connections,
+			faststart: options.faststart,
+			reporter,
+			progressMode: options.progress,
+			estimatedBytes: estimate,
+			metadata,
+			chapters,
+			progressFields: options.progressFields,
+			owner,
+			signal,
+		});
+	} else if (direct) {
+		result = await download({
+			url: sourceUrl,
+			output: outputPath,
+			durationSec: media.durationSec,
+			from,
+			to,
+			faststart: options.faststart,
+			metadata,
+			chapters,
+			onProgress: reporter.onProgress,
+		});
+	} else {
+		result = await combine({
+			fetched,
+			pieces: fetched.completed,
+			contents: 'downloaded video',
+			notice: 'Writing the MP4…',
+			partPath,
+			outputPath,
+			sliceSeconds,
+			faststart: options.faststart,
+			reporter,
+			progressMode: options.progress,
+			estimatedBytes: estimate,
+			metadata,
+			chapters,
+			progressFields: options.progressFields,
+		});
+	}
 
 	reporter.done();
 
@@ -677,7 +770,7 @@ async function fetchRange({
 	// prematurely"), keeping what it had copied. Its length against what was
 	// asked for is the only sign — and for a --split part, the difference between
 	// a register that says "done" over half a part and one that fetches it again.
-	if (!isStream && !result.interrupted) {
+	if (direct && !result.interrupted) {
 		const end = to ?? media.durationSec ?? null;
 		const available = media.durationSec ? media.durationSec - (from ?? 0) : null;
 		const asked = end != null ? end - (from ?? 0) : null;
@@ -690,6 +783,10 @@ async function fetchRange({
 			);
 		}
 	}
+
+	// An earlier run got part of it in ranges and this one had to do without:
+	// the partial is of no more use now that the video is saved.
+	if (direct && inPieces && !result.interrupted && (await ownPartialBytes(partPath, owner))) await discardPartial(partPath);
 
 	return { ...result, size };
 }
@@ -1240,18 +1337,35 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	// Peak usage, not the final size: for a stream that is roughly twice, because
 	// the pieces are still on disk while ffmpeg writes the MP4 beside them. Warning
 	// against the final size alone is how a download fills a disk two thirds in.
-	const peakBytes = estimate == null ? null : isStream ? estimate * 2 : estimate;
+	//
+	// A whole video served as one file is fetched in ranges first, so that it can
+	// be resumed, which takes the same. What an earlier run already fetched is on
+	// the disk and no longer needs room. Where there is not enough for that but
+	// there is for the MP4 alone, ffmpeg reads the file from its address instead:
+	// better a download that cannot be resumed than none. A clip always goes that
+	// way; it is over in seconds.
+	const oneFile = !isStream && media.kind === 'vod' && !options.split && from == null && to == null && media.durationSec > 0;
+	const alreadyFetched = oneFile ? ((await ownPartialBytes(`${outputPath}.part`, mediaKey(provider, media))) ?? 0) : 0;
+	const roomForPieces = estimate == null || freeBytes == null || estimate * 2 - alreadyFetched <= freeBytes;
+	const inPieces = oneFile && (roomForPieces || alreadyFetched > 0);
+	const peakBytes = estimate == null ? null : isStream || inPieces ? estimate * 2 - alreadyFetched : estimate;
 	// Not asked when splitting: the whole stream is expected not to fit — that is
 	// the reason for splitting — and each part is checked against the free space
 	// of the moment, just before it starts.
 	const tooBig = !options.split && peakBytes != null && freeBytes != null && peakBytes > freeBytes;
 
 	if (tooBig) {
-		warn(
-			isStream
-				? `This needs about ${formatBytes(peakBytes)} while it runs — ${formatBytes(estimate)} of pieces plus the MP4 built from them — but only ${formatBytes(freeBytes)} is free on ${outputDir}.`
-				: `This needs about ${formatBytes(peakBytes)} but only ${formatBytes(freeBytes)} is free on ${outputDir}.`
-		);
+		if (alreadyFetched > 0) {
+			warn(
+				`This needs about ${formatBytes(peakBytes)} more while it runs — the rest of the video plus the MP4 made from it — but only ${formatBytes(freeBytes)} is free on ${outputDir}.`
+			);
+		} else if (isStream) {
+			warn(
+				`This needs about ${formatBytes(peakBytes)} while it runs — ${formatBytes(estimate)} of pieces plus the MP4 built from them — but only ${formatBytes(freeBytes)} is free on ${outputDir}.`
+			);
+		} else {
+			warn(`This needs about ${formatBytes(peakBytes)} but only ${formatBytes(freeBytes)} is free on ${outputDir}.`);
+		}
 
 		if (options.yes || !isInteractive()) {
 			throw new UserFacingError(
@@ -1272,6 +1386,10 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 			warn('Cancelled.');
 			return done(130, 'cancelled', null, media);
 		}
+	}
+
+	if (oneFile && !inPieces && !tooBig) {
+		info(`There is room for the video but not for resuming it (about ${formatBytes(estimate * 2)}), so an interrupted download will start again.`);
 	}
 
 	// Ctrl+C while the item was still being looked up: in a batch nothing has
@@ -1320,6 +1438,8 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 			isStream,
 			sourceUrl,
 			outputPath,
+			inPieces,
+			renew: provider.resolvePlayable ? () => freshAddress(media, provider, variant) : null,
 			from,
 			to,
 			media,
@@ -1353,6 +1473,18 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 		process.off('SIGINT', onSigint);
 		await lock.release();
 	}
+}
+
+/**
+ * The address of the same file, looked up again. An address is signed and stops
+ * working after a while, which a long download on a slow line can outlast. The
+ * item is handed over without its addresses, as a listing entry comes, so the
+ * site is asked rather than the old ones given back.
+ */
+async function freshAddress(media, provider, variant) {
+	const fresh = await provider.resolvePlayable({ ...media, masterUrl: null, directUrl: null, variants: null });
+	if (!variant) return fresh.directUrl;
+	return fresh.variants?.find((candidate) => candidate.name === variant.name)?.url ?? null;
 }
 
 function done(code, status, file, media) {

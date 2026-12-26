@@ -832,14 +832,15 @@ any-dl https://www.facebook.com/reel/1104865445899822 --dir ~/Videos
 
 ```
 › 🌹✨ A ROSE THAT BLOOMS INTO 2027! 🎆❤️
-› 2026-12-22 19:53 · 00:00:10 · 127,409,460 views
+› 2026-12-22 19:53 · 00:00:10 · 129,281,011 views
 › File:    ~/Videos/WonderBurst - 2026-12-22 - 🌹✨ A ROSE THAT BLOOMS INTO 2027 🎆❤.mp4
 
-? Select quality (13.2 GB free) — ↑/↓ move, Enter select, q quit
+? Select quality (12.5 GB free) — ↑/↓ move, Enter select, q quit
 ❯ 720p  2.56 Mbps     ~3.0 MB   (recommended)
   360p  0.53 Mbps   ~644.7 KB
 
 › Quality: 720p (2.56 Mbps)
+› Writing the MP4…
 ✓ Saved ~/Videos/WonderBurst - 2026-12-22 - 🌹✨ A ROSE THAT BLOOMS INTO 2027 🎆❤.mp4 (3.1 MB)
 ```
 
@@ -853,9 +854,10 @@ What there is and what there is not:
   is `720p`. In the rare case Facebook hands over a file that is not H.264, its
   name says so (`480p-vp9`).
 - **Videos and reels of any length**, uploaded last week or years ago, two-hour
-  documentaries included. `--from`, `--to`, `--length` and `--split` work: ffmpeg
-  seeks in the file rather than fetching it in pieces, so an interrupted download
-  starts that file (or that part) again instead of resuming.
+  documentaries included. A whole video is fetched in pieces and
+  [resumes](#how-it-works) when interrupted, like a stream. `--from`, `--to`,
+  `--length` and `--split` work too, but there ffmpeg seeks in the file on
+  Facebook's side, so an interrupted range or part starts again.
 - **No listings.** Facebook does not show a page's videos to a visitor who is
   not logged in, so `--list`, `--all` and `--clips` say so instead of listing.
   A page link, or `any-dl facebook <name>`, is refused the same way.
@@ -1106,8 +1108,8 @@ any-dl <url> --from 0 --to 30 -q 720p60 --yes --progress json
 {"event":"combining","seconds":0,"totalSeconds":30,"bytes":48,"estimatedBytes":11921794,"ratio":0,"speed":0}
 ```
 
-A stream is fetched and then combined into the MP4, and the two phases report
-separately: `progress` while the pieces are arriving, then `combining` for the
+A stream, or a whole Facebook video, is fetched and then combined into the MP4,
+and the two phases report separately: `progress` while the pieces are arriving, then `combining` for the
 pass that writes the file. Both carry the same fields and each counts from zero,
 so a reader that only knows `progress` should ignore other events rather than
 treat them as one run — otherwise the ratio appears to restart. Clips are a
@@ -1302,10 +1304,10 @@ long it asked for. When a piece cannot be had, the run stops with the reason
 (`the connection was refused`, `HTTP 404`, …) and what was fetched is kept for
 the next run. The playlist itself gets three tries on a server error or a
 dropped connection; a `404` or `403` there is an answer and ends the run at
-once. A file ffmpeg reads straight from its address (Facebook, clips) is given
-a 30-second read timeout so a silent connection reconnects, and a download
-that has written nothing for two minutes even so is stopped with an error
-rather than left waiting.
+once. A file ffmpeg reads straight from its address (clips, and a range or a
+`--split` part of a Facebook video) is given a 30-second read timeout so a
+silent connection reconnects, and a download that has written nothing for two
+minutes even so is stopped with an error rather than left waiting.
 
 The pieces come in one of two formats. Kick, and older Twitch VODs, serve
 MPEG-TS, where every piece stands alone and they join by appending. Since
@@ -1327,6 +1329,18 @@ The pieces accumulate in a `.part` file beside the output, along with a small
 file recording how far it got. Both disappear once the MP4 is written; if the
 download stops, both stay, and running the same command again continues from
 there.
+
+A whole Facebook video is not a playlist but one finished MP4. It is fetched the
+same way all the same, two megabytes at a time, and the `.part` file is then
+simply the beginning of that MP4. Its address is signed anew on every run and
+says nothing about whether the file is still the same, so before adding to an
+earlier `.part` its size and its first and last 64 KB are compared with what the
+site has now, along with the `ETag` where one is sent. Any difference means
+starting over rather than joining two files. An address that expires part way is
+looked up again. When the site will not serve parts of the file, or there is
+room for the video but not for it twice, ffmpeg reads it straight from its
+address instead; a message says so, because that download cannot be resumed. A
+`.part` file some other program left under the same name is not touched.
 
 **This needs roughly twice the final size while it runs**, since the pieces and
 the MP4 built from them are on disk together until the last moment. The picker
@@ -1384,6 +1398,7 @@ src/browser.js          Chrome detection + reading the Cloudflare-protected API
 src/hls.js              master playlist parsing and quality selection
 src/segments.js         media playlist parsing and range selection
 src/downloader.js       fetching segments, in order, with resume and retry
+src/single-file.js      fetching a video served as one MP4 in ranges, so it resumes
 src/live.js             --live: polling a live playlist, leaving adverts out, and
                         --from-start: following the site's own recording
 src/parts.js            --split planning, --replan and the parts register
@@ -1724,7 +1739,9 @@ has. This tool can only see the former.
 **Can I resume an interrupted download?**
 Yes. Ctrl+C leaves a `.part` file beside the output and tells you so; run the
 same command again and it continues from the last piece it finished, re-fetching
-at most a couple of seconds. Running out of disk is the same story: free some
+at most what arrived in the last couple of seconds. The exceptions are clips,
+and a range or a `--split` part of a Facebook video, which start again. Running
+out of disk is the same story: free some
 space and run it again. Change the quality or the `--from` / `--to` range
 and it starts again, because that is a different set of pieces.
 
@@ -1747,7 +1764,8 @@ instead of combining the same short pieces every time.
 Sometimes, and less than you would hope. On a fast line one connection already
 saturates it — eight was about 11% quicker end to end in testing here, and
 sixteen was no better than eight. It earns its keep where round trips rather
-than bandwidth are the limit. The reason to fetch pieces individually is
+than bandwidth are the limit. For Facebook videos no gain was measured at all.
+The reason to fetch pieces individually is
 resuming and retrying, not speed; `--connections 1` is a perfectly reasonable
 setting.
 

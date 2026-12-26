@@ -39,9 +39,10 @@ const STATE_INTERVAL_MS = 2000;
 
 // What the partial file holds. MPEG-TS is the segments back to back; fragmented
 // MP4 is the init segment followed by the fragments, so its file only makes
-// sense from the first byte.
+// sense from the first byte. A finished file fetched in ranges is itself.
 const FORMAT_TS = 'ts';
 const FORMAT_FMP4 = 'fmp4';
+export const FORMAT_FILE = 'file';
 
 /** Wait `ms`, or less if `signal` aborts first, so Ctrl+C is not held up by a back-off. */
 export const sleep = (ms, signal) =>
@@ -113,11 +114,12 @@ export function describeFailure(error) {
 	return error?.message ?? String(error);
 }
 
-async function startsWith(file, expected) {
+/** Whether `file` holds exactly `expected` at `offset`. */
+export async function holdsAt(file, offset, expected) {
 	const handle = await open(file, 'r');
 	try {
 		const buffer = Buffer.alloc(expected.length);
-		const { bytesRead } = await handle.read(buffer, 0, expected.length, 0);
+		const { bytesRead } = await handle.read(buffer, 0, expected.length, offset);
 		return bytesRead === expected.length && buffer.equals(expected);
 	} finally {
 		await handle.close();
@@ -145,8 +147,12 @@ function signatureOf(segments, totalSeconds) {
  * completion would sit still and then jump. `onBytes` is called with each
  * chunk, and with a negative delta if an attempt is abandoned, so the total
  * never counts a discarded partial segment.
+ *
+ * `check(response)` looks at the headers of an answer before its body is read,
+ * and throws to refuse it: an error with `final` set is not tried again, and its
+ * `reason` is passed on. `finalStatuses` are HTTP statuses a retry cannot help.
  */
-export async function fetchSegment(url, signal, onBytes, byteRange = null) {
+export async function fetchSegment(url, signal, onBytes, byteRange = null, { check = null, finalStatuses = [] } = {}) {
 	let lastError;
 	const headers = { 'User-Agent': USER_AGENT };
 	if (byteRange) headers.Range = `bytes=${byteRange.offset}-${byteRange.offset + byteRange.length - 1}`;
@@ -192,6 +198,7 @@ export async function fetchSegment(url, signal, onBytes, byteRange = null) {
 				response.body?.cancel().catch(() => {});
 				const error = new Error(`HTTP ${response.status}`);
 				error.status = response.status;
+				if (finalStatuses.includes(response.status)) error.final = true;
 				const asked = retryAfterMs(response.headers.get('retry-after'));
 				if (asked != null && [429, 503].includes(response.status)) {
 					if (asked > maxRetryAfterMs) {
@@ -200,6 +207,13 @@ export async function fetchSegment(url, signal, onBytes, byteRange = null) {
 					}
 					wait = Math.max(wait, asked);
 				}
+				throw error;
+			}
+
+			try {
+				check?.(response);
+			} catch (error) {
+				response.body?.cancel().catch(() => {});
 				throw error;
 			}
 
@@ -263,6 +277,7 @@ export async function fetchSegment(url, signal, onBytes, byteRange = null) {
 
 	const failure = new Error(describeFailure(lastError));
 	if (lastError?.status) failure.status = lastError.status;
+	if (lastError?.reason) failure.reason = lastError.reason;
 	throw failure;
 }
 
@@ -341,7 +356,7 @@ function closeStream(stream) {
  * full disk does. That left the state ahead of the file and threw away hours of
  * work rather than stepping back a few seconds.
  */
-async function resumePoint(target, stateFile, signature, segments, format, header) {
+async function resumePoint(target, stateFile, signature, segments, format, header, verify) {
 	let state;
 	try {
 		state = JSON.parse(await readFile(stateFile, 'utf8'));
@@ -368,15 +383,17 @@ async function resumePoint(target, stateFile, signature, segments, format, heade
 	// a truncated file, or a re-encoded stream — means starting over.
 	if (header) {
 		if (size < header.length || (state.headerBytes ?? -1) !== header.length) return null;
-		if (!(await startsWith(target, header))) return null;
+		if (!(await holdsAt(target, 0, header))) return null;
 	}
 
 	// The last boundary the file genuinely reaches. Anything past it is a
 	// half-written segment, whatever the record claims.
 	let completed = 0;
-	while (completed < state.offsets.length && state.offsets[completed] <= size) completed += 1;	if (completed === 0) return null;
+	while (completed < state.offsets.length && state.offsets[completed] <= size) completed += 1;
+	if (completed === 0) return null;
 
 	const bytes = state.offsets[completed - 1];
+	if (verify && !(await verify({ state, bytes }))) return null;
 	if (size !== bytes) await truncate(target, bytes);
 
 	const offsets = state.offsets.slice(0, completed);
@@ -399,6 +416,12 @@ async function resumePoint(target, stateFile, signature, segments, format, heade
  * resumes from, whether this one was stopped while fetching or afterwards,
  * while the caller was combining. `discardPartial` removes both once the
  * finished file is written.
+ *
+ * `file` is given when the segments are ranges of one finished file rather than
+ * a playlist's (see single-file.js): `{ signature, etag, fetch, verify }`, what
+ * identifies the file, how to fetch one of its ranges, and a last look at a
+ * partial before it is extended. `onStart({ resumedFrom })` is called once it is
+ * known where the fetching begins.
  */
 export async function downloadSegments({
 	segments,
@@ -408,15 +431,18 @@ export async function downloadSegments({
 	totalSeconds = null,
 	resume = true,
 	owner = null,
+	file = null,
+	onStart,
 	onProgress,
 	signal,
 }) {
 	if (segments.length === 0) throw new UserFacingError('There are no segments to download.');
 
 	const stateFile = `${target}.state`;
-	const signature = signatureOf(segments, totalSeconds ?? segments.reduce((total, s) => total + s.seconds, 0));
+	const signature = file?.signature ?? signatureOf(segments, totalSeconds ?? segments.reduce((total, s) => total + s.seconds, 0));
 	const wantedSeconds = segments.reduce((total, segment) => total + segment.seconds, 0);
-	const format = init ? FORMAT_FMP4 : FORMAT_TS;
+	const format = file ? FORMAT_FILE : init ? FORMAT_FMP4 : FORMAT_TS;
+	const fetchOne = file?.fetch ?? ((segment, onBytes) => fetchSegment(segment.url, signal, onBytes));
 
 	let header = null;
 	if (init) {
@@ -439,10 +465,11 @@ export async function downloadSegments({
 		}
 	}
 
-	const resumed = resume ? await resumePoint(target, stateFile, signature, segments, format, header) : null;
+	const resumed = resume ? await resumePoint(target, stateFile, signature, segments, format, header, file?.verify) : null;
 	if (!resumed) await rm(target, { force: true });
 
 	const startIndex = resumed?.completed ?? 0;
+	onStart?.({ resumedFrom: startIndex });
 	let bytes = resumed?.bytes ?? 0;
 	let seconds = resumed?.seconds ?? 0;
 	let completed = startIndex;
@@ -452,6 +479,32 @@ export async function downloadSegments({
 
 	if (startIndex >= segments.length) {
 		return { bytes, seconds, completed, interrupted: false, resumedFrom: startIndex };
+	}
+
+	const saveState = async () => {
+		const record = { version: STATE_VERSION, signature, format, offsets };
+		if (header) record.headerBytes = header.length;
+		if (file?.etag) record.etag = file.etag;
+		// The item the partial belongs to, so a different item that happens to
+		// have the same name goes elsewhere rather than discarding it.
+		if (owner) record.item = owner;
+		// Renamed into place, so a crash or a full disk while it is written leaves
+		// the previous record rather than an empty file, which would throw away
+		// everything fetched. The name is no longer than the record's own, whose
+		// length is what file names are cut to leave room for.
+		await writeFile(`${target}.tmp`, JSON.stringify(record));
+		await renameOver(`${target}.tmp`, stateFile);
+	};
+
+	// A partial of a finished file is only ever touched when its record says whose
+	// it is (other programs call theirs .part too), so the record is on disk before
+	// the partial. It names no data yet.
+	if (file && !resumed) {
+		try {
+			await saveState();
+		} catch (error) {
+			throw writeFailure(error);
+		}
 	}
 
 	const stream = createWriteStream(target, { flags: resumed ? 'a' : 'w' });
@@ -497,20 +550,6 @@ export async function downloadSegments({
 		});
 	};
 
-	const saveState = async () => {
-		const record = { version: STATE_VERSION, signature, format, offsets };
-		if (header) record.headerBytes = header.length;
-		// The item the partial belongs to, so a different item that happens to
-		// have the same name goes elsewhere rather than discarding it.
-		if (owner) record.item = owner;
-		// Renamed into place, so a crash or a full disk while it is written leaves
-		// the previous record rather than an empty file, which would throw away
-		// everything fetched. The name is no longer than the record's own, whose
-		// length is what file names are cut to leave room for.
-		await writeFile(`${target}.tmp`, JSON.stringify(record));
-		await renameOver(`${target}.tmp`, stateFile);
-	};
-
 	const worker = async () => {
 		while (next < segments.length && !failure && !signal?.aborted) {
 			const index = next;
@@ -519,7 +558,7 @@ export async function downloadSegments({
 
 			let buffer;
 			try {
-				buffer = await fetchSegment(segment.url, signal, (delta) => {
+				buffer = await fetchOne(segment, (delta) => {
 					received += delta;
 					if (delta > 0) report();
 				});
