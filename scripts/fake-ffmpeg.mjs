@@ -8,12 +8,15 @@
 //
 // Behaviour is chosen through the environment, which the child inherits:
 //   FAKE_FFMPEG_MODE     copy (default) | empty | fail | segv | hang (waits
-//                        for SIGINT after writing a header)
+//                        for SIGINT after writing a header) | mp4 (writes
+//                        a file with the length and tags, and no video)
 //   FAKE_FFMPEG_SECONDS  the position to report, overriding the computed one
 //   FAKE_FFMPEG_BPS      bytes per second of the input (default 6.4, so a
 //                        64-byte test segment stands for 10 seconds)
 //   FAKE_FFMPEG_LOG      a file each invocation's arguments are appended to
 import { appendFileSync, copyFileSync, existsSync, statSync, writeFileSync } from 'node:fs';
+
+import { taggedMp4 } from './tagged-mp4.mjs';
 
 const args = process.argv.slice(2);
 
@@ -81,5 +84,10 @@ const seconds = process.env.FAKE_FFMPEG_SECONDS
 	: duration != null
 		? Number(duration)
 		: Math.max(0, (local ? size : 0) / bytesPerSecond - seek);
+
+if (mode === 'mp4') {
+	const tags = args.flatMap((arg, i) => (args[i - 1] === '-metadata' ? [[arg.slice(0, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)]] : []));
+	writeFileSync(output, taggedMp4({ ...Object.fromEntries(tags), durationSec: seconds }));
+}
 
 progress(seconds, size);

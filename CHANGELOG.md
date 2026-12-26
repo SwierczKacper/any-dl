@@ -1,5 +1,25 @@
 # Changelog
 
+## 4.17.0
+
+- **Each MP4 now says which stretch of the video it holds**, in its description:
+  `Video from 00:10:00 to 00:20:00 (of 03:31:05)`. `--all` and `--batch` go by it,
+  so for files saved from this version on:
+  - `--split` parts are recognised without their `.parts.json` however they were
+    cut, also those of a `--from` / `--to` range, of a plan re-cut with
+    `--replan`, or carried on after the stream had grown. Until now only the whole
+    video, cut the way the run would cut it, was.
+  - A cut is told from the whole exactly rather than by its length. A Kick clip
+    cut to its listed length, which can be a few seconds short of its real end,
+    no longer passes for the whole clip.
+  - A run with `--from` / `--to` no longer takes a file with another range of the
+    same video for its own because of the name. It downloads its range as
+    `… (2)`, and finds a file with that range even after a rename.
+  - A VOD saved while its stream was still running is downloaded again once
+    there is more of it, even if only the last minutes are missing.
+
+  Files saved by earlier versions are recognised as before.
+
 ## 4.16.0
 
 - **An interrupted download of a Facebook video resumes.** Run the same command

@@ -69,12 +69,11 @@ Want one that is not listed? Ask — the order is not fixed.
 - **What a batch still cannot tell from what is on disk.** A saved file is
   recognised by name or by the link in its metadata, but only within the
   output directory and a folder or so below it: one moved further away is
-  fetched again. `--split` parts kept without their `.parts.json` are recognised
-  only when they are the whole item cut the way the run would cut it. Parts of a
-  `--from` / `--to` range are not, because their metadata does not say where in
-  the video they were cut, and neither is a plan re-cut with `--replan`. Writing
-  the range into each part's metadata would settle both, for files saved from
-  then on.
+  fetched again. A run with `--chapter` or a template using `{quality}` looks by
+  name only. The quality could be written into a file the way the stretch it
+  holds now is, which would settle the second; for the first, that stretch
+  could be compared with the chapters picked. A run without `--split` does not
+  take parts for the one file it wants, not even a single part holding all of it.
 - **Reaching content that needs an account**, such as a subscriber-only VOD.
   Currently no site is given credentials at all, which is the reason nothing
   gated is downloadable; whether that should change is a decision, not an
@@ -198,10 +197,6 @@ before it becomes anything more than a line in this section.
   chapter, the last game may still have been going when its part was saved, and
   a second part of the same game would have to follow it, so the longer video
   goes to `… (2)` and is downloaded from the start. Nothing is lost.
-- **A cut of a Kick clip can pass for the whole when it misses only the end.**
-  Kick's clips run up to four seconds longer than the site lists them (a clip
-  listed as 46 s is 50 s as a file), and a file is compared with the listed
-  length, so a cut that leaves out just those seconds is not told apart.
 - **Folding accents also strips emoji variation selectors.** U+FE0F goes, so
   `❤️` in a title is saved as the plain-text `❤`. Harmless, and left alone on
   purpose: keeping it would rename files that resuming and skipping look for.

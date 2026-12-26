@@ -6,6 +6,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+	copyByName,
 	createIdIndex,
 	findPartSet,
 	holdsWholeItem,
@@ -14,7 +15,6 @@ import {
 	mediaKey,
 	scanForIds,
 	summarizeBatch,
-	wholeCopyByName,
 } from '../src/batch.js';
 import { downloadMedia } from '../src/cli.js';
 import { parseMvhd, readMp4Tags } from '../src/mp4tags.js';
@@ -217,10 +217,10 @@ test('createIdIndex scans a folder once per run however many items ask', () => {
 			return { title: 't', comment: SOURCE, durationSec: 3600 };
 		},
 	});
-	assert.equal(index.find('/out', 1, 'twitch:vod:2345678901', 3600), join('/out', 'a.mp4'));
-	assert.equal(index.find('/out', 1, 'twitch:vod:1', 3600), null);
-	assert.equal(index.find('/out', 1, 'twitch:vod:2345678901', 7200), null); // a cut, not the VOD
-	assert.equal(index.find('/out', 1, null, 3600), null);
+	assert.equal(index.find('/out', 1, 'twitch:vod:2345678901', { itemSec: 3600 }), join('/out', 'a.mp4'));
+	assert.equal(index.find('/out', 1, 'twitch:vod:1', { itemSec: 3600 }), null);
+	assert.equal(index.find('/out', 1, 'twitch:vod:2345678901', { itemSec: 7200 }), null); // a cut, not the VOD
+	assert.equal(index.find('/out', 1, null, { itemSec: 3600 }), null);
 	assert.equal(listings, 1);
 	assert.equal(reads, 1);
 });
@@ -408,7 +408,7 @@ test('isPartTitle answers a crafted megabyte title at once', () => {
 
 // --- a cut under the whole item's own name --------------------------------------
 
-test('wholeCopyByName tells a cut from the whole, and trusts files that say nothing', () => {
+test('copyByName tells a cut from the whole, and trusts files that say nothing', () => {
 	const files = {
 		'/v/cut.mp4': { title: 't', comment: SOURCE, durationSec: 60 },
 		'/v/whole.mp4': { title: 't', comment: SOURCE, durationSec: 3599 },
@@ -421,7 +421,7 @@ test('wholeCopyByName tells a cut from the whole, and trusts files that say noth
 		'/v/short (2).mp4': { title: 't', comment: SOURCE, durationSec: 3000 },
 	};
 	const at = (name, sec = 3600, key = 'twitch:vod:2345678901') =>
-		wholeCopyByName(`/v/${name}.mp4`, key, sec, { providers: PROVIDERS, readTags: (path) => files[path] ?? null, exists: (path) => path in files });
+		copyByName(`/v/${name}.mp4`, key, { itemSec: sec }, { providers: PROVIDERS, readTags: (path) => files[path] ?? null, exists: (path) => path in files });
 
 	assert.equal(at('cut'), null);
 	assert.equal(at('whole'), '/v/whole.mp4');
