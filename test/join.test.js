@@ -174,7 +174,7 @@ async function withDownload(run, { pictureSec = DURATION, soundSec = DURATION } 
 		output: join(dir, OUTPUT),
 		lookups: () => lookups,
 		files: () => readdirSync(dir).sort(),
-		inputs: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []),
+		inputs: () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').slice(0, -1).map((line) => JSON.parse(line)) : []),
 		said: () => messages.join(''),
 		printed: () => printed.join(''),
 		start: (options = ['-q', '1080p-vp9'], range = {}) =>
