@@ -505,4 +505,10 @@ test("getLiveArchive finds Kick's recording of the running broadcast through the
 	await withFetch(site(running, { dvr }), async () => assert.equal(await kick.getLiveArchive(media), dvr));
 	await withFetch(site(running, { dvr: '' }), async () => assert.equal(await kick.getLiveArchive(media), null));
 	await withFetch(site([{ id: 'older', is_live: false }], { dvr }), async () => assert.equal(await kick.getLiveArchive(media), null));
+
+	// The broadcast before this one can still be marked as live for a moment.
+	const dated = { ...media, startTime: '2026-12-26T00:44:14.000000Z' };
+	const at = (start_time) => site([{ id: KICK_ID, is_live: true, start_time }], { dvr });
+	await withFetch(at('2026-12-26T00:44:09Z'), async () => assert.equal(await kick.getLiveArchive(dated), dvr));
+	await withFetch(at('2026-12-25T20:10:00Z'), async () => assert.equal(await kick.getLiveArchive(dated), null));
 });

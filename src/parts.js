@@ -268,14 +268,14 @@ function sameDownload(signature, wanted, openEnd) {
  * Whether what a register describes includes everything between `from` and
  * `to` of this item, whatever the quality and wherever it was cut. One that
  * kept only the games named with --chapter never does. `openEnd` as above; with no
- * `to` at all the length is unknown and only the start can be compared.
+ * `to` at all the length is unknown, and then nothing can be said to cover it.
  */
 export function registerCovers(register, { provider, id, from, to, openEnd = false }) {
 	const has = parseSignature(register?.signature);
 	if (!has || has.provider !== provider || has.id !== String(id)) return false;
 	if (has.mode?.startsWith('chapters=')) return false;
 	if (has.from > Math.round(from ?? 0)) return false;
-	return to == null || has.to >= Math.round(to) - (openEnd ? END_TOLERANCE_SECONDS : 0);
+	return to != null && has.to >= Math.round(to) - (openEnd ? END_TOLERANCE_SECONDS : 0);
 }
 
 /** "<stem>.mp4", "<stem> (2).mp4", … — the names one download's parts may be numbered from. */
@@ -377,7 +377,10 @@ function listNames(dir) {
 		// No folder yet holds no parts. One that cannot be listed might, and
 		// guessing that it does not is how they would be written over.
 		if (error.code === 'ENOENT') return [];
-		throw error;
+		throw new UserFacingError(
+			`Could not look into ${dir} (${error.code ?? error.message}).`,
+			'--split has to see which parts are there already, so as not to write over them. Check the permissions of the folder.'
+		);
 	}
 }
 

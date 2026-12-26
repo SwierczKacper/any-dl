@@ -1,5 +1,19 @@
 # Changelog
 
+## 4.14.1
+
+- **Ctrl+C during `--split` of a Facebook video no longer leaves an extra
+  part.** The part that was cut off looked finished, so the next run kept it as
+  `… - part 01 (2).mp4` and downloaded the part again beside it.
+- **`--live --from-start` stops waiting for a recording that never comes** when
+  the computer's clock runs behind; it asked for ever and recorded nothing.
+- **`--from-start` carries on in the right place** if the site moves the
+  broadcast to another recording and the run is stopped just then, or if the
+  new list has no dates in it. The rest was skipped without a word. On Kick it no
+  longer mistakes a broadcast that has just ended for the one running now.
+- **`--split` into a folder that cannot be listed says so** instead of failing
+  with a stack trace.
+
 ## 4.14.0
 
 - **Record a running broadcast from its beginning** with `--live --from-start`.

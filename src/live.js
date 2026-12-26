@@ -332,17 +332,34 @@ const JOIN_SECONDS = 15;
  *
  * The number belongs to one recording, named by its path. Should the site ever
  * hand out another for the same broadcast, the date the last piece ended at
- * says where to carry on in the new one.
+ * says where to carry on in the new one, or, in a list without dates, how many
+ * seconds had been dealt with. Until that has been worked out, `source` stays
+ * the recording the number was counted in, so a run stopped in between does not
+ * leave the old number under the new name.
  */
-export function createArchiveReader({ next = 0, source = null, lastPdt = null } = {}) {
-	let moved = false;
+export function createArchiveReader({ next = 0, source = null, lastPdt = null, elapsed = null, seconds = 0 } = {}) {
+	let opened = source;
+	// A record written before this was kept has only the seconds written.
+	let passed = elapsed ?? seconds;
+
+	const positionIn = (playlist) => {
+		const end = playlist.mediaSequence + playlist.segments.length;
+		if (lastPdt != null && playlist.segments.some((s) => s.pdt != null)) {
+			return playlist.segments.find((s) => s.pdt != null && s.pdt + s.seconds * 500 > lastPdt)?.seq ?? end;
+		}
+		let at = 0;
+		for (const segment of playlist.segments) {
+			if (at + segment.seconds / 2 > passed) return segment.seq;
+			at += segment.seconds;
+		}
+		return end;
+	};
 
 	return {
 		/** The playlist about to be read, at the start of a run and after every reopen. */
 		open(url) {
-			const path = new URL(url).pathname;
-			if (source != null && path !== source) moved = true;
-			source = path;
+			opened = new URL(url).pathname;
+			source ??= opened;
 		},
 
 		/**
@@ -351,10 +368,9 @@ export function createArchiveReader({ next = 0, source = null, lastPdt = null } 
 		 * piece: five requests for what one can bring would be wasteful.
 		 */
 		pending(playlist, limit) {
-			if (moved) {
-				const found = playlist.segments.find((s) => s.pdt != null && lastPdt != null && s.pdt + s.seconds * 500 > lastPdt);
-				next = found?.seq ?? playlist.mediaSequence + playlist.segments.length;
-				moved = false;
+			if (opened !== source) {
+				next = positionIn(playlist);
+				source = opened;
 			}
 
 			const pieces = [];
@@ -392,6 +408,7 @@ export function createArchiveReader({ next = 0, source = null, lastPdt = null } 
 		/** This piece is dealt with: written, or given up on. */
 		done(piece) {
 			next = piece.end;
+			passed += piece.seconds;
 			if (piece.pdtEnd != null) lastPdt = piece.pdtEnd;
 		},
 
@@ -402,7 +419,7 @@ export function createArchiveReader({ next = 0, source = null, lastPdt = null } 
 
 		/** What a later run needs to carry on. */
 		snapshot() {
-			return { fromStart: true, next, source, lastPdt };
+			return { fromStart: true, next, source, lastPdt, elapsed: passed };
 		},
 	};
 }
