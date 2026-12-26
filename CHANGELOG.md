@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.12.0
 
 - **Tab completion for PowerShell.** `any-dl --completion powershell` prints a
   script for Windows PowerShell 5.1 and PowerShell 7 that completes what the
