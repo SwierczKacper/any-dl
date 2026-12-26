@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **`--split` parts are recognised in a bulk run without their `.parts.json`.**
+  With the register gone, `--all --split` and `--batch --split` downloaded
+  finished parts again. They are now skipped when the links in their metadata
+  and their lengths show the whole video, cut the way this run would cut it.
+  An incomplete set, a part cut short, another `--split` value or the parts of a
+  `--from` / `--to` range are still downloaded.
+
 ## 4.12.0
 
 - **Tab completion for PowerShell.** `any-dl --completion powershell` prints a

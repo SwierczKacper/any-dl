@@ -571,7 +571,8 @@ Each item goes through exactly the path a single download does, with the same
   or from your `--output-template` — so running the same command again finds
   what the last run wrote and fetches only the rest. A `--split` download counts
   as saved once its `.parts.json` says it is complete, even with the parts moved
-  away. A half-finished item is resumed, not skipped. A file is only taken for
+  away; without that file, a complete set of parts still counts (see below). A
+  half-finished item is resumed, not skipped. A file is only taken for
   the item if nothing in it names a different one: a second VOD that merely has
   the same channel, date and title is downloaded as `… [<id>].mp4` instead of
   being skipped (see [Where files land](#where-files-land-and-what-theyre-called)).
@@ -587,8 +588,8 @@ Each item goes through exactly the path a single download does, with the same
   which is then downloaded next to it as `… (2).mp4`. Files from versions before 4.3.0, which have no link in
   them, are still recognised by name only. This lookup is not made when the
   run itself cuts or sorts differently — with `--from` / `--to` / `--length`,
-  `--chapter`, `--split`, or a template using `{quality}` — and the files keep
-  being matched by name as before:
+  `--chapter`, or a template using `{quality}` — and the files keep being
+  matched by name as before:
 
   ```
   › [1/2] line 1: https://www.twitch.tv/shroud/clip/DelightfulModernSandstormPogChamp-naCORUnyW-uWir2s
@@ -598,6 +599,23 @@ Each item goes through exactly the path a single download does, with the same
   › Already saved: ~/Videos/moistcr1tikal - 2026-12-19 - Bodycams then gaming.mp4
 
   ✓ Done: 0 saved, 2 already present (1 by name, 1 by id), 0 failed (of 2).
+  ```
+- **`--split` parts are recognised without their `.parts.json`**, if they are
+  certain to be the whole item. Their metadata says "part 2 of 5" but not where
+  in the video that is, so having all five is not enough: they must sit in one
+  folder, each once, saved in order, and each as long as this run's `--split`
+  would make it (with `--split chapters`, also named after the same chapters).
+  `--split auto`, which cuts differently every time, accepts any even cut of
+  the whole item. Anything else is downloaded: a part missing or cut short,
+  parts of a different `--split` or of a `--from` / `--to` range, a plan re-cut
+  with `--replan`. An unfinished `.parts.json` is always resumed instead. A run
+  without `--split` wants one file, and does not take parts for it:
+
+  ```
+  › [1/1] line 1: https://www.twitch.tv/videos/2940771271
+  › Already saved in 5 parts in ~/Videos (recognised by the links in their metadata)
+
+  ✓ Done: 0 saved, 1 already present (0 by name, 1 by id), 0 failed (of 1).
   ```
 - **A failed item does not stop the batch.** The summary at the end lists every
   failure with its reason, and the exit code is `1` if there was any.
@@ -1063,7 +1081,7 @@ one `item` line saying how it went:
 | `total` | number | how many items the batch has |
 | `id` | string or null | the VOD or clip id; `null` when the item failed before it was identified |
 | `status` | string | `saved`, `skipped` (already on disk), `failed` or `stopped` (Ctrl+C) |
-| `file` | string or null | the absolute path of the file written or found; with `--split`, the name the parts are numbered from |
+| `file` | string or null | the absolute path of the file written or found; with `--split`, the name the parts are numbered from (the first part itself, for renamed parts recognised by their metadata) |
 | `reason` | string or null | why it failed; `null` otherwise |
 | `skippedBy` | string or null | for a skipped item, how the file on disk was recognised: `name` (under the name this run would give it) or `id` (by the link in its metadata, after a rename, a move or a title edited on the site); `null` otherwise |
 
@@ -1469,7 +1487,9 @@ finished parts away. **Keep that file** until everything is downloaded; delete
 the parts freely. Once the last part is written it stays behind, marked
 complete: running the same command again then says so instead of downloading
 the stream a second time, and a script can read it to tell a finished run from
-one that never started. Delete it to download everything again.
+one that never started. Delete it to download everything again. (`--all` and
+`--batch` can do without it once every part is there — see
+[Downloading in bulk](#downloading-in-bulk).)
 
 The parts are planned once, when the download starts, and a run that resumes it
 keeps that plan even if `--split` now says something else — `auto` in
