@@ -1,5 +1,14 @@
 # Changelog
 
+## 4.23.2
+
+- **A missing ffmpeg is reported before anything is fetched.** Until now a stream
+  or a live recording was downloaded whole, and only then could the MP4 not be
+  made.
+- **A live recording survives a disk that fills up.** Its record is replaced in one
+  step, so the recording can still be carried on, and a write the disk took only
+  part of no longer leaves a hole in the video.
+
 ## 4.23.1
 
 - **A `--split` with a `--to` past the end of the video, begun or finished with an
