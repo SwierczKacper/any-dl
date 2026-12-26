@@ -1,6 +1,6 @@
 import { readFile, stat } from 'node:fs/promises';
 import { downloadSegments, fetchSegment, FORMAT_FILE, holdsAt } from './downloader.js';
-import { fragmentIndex, fragmentsBetween, MAX_HEADER } from './join.js';
+import { fragmentIndex, fragmentsBetween, MAX_HEADER, restoreFragmentIndex } from './join.js';
 import { isWebUrl, UserFacingError } from './util.js';
 
 /**
@@ -247,6 +247,7 @@ export async function downloadFile({ url, renew = null, target, cut = null, dura
 
 	const verify = async ({ state, bytes }) => {
 		if (etag && state.etag && etag !== state.etag) return false;
+		restoreFragmentIndex(target, head);
 		if (!(await holdsAt(target, 0, head.subarray(0, Math.min(bytes, spans[0].length))))) return false;
 		// In a cut, the end of the partial lies further into the site's file.
 		const past = bytes - spans[0].length;

@@ -141,17 +141,9 @@ export function lengthsMatch(pictureSec, soundSec) {
  * index points at the wrong places.
  *
  * The file is a partial download that a later run compares with the site's, so
- * the name is put back. A run killed in between only has the sound fetched again.
+ * the name is put back; after a run killed in between, by restoreFragmentIndex.
  */
 export function hideFragmentIndex(path, { always = false } = {}) {
-	const rename = (at, name) => {
-		const fd = openSync(path, 'r+');
-		try {
-			writeSync(fd, Buffer.from(name, 'latin1'), 0, 4, at);
-		} finally {
-			closeSync(fd);
-		}
-	};
 	const buffer = Buffer.alloc(MAX_HEADER);
 	const fd = openSync(path, 'r');
 	let length;
@@ -162,6 +154,33 @@ export function hideFragmentIndex(path, { always = false } = {}) {
 	}
 	const { delayed, indexAt } = fragmentedHeader(buffer.subarray(0, length));
 	if (!(delayed || always) || indexAt == null) return null;
-	rename(indexAt, 'free');
-	return () => rename(indexAt, 'sidx');
+	renameBox(path, indexAt, 'free');
+	return () => renameBox(path, indexAt, 'sidx');
+}
+
+function renameBox(path, at, name) {
+	const fd = openSync(path, 'r+');
+	try {
+		writeSync(fd, Buffer.from(name, 'latin1'), 0, 4, at);
+	} finally {
+		closeSync(fd);
+	}
+}
+
+/**
+ * Put back the name that a run killed while joining left hidden in the partial at
+ * `path`. `head` is the start of the same file as the site has it; a partial that
+ * differs from it in anything else is left for the caller to find out.
+ */
+export function restoreFragmentIndex(path, head) {
+	const { indexAt } = fragmentedHeader(head);
+	if (indexAt == null) return;
+	const name = Buffer.alloc(4);
+	const fd = openSync(path, 'r');
+	try {
+		readSync(fd, name, 0, 4, indexAt);
+	} finally {
+		closeSync(fd);
+	}
+	if (name.toString('latin1') === 'free') renameBox(path, indexAt, 'sidx');
 }
