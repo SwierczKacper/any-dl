@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildFfmetadata } from './chapters.js';
 import { hideFragmentIndex } from './join.js';
+import { readMp4Tracks } from './mp4tags.js';
 import { formatQuality, formatStretch } from './stretch.js';
 import { formatDate } from './ui.js';
 import { UserFacingError } from './util.js';
@@ -225,7 +226,11 @@ export async function download({ url, sound = null, output, durationSec, from, t
 	let restoreIndex = null;
 	try {
 		if (sound) restoreIndex = hideFragmentIndex(sound);
-		return await runFfmpeg({ ffmpegPath, url, sound, output, durationSec, from, to, faststart, metadata, chaptersFile, onProgress });
+		const result = await runFfmpeg({ ffmpegPath, url, sound, output, durationSec, from, to, faststart, metadata, chaptersFile, onProgress });
+		// With -copyts, ffmpeg counts the position it reports from the first one it
+		// had to report, and a join over before that comes out as 0. The file knows.
+		if (sound && !result.interrupted) result.seconds = Math.max(0, ...(readMp4Tracks(output) ?? []).map(({ seconds }) => seconds ?? 0));
+		return result;
 	} finally {
 		restoreIndex?.();
 		if (chaptersDir) rmSync(chaptersDir, { recursive: true, force: true });

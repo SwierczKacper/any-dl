@@ -120,7 +120,9 @@ function readMoov(reader, moov) {
 /**
  * The tracks of a finished MP4, `[{ type: 'vide' | 'soun' | …, seconds }]`, or
  * null when it cannot be read. For checking that a file holds what it should:
- * ffmpeg exits 0 whether or not it does.
+ * ffmpeg exits 0 whether or not it does. The seconds are those that are played,
+ * without what an edit list leaves out before a cut: ffmpeg 4.4 leaves that out of
+ * the track's own length as well, newer versions do not.
  */
 export function readMp4Tracks(path) {
 	let fd;
@@ -143,17 +145,23 @@ export function readMp4Tracks(path) {
 		reader.size = fstatSync(fd).size;
 		const moov = findBox(reader, 0, reader.size, 'moov');
 		if (!moov) return null;
-		return childrenOf(moov)
+		const boxes = childrenOf(moov);
+		const movie = boxes.find((box) => box.type === 'mvhd');
+		const timescale = movie ? timescaleOf(read(reader, movie.body, Math.min(movie.end - movie.body, 32))) : null;
+		return boxes
 			.filter((box) => box.type === 'trak')
 			.map((trak) => {
 				const mdia = childrenOf(trak).find((box) => box.type === 'mdia');
+				const edts = childrenOf(trak).find((box) => box.type === 'edts');
+				const elst = edts && childrenOf(edts).find((box) => box.type === 'elst');
+				const edits = elst && elst.end - elst.body <= MAX_UDTA ? read(reader, elst.body, elst.end - elst.body) : null;
 				const parts = mdia ? childrenOf(mdia) : [];
 				const header = parts.find((box) => box.type === 'mdhd');
 				const handler = parts.find((box) => box.type === 'hdlr');
 				return {
 					type: handler ? (read(reader, handler.body + 8, 4)?.toString('latin1') ?? null) : null,
 					// Begins like the movie header: versions, dates, timescale, duration.
-					seconds: header ? parseMvhd(read(reader, header.body, Math.min(header.end - header.body, 32))) : null,
+					seconds: editedSeconds(edits, timescale) ?? (header ? parseMvhd(read(reader, header.body, Math.min(header.end - header.body, 32))) : null),
 				};
 			});
 	} catch {
@@ -181,6 +189,25 @@ export function walkBoxes(buffer, start, end, visit) {
 		visit(type, offset + header, Math.min(offset + size, end));
 		offset += size;
 	}
+}
+
+/** The timescale in a movie header, or null. */
+function timescaleOf(body) {
+	return (body?.length >= 24 && body.readUInt32BE(body[0] === 1 ? 20 : 12)) || null;
+}
+
+/** How much of a track an edit list has played, in seconds; null without one. */
+function editedSeconds(body, timescale) {
+	if (!body || body.length < 8 || !timescale) return null;
+	const long = body[0] === 1;
+	const step = long ? 20 : 12;
+	let units = 0;
+	for (let at = 8, left = body.readUInt32BE(4); left > 0 && at + step <= body.length; at += step, left -= 1) {
+		const mediaTime = long ? Number(body.readBigInt64BE(at + 8)) : body.readInt32BE(at + 4);
+		// A media time of -1 is a wait before the track begins, not part of it.
+		if (mediaTime >= 0) units += long ? Number(body.readBigUInt64BE(at)) : body.readUInt32BE(at);
+	}
+	return units > 0 ? units / timescale : null;
 }
 
 /** Seconds from a movie header, version 0 or 1. Exported for testing. */

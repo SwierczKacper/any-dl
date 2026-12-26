@@ -106,6 +106,9 @@ test('the tracks of a finished file', () => {
 			{ type: 'vide', seconds: 9 },
 			{ type: 'soun', seconds: 8.5 },
 		]);
+		// What a cut keeps before its beginning is not played, so it does not count.
+		writeFileSync(path, taggedMp4({ durationSec: 9, tracks: { vide: [13, 9] } }));
+		assert.deepEqual(readMp4Tracks(path), [{ type: 'vide', seconds: 9 }]);
 		writeFileSync(path, 'nothing');
 		assert.equal(readMp4Tracks(path), null);
 		assert.equal(readMp4Tracks(join(dir, 'missing.mp4')), null);
@@ -315,6 +318,21 @@ for (const [what, tracks, message] of [
 		});
 	});
 }
+
+// Newer versions of ffmpeg report 0 when a join is over before the first report.
+test('a join ffmpeg gives no position for is judged by the file it wrote', T, async () => {
+	await withDownload(async ({ start, files }) => {
+		process.env.FAKE_FFMPEG_SECONDS = '0';
+		process.env.FAKE_FFMPEG_TRACKS = '100,100';
+		assert.equal((await start()).status, 'saved');
+		assert.deepEqual(files(), [OUTPUT]);
+	});
+	await withDownload(async ({ start, files }) => {
+		process.env.FAKE_FFMPEG_TRACKS = '40,40';
+		await assert.rejects(start(), /Combining produced 00:00:40 of video out of 00:01:40/);
+		assert.equal(files().includes(OUTPUT), false);
+	});
+});
 
 test('a range and --split are refused with a way forward', T, async () => {
 	await withDownload(async ({ start, site }) => {

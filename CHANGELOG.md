@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Facebook's sizes with their sound in a second file download again with newer
+  versions of ffmpeg.** With ffmpeg 9.1, a `1080p-vp9` or the like that took under
+  half a second to join ended with `ffmpeg produced an empty file` or `Combining
+  produced 00:00:00 of video`, although the MP4 was complete. ffmpeg 4.4 was not
+  affected.
+
 ## 4.19.0
 
 - **Each MP4 now names its quality**, in its keywords: `Quality: 720p60`. `--all`
