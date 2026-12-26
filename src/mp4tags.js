@@ -115,6 +115,72 @@ function readMoov(reader, moov) {
 	return result;
 }
 
+/**
+ * The tracks of a finished MP4, `[{ type: 'vide' | 'soun' | …, seconds }]`, or
+ * null when it cannot be read. For checking that a file holds what it should:
+ * ffmpeg exits 0 whether or not it does.
+ */
+export function readMp4Tracks(path) {
+	let fd;
+	try {
+		fd = openSync(path, 'r');
+	} catch {
+		return null;
+	}
+	const reader = { fd, size: 0, bytesRead: 0 };
+	const childrenOf = (box) => {
+		const list = [];
+		for (let offset = box.body; list.length < MAX_BOXES; offset = list.at(-1).end) {
+			const child = boxAt(reader, offset, box.end);
+			if (!child) break;
+			list.push(child);
+		}
+		return list;
+	};
+	try {
+		reader.size = fstatSync(fd).size;
+		const moov = findBox(reader, 0, reader.size, 'moov');
+		if (!moov) return null;
+		return childrenOf(moov)
+			.filter((box) => box.type === 'trak')
+			.map((trak) => {
+				const mdia = childrenOf(trak).find((box) => box.type === 'mdia');
+				const parts = mdia ? childrenOf(mdia) : [];
+				const header = parts.find((box) => box.type === 'mdhd');
+				const handler = parts.find((box) => box.type === 'hdlr');
+				return {
+					type: handler ? (read(reader, handler.body + 8, 4)?.toString('latin1') ?? null) : null,
+					// Begins like the movie header: versions, dates, timescale, duration.
+					seconds: header ? parseMvhd(read(reader, header.body, Math.min(header.end - header.body, 32))) : null,
+				};
+			});
+	} catch {
+		return null;
+	} finally {
+		closeSync(fd);
+	}
+}
+
+/** Call `visit(type, bodyStart, bodyEnd)` for each box between `start` and `end` of a buffer. */
+export function walkBoxes(buffer, start, end, visit) {
+	let offset = start;
+	while (offset + 8 <= end) {
+		let size = buffer.readUInt32BE(offset);
+		const type = buffer.toString('latin1', offset + 4, offset + 8);
+		let header = 8;
+		if (size === 1) {
+			if (offset + 16 > end) return;
+			size = Number(buffer.readBigUInt64BE(offset + 8));
+			header = 16;
+		} else if (size === 0) {
+			size = end - offset;
+		}
+		if (size < header) return;
+		visit(type, offset + header, Math.min(offset + size, end));
+		offset += size;
+	}
+}
+
 /** Seconds from a movie header, version 0 or 1. Exported for testing. */
 export function parseMvhd(body) {
 	if (!body || body.length < 20) return null;

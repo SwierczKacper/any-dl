@@ -13,6 +13,8 @@
 //   FAKE_FFMPEG_SECONDS  the position to report, overriding the computed one
 //   FAKE_FFMPEG_BPS      bytes per second of the input (default 6.4, so a
 //                        64-byte test segment stands for 10 seconds)
+//   FAKE_FFMPEG_TRACKS  the lengths of picture and sound when they come from two
+//                        files, e.g. "100,40"; "100" for no sound at all
 //   FAKE_FFMPEG_LOG      a file each invocation's arguments are appended to
 import { appendFileSync, copyFileSync, existsSync, statSync, writeFileSync } from 'node:fs';
 
@@ -88,6 +90,12 @@ const seconds = process.env.FAKE_FFMPEG_SECONDS
 if (mode === 'mp4') {
 	const tags = args.flatMap((arg, i) => (args[i - 1] === '-metadata' ? [[arg.slice(0, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)]] : []));
 	writeFileSync(output, taggedMp4({ ...Object.fromEntries(tags), durationSec: seconds }));
+}
+
+// Picture and sound from two files: an MP4 with both tracks in it.
+if (args.includes('1:a:0')) {
+	const [vide, soun] = (process.env.FAKE_FFMPEG_TRACKS ?? `${seconds},${seconds}`).split(',').map(Number);
+	writeFileSync(output, taggedMp4({ durationSec: seconds, tracks: { vide, ...(soun != null && { soun }) } }));
 }
 
 progress(seconds, size);

@@ -1,4 +1,6 @@
 import { getBytes, getPage } from '../http.js';
+import { fragmentedHeader } from '../join.js';
+import { walkBoxes } from '../mp4tags.js';
 import { UserFacingError } from '../util.js';
 
 /**
@@ -12,10 +14,13 @@ import { UserFacingError } from '../util.js';
  * playlist: a whole video is fetched in ranges (single-file.js), and ffmpeg
  * seeks in the file on the site for --from/--to/--split.
  *
- * The same page also offers a DASH manifest with more sizes, up to the
- * original's, but those are VP9 or AV1, which an MP4 copied without re-encoding
- * cannot hold as H.264. The two progressive files are H.264 in nearly every
- * case, typically 720p and 360p or less, so that is the ceiling here.
+ * Those are H.264 in nearly every case, typically 720p and 360p or less. Larger
+ * sizes exist only as VP9 or AV1, which an MP4 can hold but fewer players show,
+ * so they are looked up only when someone could want them (moreQualities) and
+ * taken only when asked for by name. The page says what it thinks the visitor's
+ * browser can play: asked with the bare user-agent below it lists nothing but
+ * H.264, asked as Firefox it lists VP9 or AV1 instead. They come either as one
+ * finished file or as picture and sound apart in a DASH manifest.
  *
  * Measured December 2026 with no account: uploaded videos and reels open, old
  * or new, short or hours long. Recorded live broadcasts mostly do not — the page
@@ -48,6 +53,10 @@ const PAGE_HEADERS = {
 	'Sec-Fetch-User': '?1',
 	'Upgrade-Insecure-Requests': '1',
 };
+
+// What gets the VP9 and AV1 sizes listed. The ordinary files are never taken
+// from this page: for some older videos it names a VP9 one in place of H.264.
+const BROWSER_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:146.0) Gecko/20100101 Firefox/146.0';
 
 // Enough of an MP4's beginning to hold its `moov` box when the file is laid out
 // for streaming, which Facebook's are: the track sizes and the codec are there.
@@ -228,6 +237,9 @@ export function videoFromPage(html, id) {
 		views: viewCount ?? (Number(video.play_count) || null),
 		width: Number(video.width) || null,
 		height: Number(video.height) || null,
+		manifest: typeof video.dash_manifest_xml_string === 'string' ? video.dash_manifest_xml_string : null,
+		silent: video.audio_availability === 'UNAVAILABLE',
+		spherical: video.is_spherical === true,
 		isLive: video.is_live_streaming === true || video.broadcast_status === 'LIVE',
 		sources: [
 			video.browser_native_hd_url ?? video.playable_url_quality_hd ?? video.hd_src ?? null,
@@ -302,25 +314,6 @@ export function titleFrom(found, html) {
 
 // --- Sizes ---------------------------------------------------------------------
 
-function boxes(buffer, start, end, visit) {
-	let offset = start;
-	while (offset + 8 <= end) {
-		let size = buffer.readUInt32BE(offset);
-		const type = buffer.toString('latin1', offset + 4, offset + 8);
-		let header = 8;
-		if (size === 1) {
-			if (offset + 16 > end) return;
-			size = Number(buffer.readBigUInt64BE(offset + 8));
-			header = 16;
-		} else if (size === 0) {
-			size = end - offset;
-		}
-		if (size < header) return;
-		visit(type, offset + header, Math.min(offset + size, end));
-		offset += size;
-	}
-}
-
 /**
  * The picture's size and codec, from the start of an MP4.
  *
@@ -333,7 +326,7 @@ export function mp4VideoInfo(buffer) {
 	const info = { width: null, height: null, codec: null };
 	const containers = new Set(['moov', 'trak', 'mdia', 'minf', 'stbl']);
 	const walk = (start, end) =>
-		boxes(buffer, start, end, (type, bodyStart, bodyEnd) => {
+		walkBoxes(buffer, start, end, (type, bodyStart, bodyEnd) => {
 			if (containers.has(type)) return walk(bodyStart, bodyEnd);
 			if (type === 'tkhd' && bodyEnd - bodyStart >= 84) {
 				const width = buffer.readUInt32BE(bodyEnd - 8) / 65536;
@@ -419,12 +412,134 @@ export function variantsFrom(sources, probes = [], aspect = null) {
 	return variants.sort((a, b) => (b.height ?? 0) - (a.height ?? 0) || rank(a) - rank(b));
 }
 
+/** The size of the picture, its codec, and for a fragmented file its length; the whole file's size as `bytes`. */
 async function probe(url) {
+	let bytes = null;
 	try {
-		return mp4VideoInfo(await getBytes(url, PROBE_BYTES, { headers: { 'User-Agent': 'Mozilla/5.0' }, timeout: 15_000 }));
+		const head = await getBytes(url, PROBE_BYTES, {
+			headers: { 'User-Agent': 'Mozilla/5.0' },
+			timeout: 15_000,
+			onResponse: (response) => {
+				bytes = Number(/\/(\d+)$/.exec(response.headers.get('content-range') ?? '')?.[1]) || null;
+			},
+		});
+		return { ...mp4VideoInfo(head), seconds: fragmentedHeader(head).seconds, bytes };
 	} catch {
 		return {};
 	}
+}
+
+// --- Larger sizes --------------------------------------------------------------
+
+/** The attributes and address of every `<Representation>` in a DASH manifest. */
+function representations(xml) {
+	return String(xml)
+		.split('<Representation ')
+		.slice(1)
+		.map((text) => {
+			const open = text.indexOf('>');
+			const attributes = {};
+			for (const [, name, value] of text.slice(0, Math.max(open, 0)).matchAll(/([A-Za-z]+)="([^"]*)"/g)) attributes[name] = value;
+			const from = text.indexOf('<BaseURL>');
+			const to = text.indexOf('</BaseURL>');
+			return { ...attributes, url: from !== -1 && to > from ? decodeEntities(text.slice(from + '<BaseURL>'.length, to).trim()) : null };
+		})
+		.filter(({ url }) => url);
+}
+
+/**
+ * The VP9 and AV1 sizes in a manifest that are taller than `above`, tallest
+ * first, each with the sound that goes with it.
+ *
+ * Named by the real size of the picture. Facebook's own labels are not that: an
+ * AV1 reel lists five "360p" to "720p" that are all 720x1280 at different
+ * bitrates. Of those only the best is kept. H.264 is left out: the only taller
+ * ones seen were the projections of a 360-degree video.
+ *
+ * A manifest with no sound is believed only when the page says that the video has
+ * none (`silent`); otherwise there is nothing to offer that would not come out
+ * mute. Exported for the tests.
+ */
+export function largerFromManifest(xml, { above = 0, silent = false } = {}) {
+	const listed = representations(xml);
+	const bitrate = ({ bandwidth }) => Number(bandwidth) || 0;
+	const byBitrate = (a, b) => bitrate(b) - bitrate(a);
+	// mp4a.40.42 is xHE-AAC, which hardly anything outside a phone plays.
+	const sounds = listed.filter(({ codecs }) => /^mp4a\.40\./.test(codecs ?? '')).sort(byBitrate);
+	const sound = sounds.find(({ codecs }) => codecs !== 'mp4a.40.42') ?? sounds[0] ?? null;
+	if (!sound && !silent) return [];
+
+	const variants = [];
+	for (const picture of listed.sort(byBitrate)) {
+		const code = /^(vp09|vp9|av01)/.exec(picture.codecs ?? '')?.[1];
+		const width = Number(picture.width);
+		const height = Number(picture.height);
+		const short = Math.min(width, height);
+		if (!code || !(short > above)) continue;
+		const codec = code === 'av01' ? 'av1' : 'vp9';
+		const name = `${short}p-${codec}`;
+		if (variants.some((variant) => variant.name === name)) continue;
+		variants.push({
+			name,
+			width: height > width ? null : width,
+			height: short,
+			codec,
+			frameRate: null,
+			bandwidth: bitrate(picture) + (sound ? bitrate(sound) : 0),
+			url: picture.url,
+			optIn: true,
+			sound: sound ? { url: sound.url } : null,
+		});
+	}
+	return variants.sort((a, b) => b.height - a.height);
+}
+
+const pathOf = (url) => {
+	try {
+		return new URL(url).pathname;
+	} catch {
+		return url;
+	}
+};
+
+/**
+ * The sizes above the ordinary ones, all of them `optIn`: VP9 or AV1, taken only
+ * when asked for by name. A second request for the page, so it is left to the
+ * caller to ask only when the answer can matter.
+ *
+ * Facebook serves some as a finished file with sound and some as two; of the
+ * same size the finished one is preferred, as it needs no joining.
+ */
+export async function moreQualities(media) {
+	const page = await getPage(webUrl(media), { headers: { ...PAGE_HEADERS, 'User-Agent': BROWSER_USER_AGENT } });
+	const found = videoFromPage(page.text, media.id);
+	// The page showed the video a moment ago, so this is a page to log in or the
+	// like, not a video without larger sizes.
+	if (!found) throw new UserFacingError('the page came without the video this time.');
+	// A 360-degree video is served as projections that only its own player unfolds.
+	if (found.spherical || !(media.durationSec > 0)) return [];
+
+	const above = Math.max(0, ...(media.variants ?? []).map(({ height }) => height ?? 0));
+	const known = new Set((media.variants ?? []).map(({ url }) => pathOf(url)));
+	const files = found.sources.filter((url) => !known.has(pathOf(url)));
+	const whole = variantsFrom(files, await Promise.all(files.map(probe)))
+		.filter(({ codec, height }) => (codec === 'vp9' || codec === 'av1') && height > above)
+		.map((variant) => ({ ...variant, optIn: true }));
+
+	const apart = largerFromManifest(found.manifest ?? '', { above, silent: found.silent }).filter(({ name }) => !whole.some((variant) => variant.name === name));
+	if (apart.length > 0) {
+		// The manifest gives the VP9 sizes their peak bitrate, more than twice the
+		// average. The size of the files is what the space check needs.
+		const sound = apart[0].sound ? await probe(apart[0].sound.url) : null;
+		const pictures = await Promise.all(apart.map(({ url }) => probe(url)));
+		apart.forEach((variant, i) => {
+			const { bytes, seconds } = pictures[i];
+			if (bytes && (!sound || sound.bytes)) variant.bandwidth = Math.round(((bytes + (sound?.bytes ?? 0)) * 8) / media.durationSec);
+			variant.seconds = seconds ?? null;
+			if (sound) variant.sound = { ...variant.sound, seconds: sound.seconds ?? null };
+		});
+	}
+	return [...whole, ...apart].sort((a, b) => b.height - a.height);
 }
 
 // --- The provider interface ----------------------------------------------------

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { describeVariant, estimateBytes, parseAttributes, parseMasterPlaylist, selectVariant } from '../src/hls.js';
+import { asksForMore, describeVariant, estimateBytes, optInInstead, parseAttributes, parseMasterPlaylist, selectVariant } from '../src/hls.js';
 
 const MASTER_URL = 'https://stream.example.com/ivs/v1/media/hls/master.m3u8';
 
@@ -206,4 +206,34 @@ test('selectVariant takes sound without a picture only when it is asked for by n
 	assert.equal(selectVariant(variants, 'audio_only').name, 'audio_only');
 	assert.throws(() => selectVariant(variants, '144p'), /not available/);
 	assert.equal(selectVariant([variants.at(-1)], 'worst').name, 'audio_only', 'when there is nothing else');
+});
+
+const WITH_OPT_IN = [
+	{ name: '720p', height: 720 },
+	{ name: '224p', height: 224 },
+	{ name: '1440p-av1', height: 1440, optIn: true },
+	{ name: '1080p-av1', height: 1080, optIn: true },
+];
+
+test('an opt-in variant is taken by its name and by nothing else', () => {
+	const pick = (quality) => selectVariant(WITH_OPT_IN, quality).name;
+	assert.equal(pick('1080p-av1'), '1080p-av1');
+	assert.equal(pick('1440P-AV1'), '1440p-av1');
+	for (const quality of ['best', undefined, '1080', '1080p', '1440', '2160', '720', '1080p-vp9']) assert.equal(pick(quality), '720p', String(quality));
+	assert.equal(pick('worst'), '224p');
+	assert.throws(() => pick('144'), (error) => /1440p-av1, 1080p-av1/.test(error.hint));
+});
+
+test('the opt-in variant someone meant', () => {
+	const meant = (quality) => optInInstead(WITH_OPT_IN, quality, selectVariant(WITH_OPT_IN, quality))?.name ?? null;
+	assert.equal(meant('1080'), '1080p-av1');
+	assert.equal(meant('1080p-vp9'), '1080p-av1');
+	assert.equal(meant('2160p'), '1440p-av1');
+	for (const quality of ['720', '900', 'best', undefined, '1080p-av1', '224']) assert.equal(meant(quality), null, String(quality));
+});
+
+test('more is asked for only when the ordinary variants do not answer', () => {
+	const ordinary = WITH_OPT_IN.slice(0, 2);
+	for (const quality of ['best', 'max', 'worst', '720', '720p', '224p', '480', '720p-vp9', null]) assert.equal(asksForMore(ordinary, quality), false, String(quality));
+	for (const quality of ['1080', '1080p', '1080p-vp9', 'vp9']) assert.equal(asksForMore(ordinary, quality), true, quality);
 });

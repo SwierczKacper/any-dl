@@ -508,7 +508,7 @@ async function withDownload(run, body = BIG) {
 		provider,
 		output: join(dir, OUTPUT),
 		files: () => readdirSync(dir).sort(),
-		inputs: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []),
+		inputs: () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').slice(0, -1).map((line) => JSON.parse(line)) : []),
 		said: () => messages.join(''),
 		start: ({ options = [], from = null, to = null, item = media, site: from_ = provider } = {}) =>
 			downloadMedia(item, from_, parseArgs(['x', '--yes', '--progress', 'none', '--dir', dir, ...options]), { from, to }),

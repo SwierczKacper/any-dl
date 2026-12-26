@@ -211,9 +211,10 @@ test('a batch with --progress json writes one item line per link on stdout', asy
 	const out = [];
 	const originalOut = process.stdout.write;
 	const originalErr = process.stderr.write;
-	process.stdout.write = (chunk) => {
-		out.push(String(chunk));
-		return true;
+	// Only what the run prints: the test runner reports over stdout as well.
+	process.stdout.write = function capture(chunk, ...rest) {
+		if (typeof chunk === 'string' && chunk.startsWith('{')) return out.push(chunk) > 0;
+		return originalOut.call(this, chunk, ...rest);
 	};
 	process.stderr.write = () => true;
 	try {

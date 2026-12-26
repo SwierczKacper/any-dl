@@ -105,7 +105,8 @@ async function withSite(run) {
 		length: SEGMENTS,
 		requests,
 		segmentRequests: () => requests.filter((url) => url.endsWith('.ts')).sort(),
-		ffmpegCalls: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []),
+		// Only finished lines: a test polls this while the stand-in may be writing one.
+		ffmpegCalls: () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').slice(0, -1).map((line) => JSON.parse(line)) : []),
 		files: () => readdirSync(dir).filter((name) => name !== 'ffmpeg-args.log').sort(),
 		hold(index) {
 			holds.add(index);

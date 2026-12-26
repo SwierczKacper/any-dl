@@ -220,8 +220,9 @@ export function nameOwnership(path, { key, provider, id }, deps = {}) {
 
 	if (exists(path)) byTags(path);
 
-	const stateFile = `${path}.part.state`;
-	if (exists(stateFile)) {
+	// The sound of some videos is a file of its own, and is fetched first.
+	for (const stateFile of [`${path}.part.state`, `${path}.sound.part.state`]) {
+		if (!exists(stateFile)) continue;
 		const state = readJson(stateFile);
 		if (typeof state?.item === 'string') byKey(state.item);
 	}

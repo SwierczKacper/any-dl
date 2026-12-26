@@ -308,6 +308,17 @@ test('claimName reads the owner off an unfinished download and off parts whose r
 	});
 });
 
+test('claimName reads the owner off a sound that was fetched before its picture', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'any-dl-sound-'));
+	try {
+		writeFileSync(join(dir, `${NAME}.sound.part.state`), JSON.stringify({ version: 2, offsets: [1], item: `twitch:vod:${TAGGED_ID}` }));
+		assert.equal(claim(dir, TAGGED_ID), NAME);
+		assert.equal(claim(dir, '555'), idName(NAME, '555'));
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test('claimName keeps an item on its id name once it has files there', () => {
 	withDir((dir) => {
 		// The second item's register under the id name; the first item's files

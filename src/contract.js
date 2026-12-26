@@ -45,11 +45,14 @@ function chaptersToJson(chapters) {
 }
 
 /** One item plus how to fetch it — what `--json` prints. */
-export function mediaToJson(media, provider, { selectedQuality, sourceUrl, availableQualities } = {}) {
+export function mediaToJson(media, provider, { selectedQuality, sourceUrl, soundUrl, availableQualities } = {}) {
 	return {
 		...describe(media, provider),
 		selectedQuality: selectedQuality ?? null,
 		sourceUrl: sourceUrl ?? null,
+		// Null when sourceUrl has the sound in it, which is nearly always. Where it
+		// does not, whoever fetches sourceUrl alone would get a silent video.
+		soundUrl: soundUrl ?? null,
 		availableQualities: availableQualities ?? [],
 		chapters: chaptersToJson(media.chapters),
 	};

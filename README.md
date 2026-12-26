@@ -156,6 +156,8 @@ This one:
   hashes that break other tools whenever Twitch changes its schema
 - **Saves Facebook videos and reels** from any form of their link, short and
   share links included, without an account or a browser
+- **Gets Facebook's 1080p and larger too**, when asked for: they are VP9 or AV1,
+  often with the sound in a file of its own, and are joined without re-encoding
 - **Names files the way you organise them** with `--output-template`, from
   the channel, date, title, id and quality, in folders of your choosing
 - **Never overwrites** an existing file
@@ -422,7 +424,7 @@ ones without a value can be joined (`-ly`).
 
 | Option | Description |
 | --- | --- |
-| `-q, --quality <q>` | `best`, `worst`, or an exact variant: `1080p60`, `720p60`, `720`, … Omit it to pick from a list |
+| `-q, --quality <q>` | `best`, `worst`, or an exact variant: `1080p60`, `720p60`, `720`, … Omit it to pick from a list. Facebook's sizes above 720p are taken only by their full name, such as `1080p-vp9` — see [Facebook](#facebook) |
 | `--qualities` | list what this VOD offers, with estimated sizes, then exit |
 | `-o, --output <file>` | output filename (default: `<channel> - <date> - <title>.mp4`); an absolute path is used as given, ignoring `--dir` and `ANY_DL_DIR` |
 | `--output-template <pattern>` | name the file from a pattern, where `/` makes folders: `"{channel}/{date} - {title}"`. Fields: `{channel}` `{date}` `{title}` `{id}` `{quality}` `{provider}` `{kind}` — see [Where files land](#where-files-land-and-what-theyre-called) |
@@ -851,9 +853,11 @@ any-dl https://www.facebook.com/reel/1104865445899822 --dir ~/Videos
 › 2026-12-22 19:53 · 00:00:10 · 129,281,011 views
 › File:    ~/Videos/WonderBurst - 2026-12-22 - 🌹✨ A ROSE THAT BLOOMS INTO 2027 🎆❤.mp4
 
-? Select quality (12.5 GB free) — ↑/↓ move, Enter select, q quit
-❯ 720p  2.56 Mbps     ~3.0 MB   (recommended)
-  360p  0.53 Mbps   ~644.7 KB
+? Select quality (11.8 GB free) — ↑/↓ move, Enter select, q quit
+❯ 720p       2.56 Mbps     ~3.0 MB   (recommended)
+  360p       0.53 Mbps   ~644.7 KB
+  1440p-av1  4.55 Mbps     ~5.4 MB   — AV1, not every player shows it
+  1080p-av1  4.22 Mbps     ~5.0 MB   — AV1, not every player shows it
 
 › Quality: 720p (2.56 Mbps)
 › Writing the MP4…
@@ -862,13 +866,23 @@ any-dl https://www.facebook.com/reel/1104865445899822 --dir ~/Videos
 
 What there is and what there is not:
 
-- **Up to 720p.** A Facebook video comes as two finished MP4 files, picture and
-  sound together — typically 720p and 360p, sometimes lower for an old upload.
-  Facebook also encodes larger sizes, up to the original, but only as VP9 or
-  AV1 picture without sound, which cannot become an H.264 MP4 without
-  re-encoding. A vertical reel is named by its shorter side, so a 720x1280 reel
-  is `720p`. In the rare case Facebook hands over a file that is not H.264, its
-  name says so (`480p-vp9`).
+- **Up to 720p in H.264**, the format every player opens. A Facebook video comes
+  as two finished MP4 files, picture and sound together — typically 720p and
+  360p, sometimes only a small one for an old upload. A vertical reel is named by
+  its shorter side, so a 720x1280 reel is `720p`. In the rare case Facebook hands
+  over a file that is not H.264, its name says so (`480p-vp9`).
+- **Larger sizes when you ask for them.** Where Facebook has a larger picture, it
+  is VP9 or AV1, and the name says which: `1080p-vp9`, `1440p-av1`. An MP4 can
+  hold both, and current browsers, VLC and most phones play them, but many TVs
+  and older players show no picture. So they stand at the end of the list, and
+  only the full name takes one: `--quality 1080p-vp9`. With `best`, no
+  `--quality` in a script, or a plain `--quality 1080` you get the H.264 file, and
+  the last of these says what else there is. For some old videos it matters most:
+  the H.264 file is 224p and the VP9 one 1080p. Many of these sizes have their
+  sound in a second file. Both are fetched, each resuming on its own, and joined
+  without re-encoding; such a size downloads whole only, without `--from`, `--to`
+  or `--split`. A size named in full that the video does not have is replaced by the
+  next smaller H.264 one, with a message saying so.
 - **Videos and reels of any length**, uploaded last week or years ago, two-hour
   documentaries included. A whole video is fetched in pieces and
   [resumes](#how-it-works) when interrupted, like a stream. `--from`, `--to`,
@@ -888,7 +902,8 @@ What there is and what there is not:
 - **`--json`** gives the post's first line as the title (a Facebook video rarely
   has a title of its own), the page or person as `channel`, the publication time,
   length and views (`0` where the page shows no count),
-  and `provider: "facebook"`, `kind: "vod"`.
+  and `provider: "facebook"`, `kind: "vod"`. A size whose sound is a file of its
+  own has that file's address in `soundUrl`.
 
 ### Choosing a quality
 
@@ -1086,13 +1101,14 @@ cheap enough to poll.
 any-dl <url> --json
 ```
 
-That adds four fields to the ones above:
+That adds five fields to the ones above:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `sourceUrl` | string | the stream to hand to a player or to ffmpeg: the variant's media playlist, or a clip's MP4 |
+| `soundUrl` | string or null | the sound, where `sourceUrl` is a picture without any (a Facebook size such as `1080p-vp9`); `null` when it is inside, which is nearly always |
 | `selectedQuality` | string | the variant `--quality` picks (`best` without it), e.g. `"1080p60"`; `"original"` for a clip served as one file |
-| `availableQualities` | array of strings | every variant on offer, best first; empty for a clip served as one file |
+| `availableQualities` | array of strings | every variant on offer, best first, then the ones only taken by name (Facebook's `1080p-vp9`); empty for a clip served as one file |
 | `chapters` | array of objects | what was played and when, as `{ "title", "startSec", "durationSec" }` |
 
 `chapters` is measured against the whole VOD. It is always an array, empty for
@@ -1282,7 +1298,11 @@ with a bare `Mozilla/5.0` user-agent and a browser's navigation headers: a full
 Chrome user-agent without them is sometimes answered with 400. The first 64 KB
 of each file are then read for its picture size and codec, which is how the
 qualities get their names. A short or share link is opened first and the id
-read off where it lands.
+read off where it lands. The page lists only what it thinks the browser can play,
+and to that bare user-agent it names H.264 alone. So when the larger sizes can
+matter — for the list, `--qualities`, `--json` or a `--quality` above what there
+is — the page is asked for once more as Firefox would, and the VP9 or AV1 sizes
+are read from it.
 
 **2. Ask each site for the stream.** In December 2026 Kick gave every VOD a new
 id and stopped putting the stream URL in its listings: the old endpoints now
@@ -1300,7 +1320,7 @@ fills in the date when the listing cannot be read. Twitch ids are plain numbers.
 CDN directly, on Twitch via a signed playback token. Either way it is parsed
 into variants (typically 1080p60 / 720p60 / 480p30 / 360p30 / 160p30), sorted by
 bitrate, and `--quality` selects one. Clips are plain MP4s and skip this step,
-as do Facebook videos, whose two files are the qualities.
+as do Facebook videos, whose files are the qualities.
 
 **4. Download.** A stream is not one file: it is a playlist of ten-second pieces.
 Those pieces are fetched here — several at once, written strictly in order — and
@@ -1358,6 +1378,14 @@ room for the video but not for it twice, ffmpeg reads it straight from its
 address instead; a message says so, because that download cannot be resumed. A
 `.part` file some other program left under the same name is not touched.
 
+A Facebook size with its sound apart is two such files, `.part` and
+`.sound.part`, each checked and resumed on its own. The sound comes first: it is
+small, and if it cannot be had there is no point in the rest. ffmpeg then copies
+both into the MP4, which is checked for a sound as long as the picture before the
+working files go, so a video never comes out mute without a word. ffmpeg 4.4 is
+enough for that; it misplaces the sound of such files by a tenth of a second, and
+the download works around it.
+
 **This needs roughly twice the final size while it runs**, since the pieces and
 the MP4 built from them are on disk together until the last moment. The picker
 and the space check both account for that, so a quality that would not survive
@@ -1414,6 +1442,7 @@ src/browser.js          Chrome detection + reading the Cloudflare-protected API
 src/hls.js              master playlist parsing and quality selection
 src/segments.js         media playlist parsing and range selection
 src/downloader.js       fetching segments, in order, with resume and retry
+src/join.js             picture and sound served as two files: lengths, ffmpeg 4.4
 src/single-file.js      fetching a video served as one MP4 in ranges, so it resumes
 src/live.js             --live: polling a live playlist, leaving adverts out, and
                         --from-start: following the site's own recording
@@ -1529,10 +1558,10 @@ Because that is what Twitch offers to a viewer who is not signed in. Anything
 above it is gated behind an account, and this tool deliberately uses none.
 
 **Why is 720p the highest Facebook quality?**
-Facebook's larger sizes exist only as VP9 or AV1 picture, sent separately from
-the sound. Copying them into an MP4 is possible, but not as H.264, which is what
-every player opens; turning them into H.264 means re-encoding, which this tool
-never does. The 720p file is the best one Facebook encodes in H.264.
+It is the best one Facebook encodes in H.264, which is what every player opens.
+The larger ones are VP9 or AV1, and turning those into H.264 means re-encoding,
+which this tool never does. If your player shows VP9 or AV1, take one by its name:
+`--qualities` lists them, `--quality 1080p-vp9` downloads it.
 
 **Can I download all of a Facebook page's videos?**
 No. Facebook shows a page's video list only to someone logged in, and this tool

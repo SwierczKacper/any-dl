@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildFfmetadata } from './chapters.js';
+import { hideFragmentIndex } from './join.js';
 import { formatStretch } from './stretch.js';
 import { formatDate } from './ui.js';
 import { UserFacingError } from './util.js';
@@ -140,7 +141,7 @@ function statOrNull(path) {
 }
 
 /** Exported so the argument construction — notably the --from/--to maths — is testable. */
-export function buildArgs({ url, output, from, to, faststart, metadata, chaptersFile = null }) {
+export function buildArgs({ url, sound = null, output, from, to, faststart, metadata, chaptersFile = null }) {
 	const args = ['-hide_banner', '-loglevel', 'error'];
 
 	// Long VODs are streamed over HTTP for hours; survive transient drops. These
@@ -162,15 +163,25 @@ export function buildArgs({ url, output, from, to, faststart, metadata, chapters
 	// Placed before -i so ffmpeg seeks instead of decoding through the skipped part.
 	if (from != null) args.push('-ss', String(from));
 
+	// Picture and sound in two files. ffmpeg would move each to begin at zero by
+	// itself, and sound begins a little before zero, with the encoder's warm-up:
+	// it would end up a tenth of a second late. -copyts keeps the times as they
+	// are. The streams are named so that a missing one is an error, not a silent
+	// video.
+	if (sound) args.push('-copyts');
+
 	args.push('-i', url);
+	if (sound) args.push('-i', sound);
 
 	// Chapters come in as a second input holding no streams, only an FFMETADATA
 	// document. Having no streams, it leaves ffmpeg's own choice of video and
 	// audio exactly as it was, and -map_chapters takes the chapters from it
-	// instead of from the source. It must come straight after the first input:
+	// instead of from the source. It must come straight after the other inputs:
 	// options apply to the file that follows them, and anything later in the
 	// list — -t in particular — would otherwise be read as belonging to it.
-	if (chaptersFile) args.push('-f', 'ffmetadata', '-i', chaptersFile, '-map_chapters', '1');
+	if (chaptersFile) args.push('-f', 'ffmetadata', '-i', chaptersFile, '-map_chapters', sound ? '2' : '1');
+
+	if (sound) args.push('-map', '0:v:0', '-map', '1:a:0');
 
 	if (to != null) args.push('-t', String(to - (from ?? 0)));
 
@@ -192,8 +203,11 @@ export function buildArgs({ url, output, from, to, faststart, metadata, chapters
  *
  * onProgress receives { seconds, bytes, speed, ratio } where ratio is null
  * when the total duration is unknown.
+ *
+ * `sound` is a second local file whose sound goes with the picture of `url`,
+ * local as well.
  */
-export async function download({ url, output, durationSec, from, to, faststart = false, metadata, chapters, onProgress }) {
+export async function download({ url, sound = null, output, durationSec, from, to, faststart = false, metadata, chapters, onProgress }) {
 	const ffmpegPath = requireFfmpeg();
 
 	// The chapters file lives in its own temporary folder rather than beside the
@@ -206,9 +220,12 @@ export async function download({ url, output, durationSec, from, to, faststart =
 		writeFileSync(chaptersFile, buildFfmetadata(chapters));
 	}
 
+	let restoreIndex = null;
 	try {
-		return await runFfmpeg({ ffmpegPath, url, output, durationSec, from, to, faststart, metadata, chaptersFile, onProgress });
+		if (sound) restoreIndex = hideFragmentIndex(sound);
+		return await runFfmpeg({ ffmpegPath, url, sound, output, durationSec, from, to, faststart, metadata, chaptersFile, onProgress });
 	} finally {
+		restoreIndex?.();
 		if (chaptersDir) rmSync(chaptersDir, { recursive: true, force: true });
 	}
 }
@@ -250,8 +267,8 @@ export function stopFfmpeg(child, platform = process.platform, graceMs = WINDOWS
 	return () => clearTimeout(timer);
 }
 
-function runFfmpeg({ ffmpegPath, url, output, durationSec, from, to, faststart, metadata, chaptersFile, onProgress }) {
-	const args = buildArgs({ url, output, from, to, faststart, metadata, chaptersFile });
+function runFfmpeg({ ffmpegPath, url, sound, output, durationSec, from, to, faststart, metadata, chaptersFile, onProgress }) {
+	const args = buildArgs({ url, sound, output, from, to, faststart, metadata, chaptersFile });
 
 	const expectedDuration =
 		to != null ? to - (from ?? 0) : durationSec != null ? durationSec - (from ?? 0) : null;

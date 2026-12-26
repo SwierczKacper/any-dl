@@ -1,10 +1,22 @@
 # Changelog
 
-## Unreleased
+## 4.18.0
 
 - **`--from` and `--to` take times with units**, `90m` or `1h2m3s`, besides
   `01:02:03`. `--length` and `--split` already took the first; the second form,
   which is how Twitch's links give a position, is new to them too.
+- **Facebook videos above 720p**, where Facebook has them. They are VP9 or AV1,
+  which an MP4 can hold but many TVs and older players do not show, so they are
+  marked in the list and taken only by their full name: `--quality 1080p-vp9`,
+  `--quality 1440p-av1`. `best`, the default and a plain `--quality 1080` keep
+  giving the H.264 file; the last one now says which larger size there is. Some
+  old videos whose only H.264 file is 224p have a 720p or 1080p one this way.
+  Many of these sizes come as picture and sound in two files: both are fetched,
+  each resumes on its own, and they are joined without re-encoding. A sound that
+  is missing or not as long as the picture is an error, never a silent video.
+  `--from`, `--to` and `--split` do not work with those.
+- **`--json` has a new field, `soundUrl`**: the address of the sound where
+  `sourceUrl` is a picture without any, `null` everywhere else.
 
 ## 4.17.0
 
