@@ -143,6 +143,15 @@ const MEDIA_FIELDS = `id title lengthSeconds publishedAt viewCount owner { login
 
 const TOKEN_PARAMS = `params: { platform: "web", playerBackend: "mediaplayer", playerType: "site" }`;
 
+/**
+ * For a live stream the token is asked for as Twitch's pop-out player does. An
+ * anonymous viewer of the channel page usually gets a preroll advert in place
+ * of the first half minute; one of the pop-out player was given none, on the
+ * same channels at the same time, with the same qualities. Adverts later on
+ * are still possible, and live.js leaves them out as before.
+ */
+const LIVE_TOKEN_PARAMS = TOKEN_PARAMS.replace('"site"', '"popout"');
+
 function normalizeVod(video, channelFallback) {
 	return {
 		kind: 'vod',
@@ -735,7 +744,7 @@ export async function getLive(channel) {
 				login
 				stream { id title createdAt viewersCount game { name } }
 			}
-			streamPlaybackAccessToken(channelName: $login, ${TOKEN_PARAMS}) { value signature }
+			streamPlaybackAccessToken(channelName: $login, ${LIVE_TOKEN_PARAMS}) { value signature }
 		}`,
 		{ login: channel }
 	);
@@ -746,4 +755,29 @@ export async function getLive(channel) {
 	if (!data.user.stream) return null;
 
 	return normalizeLive({ ...data.user, login: data.user.login || channel }, data.streamPlaybackAccessToken);
+}
+
+/**
+ * The VOD Twitch is writing of the broadcast `media` (from getLive), as a master
+ * playlist, or null when there is none to be had. For --live --from-start.
+ *
+ * `archiveVideo` appears within half a minute of going live, on channels that
+ * keep VODs at all. It plays like any VOD while it is still being written: a
+ * list from the first second on, ten seconds longer every ten seconds, with no
+ * adverts in it. A subscriber-only one is refused by usher with a 403 when the
+ * playlist is asked for, or by the token here.
+ */
+export async function getLiveArchive(media) {
+	const data = await gql(`query ($login: String!) { user(login: $login) { stream { id archiveVideo { id } } } }`, {
+		login: media.channel,
+	});
+	const stream = data.user?.stream;
+	if (!stream?.archiveVideo?.id || String(stream.id) !== String(media.id)) return null;
+
+	const id = stream.archiveVideo.id;
+	const { videoPlaybackAccessToken: token } = await gql(
+		`query ($id: ID!) { videoPlaybackAccessToken(id: $id, ${TOKEN_PARAMS}) { value signature } }`,
+		{ id }
+	);
+	return token ? masterUrlFor(id, token) : null;
 }

@@ -294,13 +294,30 @@ test('getLive returns null for an offline channel and a playlist for a live one'
 				streamPlaybackAccessToken: TOKEN,
 			},
 		}),
-		async () => {
+		async (calls) => {
 			const live = await twitch.getLive('somechannel');
+			// As "site" an anonymous viewer gets a preroll instead of the broadcast.
+			assert.match(gqlBody(calls[0]).query, /streamPlaybackAccessToken\([^)]*playerType: "popout"/);
 			assert.equal(live.kind, 'live');
 			assert.equal(live.id, '77');
 			assert.match(live.masterUrl, /^https:\/\/usher\.ttvnw\.net\/api\/channel\/hls\/somechannel\.m3u8\?/);
 		}
 	);
+});
+
+test('getLiveArchive finds the VOD Twitch is writing of the running broadcast', async () => {
+	const media = { kind: 'live', id: '77', channel: 'somechannel' };
+	const answers = (stream, token = TOKEN) => (call) =>
+		/archiveVideo/.test(JSON.stringify(call.body ?? call)) ? { data: { user: { stream } } } : { data: { videoPlaybackAccessToken: token } };
+
+	await withFetch(answers({ id: 77, archiveVideo: { id: '2968' } }), async (calls) => {
+		assert.match(await twitch.getLiveArchive(media), /^https:\/\/usher\.ttvnw\.net\/vod\/2968\.m3u8\?/);
+		assert.equal(calls.length, 2);
+	});
+	// No VODs kept, offline by now, or already on to another broadcast.
+	for (const stream of [{ id: 77, archiveVideo: null }, null, { id: 78, archiveVideo: { id: '2969' } }]) {
+		await withFetch(answers(stream), async () => assert.equal(await twitch.getLiveArchive(media), null));
+	}
 });
 
 // --- Kick ----------------------------------------------------------------------
@@ -473,4 +490,19 @@ test('with no browser to fall back on, the refusal is reported rather than a mis
 		() => Promise.reject(new TypeError('fetch failed')),
 		() => assert.rejects(kick.kickApi('/v2/channels/chan', without), /Could not reach kick\.com/)
 	);
+});
+
+test("getLiveArchive finds Kick's recording of the running broadcast through the video list", async () => {
+	const dvr = `${IVS}/hls/byte-range-multivariant.m3u8`;
+	const site = (videos, playback) => (call) => {
+		if (call.url.endsWith('/v2/channels/chan')) return { id: 42 };
+		if (call.url.endsWith('/channels/42/videos')) return { data: videos };
+		if (call.url.endsWith(`/stream/${KICK_ID}/playback`)) return { playback_url: playback };
+		return undefined;
+	};
+	const media = { kind: 'live', id: '145', channel: 'chan' };
+	const running = [{ id: 'older', is_live: false }, { id: KICK_ID, is_live: true }];
+	await withFetch(site(running, { dvr }), async () => assert.equal(await kick.getLiveArchive(media), dvr));
+	await withFetch(site(running, { dvr: '' }), async () => assert.equal(await kick.getLiveArchive(media), null));
+	await withFetch(site([{ id: 'older', is_live: false }], { dvr }), async () => assert.equal(await kick.getLiveArchive(media), null));
 });

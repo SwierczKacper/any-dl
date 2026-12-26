@@ -185,6 +185,14 @@ test('--live and --wait are off unless asked for, and --wait needs --live', () =
 	assert.throws(() => parseArgs(['x', '--wait']), /needs --live/);
 });
 
+test('--from-start is off unless asked for, and needs --live', () => {
+	assert.equal(parseArgs(['x', '--live']).fromStart, false);
+	const options = parseArgs(['x', '--live', '--from-start']);
+	assert.equal(options.fromStart, true);
+	assert.equal(options.from, null);
+	assert.throws(() => parseArgs(['x', '--from-start']), /needs --live/);
+});
+
 test('--connections takes a whole number from 1 to 16 and nothing else', () => {
 	assert.equal(parseArgs(['x', '--connections', '1']).connections, 1);
 	assert.equal(parseArgs(['x', '--connections=16']).connections, 16);

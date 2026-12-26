@@ -41,6 +41,7 @@ export const OPTIONS = [
 	{ name: '--batch', short: '-a', value: 'file', values: 'file', description: 'download every link in a file, one per line (- for stdin)' },
 	{ name: '--live', description: 'record what the channel is broadcasting right now' },
 	{ name: '--wait', description: 'with --live, wait for the channel to go live, then record' },
+	{ name: '--from-start', description: 'with --live, begin with the start of the broadcast instead of now' },
 	{ name: '--faststart', description: 'move the MP4 index to the front' },
 	{ name: '--connections', value: 'n', description: 'how many pieces to fetch at once, 1-16' },
 	{ name: '--split', value: 'size', values: ['auto', 'chapters'], description: 'save as several files: 2h, 10GB, auto, or chapters' },
@@ -132,6 +133,10 @@ Options
                         saved. Twitch adverts are left out
       --wait            with --live, check every minute until the channel goes
                         live, then record (best quality unless --quality)
+      --from-start      with --live, begin with the start of the broadcast: what
+                        was already shown is fetched first, then recording
+                        goes on. Uses the recording the site itself is making;
+                        when there is none, recording begins now and says so
       --faststart       move the MP4 index to the front (extra pass, slow on big files)
       --connections <n> how many pieces to fetch at once, 1-16 (default: 8)
                         an interrupted download resumes when you run it again
@@ -232,6 +237,7 @@ export function parseArgs(argv) {
 		// --live: record the channel's current broadcast. --wait: first wait for
 		// one to begin.
 		live: false,
+		fromStart: false,
 		wait: false,
 		faststart: false,
 		yes: false,
@@ -323,6 +329,7 @@ export function parseArgs(argv) {
 			case '--faststart': options.faststart = true; break;
 			case '--replan': options.replan = true; break;
 			case '--live': options.live = true; break;
+			case '--from-start': options.fromStart = true; break;
 			case '--wait': options.wait = true; break;
 			case '--yes': options.yes = true; break;
 			case '--json': options.json = true; break;
@@ -439,6 +446,12 @@ function oneOf(flag, value, allowed) {
 function checkLiveOptions(options) {
 	if (options.wait && !options.live) {
 		throw new UserFacingError('--wait waits for a channel to go live, so it needs --live.', 'Example: any-dl twitch somechannel --live --wait');
+	}
+	if (options.fromStart && !options.live) {
+		throw new UserFacingError(
+			'--from-start records a running broadcast from its beginning, so it needs --live.',
+			'Example: any-dl kick somechannel --live --from-start'
+		);
 	}
 	if (!options.live) return;
 

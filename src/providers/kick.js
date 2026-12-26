@@ -509,6 +509,27 @@ export async function getLive(channel) {
 }
 
 /**
+ * The recording Kick is making of the broadcast `media` (from getLive), as a
+ * master playlist, or null when there is none. For --live --from-start.
+ *
+ * The playback answer carries it as `dvr` while the broadcast runs: the same
+ * IVS recording that becomes the VOD, reaching back to a few seconds before the
+ * start time Kick shows. Its `byte-range-variant.m3u8` lists gain five
+ * two-second pieces every ten seconds and say `#EXT-X-ENDLIST` once it is over.
+ * The `playlist.m3u8` beside them would need no byte ranges, but moves only
+ * every thirty seconds and claims `#EXT-X-ENDLIST` the whole time, so its end
+ * cannot be told from its middle.
+ *
+ * Playback wants the broadcast's UUID, which the livestream answer lacks; the
+ * channel's video list has it, on the entry marked as live.
+ */
+export async function getLiveArchive(media) {
+	const running = (await listVods(await channelId(media.channel))).find((entry) => entry.id && entry.is_live);
+	if (!running) return null;
+	return (await requestPlayback(running.id, media.channel))?.playback_url?.dvr || null;
+}
+
+/**
  * Clips made since late 2026 come as a master playlist, which also lists
  * subtitle tracks; older ones as a single variant playlist. A master is read
  * into the same variants a Twitch clip has, so the picker and --quality work
