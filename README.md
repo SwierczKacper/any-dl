@@ -570,8 +570,9 @@ Each item goes through exactly the path a single download does, with the same
   file name is decided the same way every time — from channel, date and title,
   or from your `--output-template` — so running the same command again finds
   what the last run wrote and fetches only the rest. A `--split` download counts
-  as saved once its `.parts.json` says it is complete, even with the parts moved
-  away; without that file, a complete set of parts still counts (see below). A
+  as saved once its `.parts.json` says it is complete and covers what this run
+  asks for — a finished `--from` / `--to` range does not stand in for the whole
+  video — even with the parts moved away; without that file, a complete set of parts still counts (see below). A
   half-finished item is resumed, not skipped. A file is only taken for
   the item if nothing in it names a different one: a second VOD that merely has
   the same channel, date and title is downloaded as `… [<id>].mp4` instead of
@@ -1487,9 +1488,20 @@ finished parts away. **Keep that file** until everything is downloaded; delete
 the parts freely. Once the last part is written it stays behind, marked
 complete: running the same command again then says so instead of downloading
 the stream a second time, and a script can read it to tell a finished run from
-one that never started. Delete it to download everything again. (`--all` and
-`--batch` can do without it once every part is there — see
-[Downloading in bulk](#downloading-in-bulk).)
+one that never started. To download everything again, delete it together with
+the parts still beside it. (`--all` and `--batch` can do without the file once
+every part is there — see [Downloading in bulk](#downloading-in-bulk).)
+
+Parts already there are never written over. If the name is taken by another
+download of the same video — a different range, quality or choice of chapters,
+or parts whose `.parts.json` is gone — the new one is numbered from `… (2)`,
+with a `.parts.json` of its own, and says so. Run either command again and each
+finds its own parts:
+
+```
+› Parts:   saved as "moistcr1tikal - 2026-11-25 - Gta 6 (2) - part NN.mp4"; the plain name already has parts of another download of this video (range 00:00:00 → 00:01:00).
+› Splitting into 5 parts of about 00:00:25.
+```
 
 The parts are planned once, when the download starts, and a run that resumes it
 keeps that plan even if `--split` now says something else — `auto` in
@@ -1497,7 +1509,7 @@ particular works out to a different size whenever the free space has changed.
 It says so:
 
 ```
-› Kept the earlier plan of 4 x 00:00:30 (--split 20s now means 00:00:20); add --replan to re-cut the parts still to come, or delete /videos/t.parts.json to start over.
+› Kept the earlier plan of 4 x 00:00:30 (--split 20s now means 00:00:20); add --replan to re-cut the parts still to come, or delete /videos/t.parts.json and its parts to start over.
 › 4 parts of about 00:00:30, 2 already done.
 ```
 
@@ -1575,8 +1587,8 @@ any-dl https://www.twitch.tv/videos/2962393040 --split chapters --chapter exodus
 
 A game played twice in one stream matches twice, and each time becomes a part.
 Which games were kept is part of what the `.parts.json` register is keyed on, so
-running it again with other names makes a new plan rather than resuming one that
-leaves them out.
+running it again with other names makes a new plan, saved as `… (2)`, rather than
+resuming one that leaves them out.
 
 **Can I get just one game, without the rest?**
 Yes, with `--chapter` and part of the game's name, ignoring case. The range is

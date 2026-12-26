@@ -1,8 +1,8 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import { readMp4Tags } from './mp4tags.js';
-import { planParts, registryPath } from './parts.js';
+import { numberedRegisters, planParts, registerCovers, registryPath } from './parts.js';
 import { parseTimestamp, UserFacingError } from './util.js';
 
 /**
@@ -199,16 +199,31 @@ export const BULK_CLIP_TEMPLATE = '{channel} - {date} - {title} [{id}]';
 /**
  * Whether a download is already on disk, so a batch can pass it by.
  *
- * The finished file is the evidence for a single download. A --split download
- * is finished when its register says so: its parts are meant to be moved away
- * as they complete, so their absence proves nothing. A `.part` file is not a
- * finished download — that item is resumed, not skipped.
+ * The finished file is the evidence for a single download. A `.part` file is not
+ * a finished download — that item is resumed, not skipped.
  */
-export function alreadySaved(path, { split = false, exists = existsSync, readRegister = readJson } = {}) {
-	if (exists(path)) return true;
-	if (!split) return false;
-	const register = readRegister(registryPath(path));
-	return Boolean(register?.complete);
+export function alreadySaved(path, { exists = existsSync } = {}) {
+	return exists(path);
+}
+
+/**
+ * The same for a --split download, which is finished when its register says so:
+ * its parts are meant to be moved away as they complete, so their absence proves
+ * nothing. `wanted` is what this run asks for (see registerCovers); a register
+ * of another stretch of the video is no evidence for it.
+ *
+ * Resolves the name the parts are numbered from — `path`, or a " (2)" of it when
+ * another plan had the plain name (see claimPartsName) — or null.
+ */
+export function savedInParts(path, wanted) {
+	const dir = dirname(path);
+	const finished = numberedRegisters(dir, basename(path)).find(({ register }) => register?.complete && registerCovers(register, wanted));
+	return finished ? join(dir, finished.file) : null;
+}
+
+/** Whether a --split download holding what `wanted` asks for is still under way. */
+export function unfinishedInParts(path, wanted) {
+	return numberedRegisters(dirname(path), basename(path)).some(({ register }) => register && !register.complete && registerCovers(register, wanted));
 }
 
 /**

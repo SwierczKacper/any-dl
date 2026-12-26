@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
-import { dirname, extname, isAbsolute, join, relative, sep } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
+import { basename, dirname, extname, isAbsolute, join, relative, sep } from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
@@ -11,9 +11,11 @@ import {
 	mediaKey,
 	planClipListing,
 	readBatchList,
+	savedInParts,
 	selectChannelItems,
 	selectClips,
 	summarizeBatch,
+	unfinishedInParts,
 	wholeCopyByName,
 } from './batch.js';
 import { completionScript } from './completion.js';
@@ -29,7 +31,7 @@ import { timeRange } from './range.js';
 import { getSegments, selectSegmentRange } from './segments.js';
 import {
 	hasRoomFor,
-	loadRegistry,
+	claimPartsName,
 	chapterSplitMode,
 	isChapterSplit,
 	parseSplit,
@@ -68,6 +70,7 @@ import {
 	UserFacingError,
 } from './util.js';
 import { claimName, outputName, placeOutput, templateUses } from './naming.js';
+import { readMp4Tags } from './mp4tags.js';
 
 // Below this, ffmpeg wrote a container header and nothing else.
 const MINIMUM_USEFUL_SECONDS = 0.1;
@@ -707,8 +710,94 @@ function fileSize(path) {
  * Which parts are finished is read from the register, never from which files
  * are on disk, because moving the finished ones away is the entire point. The
  * register is the one file that must not be deleted along with them.
+ *
+ * The name asked for may hold another download already — another range, another
+ * quality, parts whose register is gone — and then this one is numbered from
+ * "<name> (2)" instead, see claimPartsName. Resolves `{ code, path }`, path being
+ * the name the parts were numbered from.
  */
-async function downloadInParts({ isStream = true, sourceUrl, outputDir, outputName, from, to, media, options, variant, provider, signal = null }) {
+async function downloadInParts({ outputDir, outputName: requested, from, to, media, options, variant, provider, ...rest }) {
+	const rangeTo = to ?? media.durationSec;
+	if (!rangeTo) {
+		throw new UserFacingError(
+			'--split needs to know how long the video is, and this one does not say.',
+			'Give the range yourself with --from and --to.'
+		);
+	}
+	const signature = registrySignature({
+		provider: provider.key,
+		id: media.id,
+		quality: variant?.name,
+		from: from ?? 0,
+		to: rangeTo,
+		mode: isChapterSplit(options.split) ? chapterSplitMode(options.chapters) : null,
+	});
+	const openEnd = reachesEnd(media, to);
+	const claim = () => claimPartsName({ dir: outputDir, file: requested, signature, openEnd });
+
+	let claimed = await claim();
+	let lock = null;
+	try {
+		// The caller holds the lock on the plain name, which keeps out every run
+		// asking for that name. A " (2)" can also be asked for by name, with
+		// --output, so it gets a lock of its own — and is looked at again once the
+		// lock is held, in case that other run has just been through.
+		while (claimed.file !== requested) {
+			lock = await acquireLock(join(outputDir, claimed.file));
+			const again = await claim();
+			const settled = again.file === claimed.file;
+			claimed = again;
+			if (settled) break;
+			await lock.release();
+			lock = null;
+		}
+
+		if (claimed.file !== requested) {
+			const stem = claimed.file.replace(/\.mp4$/i, '');
+			const why = claimed.why ? `the plain name already has ${claimed.why}` : 'that is where this download was started';
+			info(`Parts:   ${claimed.registry ? 'carrying on' : 'saved'} as "${stem} - part NN.mp4"; ${why}.`);
+		}
+		const code = await downloadPlan({
+			...rest,
+			outputDir,
+			outputName: claimed.file,
+			registry: claimed.registry,
+			signature,
+			from,
+			rangeTo,
+			media,
+			options,
+			variant,
+			provider,
+		});
+		return { code, path: join(outputDir, claimed.file) };
+	} finally {
+		await lock?.release();
+	}
+}
+
+/** Whether a run that stops at `to` goes to the end of the item. */
+function reachesEnd(media, to) {
+	return to == null || (media.durationSec > 0 && to >= media.durationSec);
+}
+
+/**
+ * Get a finished file out of the way of a part about to be written.
+ *
+ * The register says this part is still to come, so whatever has its name is not
+ * it: a part of a plan that an earlier version replaced, or a video of its own
+ * whose title ends in "- part 02". A file ffmpeg was cut off writing has no
+ * index and cannot be played; that one is simply written over.
+ */
+function keepExistingFile(path) {
+	if (!existsSync(path) || !readMp4Tags(path)) return;
+	const kept = uniquePath(dirname(path), basename(path));
+	renameSync(path, kept);
+	warn(`A finished file was already named ${basename(path)}; it is kept as ${basename(kept)}.`);
+}
+
+/** The downloading itself, once it is settled which name the parts go under. */
+async function downloadPlan({ isStream = true, sourceUrl, outputDir, outputName, registry, signature, from, rangeTo, media, options, variant, provider, signal = null }) {
 	const byChapter = isChapterSplit(options.split);
 	const bytesPerSecond = variant?.bandwidth ? variant.bandwidth / 8 : null;
 	// Worked out only when a plan by time is actually made or checked: a resumed
@@ -723,29 +812,12 @@ async function downloadInParts({ isStream = true, sourceUrl, outputDir, outputNa
 	};
 
 	const rangeFrom = from ?? 0;
-	const rangeTo = to ?? media.durationSec;
-	if (!rangeTo) {
-		throw new UserFacingError(
-			'--split needs to know how long the video is, and this one does not say.',
-			'Give the range yourself with --from and --to.'
-		);
-	}
-
 	const registryFile = registryPath(join(outputDir, outputName));
-	const signature = registrySignature({
-		provider: provider.key,
-		id: media.id,
-		quality: variant?.name,
-		from: rangeFrom,
-		to: rangeTo,
-		mode: byChapter ? chapterSplitMode(options.chapters) : null,
-	});
 
 	// Which item the register belongs to, so a second item that happens to have
 	// the same name never takes it over (see claimName). Added to a register
 	// written before the field existed the next time it is saved.
 	const item = mediaKey(provider, media);
-	let registry = await loadRegistry(registryFile, signature);
 	if (registry && item && !registry.item) registry.item = item;
 	if (!registry) {
 		const splitSeconds = byChapter ? null : parseRequested();
@@ -808,7 +880,7 @@ async function downloadInParts({ isStream = true, sourceUrl, outputDir, outputNa
 	// tool can tell "finished" from "never started".
 	if (registryComplete(registry)) {
 		success(`All ${total} parts were already saved.`);
-		info(`To download them again, delete ${registryFile} and run the same command.`);
+		info(`To download them again, delete ${registryFile} and any of its parts still beside it, then run the same command.`);
 		return 0;
 	}
 
@@ -849,6 +921,7 @@ async function downloadInParts({ isStream = true, sourceUrl, outputDir, outputNa
 		// parts exactly as the first run planned them.
 		const name = registryPartFilename(outputName, registry, part);
 		const partPath = join(outputDir, name);
+		keepExistingFile(partPath);
 
 		const game = part.title ? `   ${part.title}` : '';
 		info(`${c.bold(`Part ${part.index}/${total}`)}   ${formatDuration(part.from)} → ${formatDuration(part.to)}${game}`);
@@ -959,6 +1032,9 @@ export async function run(argv) {
  * Exported so the interrupt test can drive it with a stand-in provider.
  */
 export async function downloadMedia(chosen, provider, options, { from, to, batch = null }) {
+	// What is already saved is judged against the stretch this run asks for.
+	if (batch) batch = { ...batch, from, to };
+
 	// Found, so the channel exists: Tab can offer it next time.
 	rememberChannel(provider.key, chosen.channel);
 
@@ -967,7 +1043,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	// A name with {quality} in it has to wait for the playlist.
 	if (batch && !templateUses(options.outputTemplate, 'quality')) {
 		const existing = savedPath(chosen, provider, options, null, batch);
-		if (existing) return skipped(existing, chosen, options);
+		if (existing) return skipped(existing, chosen);
 	}
 
 	// A listing entry may not carry a stream URL: on some sites getting one means
@@ -1049,7 +1125,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	// title edited since, say), so the check is made again with what was fetched.
 	if (batch && requestedName) {
 		const existing = savedPath(media, provider, options, null, batch);
-		if (existing) return skipped(existing, media, options);
+		if (existing) return skipped(existing, media);
 	}
 
 	let outputPath = requestedName ? uniquePath(outputDir, requestedName) : null;
@@ -1111,7 +1187,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 		requestedName = nameFor(variant);
 		if (batch) {
 			const existing = savedPath(media, provider, options, variant, batch);
-			if (existing) return skipped(existing, media, options);
+			if (existing) return skipped(existing, media);
 		}
 		outputPath = uniquePath(outputDir, requestedName);
 		info(`File:    ${outputPath}`);
@@ -1119,7 +1195,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 		// --split by size is a length only once the bitrate is known, so parts
 		// without their register can be recognised here at the earliest.
 		const existing = savedParts(media, provider, options, variant, batch);
-		if (existing) return skipped(existing, media, options);
+		if (existing) return skipped(existing, media);
 	}
 
 	// Catches the case the picker cannot: an explicit --quality, or a clip whose
@@ -1187,7 +1263,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 		// A stream, or a whole video served as one file (Facebook), which ffmpeg
 		// cuts by seeking in it. A clip is never split, as before.
 		if (options.split && (isStream || media.kind === 'vod')) {
-			const code = await downloadInParts({
+			const { code, path } = await downloadInParts({
 				isStream,
 				sourceUrl,
 				outputDir: placed.dir,
@@ -1201,7 +1277,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 				signal: interrupt.signal,
 			});
 			const status = code === 0 ? 'saved' : code === 75 ? 'no-space' : 'stopped';
-			return done(code, status, placed.path, media);
+			return done(code, status, path, media);
 		}
 
 		const result = await fetchRange({
@@ -1247,7 +1323,7 @@ function done(code, status, file, media) {
 	return { code, status, file, id: media?.id ?? null };
 }
 
-function skipped({ path, by, parts = null }, media, options) {
+function skipped({ path, by, parts = null, register = null }, media) {
 	if (parts) {
 		const count = parts.length === 1 ? '1 part' : `${parts.length} parts`;
 		info(`Already saved in ${count} in ${dirname(parts[0])} (recognised by the links in their metadata)`);
@@ -1255,7 +1331,7 @@ function skipped({ path, by, parts = null }, media, options) {
 	}
 	// A finished --split download is known by its register, the parts having
 	// perhaps been moved away, so that is the file worth naming.
-	if (options.split && !existsSync(path)) info(`Already saved in parts, as recorded in ${registryPath(path)}`);
+	if (register) info(`Already saved in parts, as recorded in ${register}`);
 	else if (by === 'id') info(`Already saved as ${path} (recognised by the link in its metadata)`);
 	else info(`Already saved: ${path}`);
 	return { ...done(0, 'skipped', path, media), skippedBy: by };
@@ -1304,11 +1380,15 @@ function nameOf(media, provider, options, variant) {
 function savedPath(media, provider, options, variant, batch = null) {
 	const { path, dir } = placeOutput(outputDirFor(media, options), nameOf(media, provider, options, variant));
 	const key = mediaKey(provider, media);
-	if (alreadySaved(path, { split: Boolean(options.split) })) {
-		// The index is there exactly when this run wants whole items, which is
+	if (alreadySaved(path)) {
+		// An index is there exactly when this run wants whole items, which is
 		// when a --from/--to cut saved under the same name must not pass for one.
-		const file = batch?.idIndex ? wholeCopyByName(path, key, media.durationSec ?? null, { providers: PROVIDERS }) : path;
+		const file = batch?.idIndex || batch?.partIndex ? wholeCopyByName(path, key, media.durationSec ?? null, { providers: PROVIDERS }) : path;
 		if (file) return { path: file, by: 'name' };
+	}
+	if (options.split) {
+		const base = savedInParts(path, wantedRange(media, provider, batch));
+		if (base) return { path: base, by: 'name', register: registryPath(base) };
 	}
 
 	if (batch?.partIndex) return savedParts(media, provider, options, variant, batch);
@@ -1330,7 +1410,7 @@ function savedParts(media, provider, options, variant, batch) {
 	if (!key || !(media.durationSec > 0)) return null;
 	const { path, dir } = placeOutput(outputDirFor(media, options), nameOf(media, provider, options, variant));
 	// An unfinished register is resumed, whatever else is lying around.
-	if (existsSync(registryPath(path))) return null;
+	if (unfinishedInParts(path, wantedRange(media, provider, batch))) return null;
 
 	let plan = null;
 	if (isChapterSplit(options.split)) {
@@ -1350,6 +1430,12 @@ function savedParts(media, provider, options, variant, batch) {
 	const { root, depth } = searchRoot(options, dir);
 	const set = batch.partIndex.findParts(root, depth, key, { plan, durationSec: media.durationSec });
 	return set ? { path: set.base, by: 'id', parts: set.files } : null;
+}
+
+/** What a batch asks for of one item, as registerCovers takes it. */
+function wantedRange(media, provider, batch) {
+	const openEnd = reachesEnd(media, batch?.to ?? null);
+	return { provider: provider.key, id: media.id, from: batch?.from ?? 0, to: openEnd ? media.durationSec : batch.to, openEnd };
 }
 
 /** Where a batch looks for files by their tags, and how many folders down. */

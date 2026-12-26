@@ -1,4 +1,6 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import { readFile, rename, writeFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { chaptersInRange, keepChapterParts } from './chapters.js';
 import { formatDuration } from './ui.js';
@@ -233,6 +235,160 @@ export function registrySignature({ provider, id, quality, from, to, mode = null
 	return fields.join(':');
 }
 
+// How far the end of a video may move between two looks at it: listings round,
+// and one shot at a "whole video" must not become another for a second's sake.
+const END_TOLERANCE_SECONDS = 2;
+
+/**
+ * The fields of a signature, or null for something that is not one. Ids and
+ * quality names hold no colon; the names given to --chapter may.
+ */
+export function parseSignature(signature) {
+	const match = /^([^:]+):([^:]+):([^:]*):(\d+):(\d+)(?::(chapters(?:=.*)?))?$/s.exec(String(signature ?? ''));
+	if (!match) return null;
+	const [, provider, id, quality, from, to, mode = null] = match;
+	return { provider, id, quality, from: Number(from), to: Number(to), mode };
+}
+
+/**
+ * Whether two signatures are the same download: equal, or for a run up to the
+ * end of the video (`openEnd`) equal but for an end that moved by a second or
+ * two.
+ */
+function sameDownload(signature, wanted, openEnd) {
+	if (signature === wanted) return true;
+	const a = parseSignature(signature);
+	const b = parseSignature(wanted);
+	if (!openEnd || !a || !b) return false;
+	const same = ['provider', 'id', 'quality', 'from', 'mode'].every((field) => a[field] === b[field]);
+	return same && Math.abs(a.to - b.to) <= END_TOLERANCE_SECONDS;
+}
+
+/**
+ * Whether what a register describes includes everything between `from` and
+ * `to` of this item, whatever the quality and wherever it was cut. One that
+ * kept only the games named with --chapter never does. `openEnd` as above; with no
+ * `to` at all the length is unknown and only the start can be compared.
+ */
+export function registerCovers(register, { provider, id, from, to, openEnd = false }) {
+	const has = parseSignature(register?.signature);
+	if (!has || has.provider !== provider || has.id !== String(id)) return false;
+	if (has.mode?.startsWith('chapters=')) return false;
+	if (has.from > Math.round(from ?? 0)) return false;
+	return to == null || has.to >= Math.round(to) - (openEnd ? END_TOLERANCE_SECONDS : 0);
+}
+
+/** "<stem>.mp4", "<stem> (2).mp4", … — the names one download's parts may be numbered from. */
+function numberedName(file, n) {
+	const ext = /\.mp4$/i.exec(file)?.[0] ?? '';
+	return n === 1 ? file : `${file.slice(0, file.length - ext.length)} (${n})${ext}`;
+}
+
+// macOS and Windows take "A.mp4" and "a.mp4" for one file, and macOS two ways
+// of writing one accented letter as well.
+const comparable = (name) => {
+	const text = name.normalize('NFC');
+	return process.platform === 'win32' || process.platform === 'darwin' ? text.toLowerCase() : text;
+};
+
+/**
+ * The registers under a name and its numbered variants, lowest number first:
+ * `[{ n, file, register }]`, `file` being the name the parts are numbered from
+ * and `register` null when it cannot be read.
+ */
+export function numberedRegisters(dir, file, { entries = listNames(dir), read = readJsonSync } = {}) {
+	const stem = comparable(file.replace(/\.mp4$/i, ''));
+	const found = [];
+	for (const entry of entries) {
+		const name = comparable(entry);
+		if (!name.startsWith(stem)) continue;
+		const match = /^(?: \(([2-9]|[1-9]\d+)\))?\.parts\.json$/.exec(name.slice(stem.length));
+		if (!match) continue;
+		const n = Number(match[1] ?? 1);
+		found.push({ n, file: numberedName(file, n), register: read(join(dir, entry)) });
+	}
+	return found.sort((a, b) => a.n - b.n);
+}
+
+/** Whether any file is named like a part of `file`, finished or not. */
+function hasPartFiles(file, entries) {
+	const prefix = comparable(`${file.replace(/\.mp4$/i, '')} - part `);
+	return entries.some((entry) => {
+		const name = comparable(entry);
+		return name.startsWith(prefix) && /^\d{2,}(?: - .*)?\.mp4(?:\.part(?:\.state)?)?$/i.test(name.slice(prefix.length));
+	});
+}
+
+/**
+ * Which name a --split download's parts are numbered from.
+ *
+ * `file` itself, unless something that is not this download is there already:
+ * another plan's register (a different range, quality or choice of chapters),
+ * or parts whose register is gone. Starting from "part 01" then would write
+ * over them, so the download moves on to "<name> (2)", "(3)" and so on.
+ *
+ * A register of this very download always wins, whatever its number, so a
+ * resumed run finds its own. Only then is a free name taken: one with no
+ * register, not even an unreadable one, and no file named like its parts.
+ *
+ * Resolves `{ file, registry, why }`: registry is null for a new plan, and why
+ * says what is under the plain name when another had to be used.
+ */
+export async function claimPartsName({ dir, file, signature, openEnd = false }) {
+	const entries = listNames(dir);
+	const registers = numberedRegisters(dir, file, { entries });
+	const first = registers.find((entry) => entry.n === 1);
+	const whyNot = () => {
+		if (first) return describeRegister(first.register, signature);
+		return hasPartFiles(file, entries) ? 'parts without their .parts.json' : null;
+	};
+
+	for (const entry of registers) {
+		if (!sameDownload(entry.register?.signature, signature, openEnd)) continue;
+		const registry = await loadRegistry(registryPath(join(dir, entry.file)), entry.register.signature);
+		if (registry) return { file: entry.file, registry, why: entry.n === 1 ? null : whyNot() };
+	}
+
+	const taken = new Set(registers.map((entry) => entry.n));
+	let n = 1;
+	while (taken.has(n) || hasPartFiles(numberedName(file, n), entries)) n += 1;
+	return { file: numberedName(file, n), registry: null, why: n === 1 ? null : whyNot() };
+}
+
+/** What sets the download a register describes apart from the one wanted. */
+function describeRegister(register, wanted) {
+	const has = parseSignature(register?.signature);
+	const wants = parseSignature(wanted);
+	if (!has || !wants) return 'a .parts.json that cannot be read';
+	if (has.provider !== wants.provider || has.id !== wants.id) return 'parts of another video';
+	const differs = [];
+	if (has.from !== wants.from || has.to !== wants.to) differs.push(`range ${formatDuration(has.from)} → ${formatDuration(has.to)}`);
+	if (has.quality !== wants.quality) differs.push(`quality ${has.quality}`);
+	if (has.mode !== wants.mode) {
+		differs.push(has.mode == null ? 'cut by time' : has.mode === 'chapters' ? 'cut by chapter' : `only the chapters ${has.mode.slice('chapters='.length).split('|').join(', ')}`);
+	}
+	return differs.length > 0 ? `parts of another download of this video (${differs.join(', ')})` : 'a .parts.json that cannot be read';
+}
+
+function listNames(dir) {
+	try {
+		return readdirSync(dir);
+	} catch (error) {
+		// No folder yet holds no parts. One that cannot be listed might, and
+		// guessing that it does not is how they would be written over.
+		if (error.code === 'ENOENT') return [];
+		throw error;
+	}
+}
+
+function readJsonSync(path) {
+	try {
+		return JSON.parse(readFileSync(path, 'utf8'));
+	} catch {
+		return null;
+	}
+}
+
 export function registryPath(outputPath) {
 	return `${outputPath.replace(/\.mp4$/i, '')}.parts.json`;
 }
@@ -241,7 +397,7 @@ export function registryPath(outputPath) {
  * Read the register, if it describes this same download.
  *
  * A mismatch is not an error: it means the register belongs to a different
- * quality or range, and a fresh plan replaces it.
+ * quality or range, and this download goes under another name (claimPartsName).
  */
 function wellFormedPart(part) {
 	return (
@@ -491,7 +647,7 @@ export function keptPlanNotice({ registry, requestedSeconds, split, registryFile
 
 	const total = registry.parts.length;
 	const now = requestedSeconds != null ? ` (--split ${split} now means ${formatDuration(requestedSeconds)})` : '';
-	return `Kept the earlier plan of ${total} x ${formatDuration(partLength(registry, registry.parts))}${now}; add --replan to re-cut the parts still to come, or delete ${registryFile} to start over.`;
+	return `Kept the earlier plan of ${total} x ${formatDuration(partLength(registry, registry.parts))}${now}; add --replan to re-cut the parts still to come, or delete ${registryFile} and its parts to start over.`;
 }
 
 /** What a re-plan did, in one line. */

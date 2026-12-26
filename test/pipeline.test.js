@@ -603,3 +603,159 @@ test('a second VOD with the same name leaves the first one\'s unfinished downloa
 		assert.deepEqual(site.files(), [`${SAME_NAME} [v2].mp4`, OUTPUT]);
 	});
 });
+
+// --- --split never touches what another plan saved --------------------------------
+
+const STEM = 'tester - 2026-12-01 - Pipeline';
+
+/** Every file but the lock and the log, with its content. */
+const snapshot = (site) => Object.fromEntries(site.files().map((name) => [name, readFileSync(join(site.dir, name), 'utf8')]));
+
+function assertKept(site, before) {
+	const now = snapshot(site);
+	for (const [name, content] of Object.entries(before)) assert.equal(now[name], content, `${name} was changed`);
+}
+
+test('--split of another range, quality or a lost register goes to "(2)" and leaves the rest alone', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const split = (range, ...extra) => downloadMedia(vod(site.base), provider, site.options('--split', '20s', ...extra), range);
+		const whole = { from: null, to: null };
+
+		assert.equal((await split({ from: 0, to: 40 })).file, join(site.dir, `${STEM}.mp4`));
+		const first = snapshot(site);
+
+		const second = await split(whole);
+		assert.equal(second.code, 0);
+		assert.equal(second.file, join(site.dir, `${STEM} (2).mp4`));
+		assertKept(site, first);
+		const register = readJsonFile(join(site.dir, `${STEM} (2).parts.json`));
+		assert.ok(register.complete);
+		assert.deepEqual(register.parts.map((part) => part.file), [1, 2, 3].map((n) => `${STEM} (2) - part 0${n}.mp4`));
+
+		const third = await split({ from: 20, to: 60 });
+		assert.equal(third.file, join(site.dir, `${STEM} (3).mp4`));
+
+		// Each of them, repeated, is found finished where it is.
+		const all = snapshot(site);
+		site.requests.length = 0;
+		assert.equal((await split({ from: 0, to: 40 })).file, join(site.dir, `${STEM}.mp4`));
+		assert.equal((await split(whole)).file, second.file);
+		assert.equal((await split({ from: 20, to: 60 })).file, third.file);
+		assert.deepEqual(site.segmentRequests(), []);
+		assert.deepEqual(snapshot(site), all);
+
+		// The register of the first one is lost: its parts stay as they are.
+		rmSync(join(site.dir, `${STEM}.parts.json`));
+		const before = snapshot(site);
+		assert.equal((await split({ from: 0, to: 40 })).file, join(site.dir, `${STEM} (4).mp4`));
+		assertKept(site, before);
+	});
+});
+
+test('an interrupted --split under "(2)" resumes there', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const options = site.options('--split', '20s');
+		assert.equal((await downloadMedia(vod(site.base), provider, options, { from: 0, to: 40 })).code, 0);
+		const first = snapshot(site);
+
+		const stopped = await stopAtSegment(site, vod(site.base), options, 3);
+		assert.equal(stopped.code, 130);
+		assert.equal(stopped.file, join(site.dir, `${STEM} (2).mp4`));
+		assert.ok(existsSync(join(site.dir, `${STEM} (2) - part 02.mp4.part`)));
+
+		site.requests.length = 0;
+		// A re-cut of the rest follows the same register.
+		const resumed = await downloadMedia(vod(site.base), provider, site.options('--split', '10s', '--replan'), { from: null, to: null });
+		assert.equal(resumed.file, stopped.file);
+		assert.ok(!site.segmentRequests().includes('/0.ts'), 'part 1 is not fetched again');
+		const register = readJsonFile(join(site.dir, `${STEM} (2).parts.json`));
+		assert.ok(register.complete);
+		assert.equal(register.replans.length, 1);
+		assertKept(site, first);
+		assert.ok(!site.files().some((name) => name.endsWith('.lock')));
+	});
+});
+
+test('a "(2)" that another run is writing to under --output is left to it', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const options = site.options('--split', '20s', '-o', 'x');
+		assert.equal((await downloadMedia(vod(site.base), provider, options, { from: 0, to: 40 })).code, 0);
+		const before = snapshot(site);
+		const { acquireLock } = await import('../src/lock.js');
+		const lock = await acquireLock(join(site.dir, 'x (2).mp4'));
+		try {
+			await assert.rejects(downloadMedia(vod(site.base), provider, options, { from: null, to: null }), /Another download is already writing/);
+			assertKept(site, before);
+			assert.ok(!existsSync(join(site.dir, 'x (2).parts.json')));
+			assert.ok(!existsSync(join(site.dir, 'x.mp4.lock')), 'its own lock is given back');
+		} finally {
+			await lock.release();
+		}
+		assert.equal((await downloadMedia(vod(site.base), provider, options, { from: null, to: null })).file, join(site.dir, 'x (2).mp4'));
+	});
+});
+
+test('"(2)" works inside template folders and beside a video whose own title ends in "- part 02"', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const options = site.options('--split', '20s', '--channel-dir', '--output-template', '{date}/{title}');
+		const folder = join(site.dir, 'tester', '2026-12-01');
+		assert.equal((await downloadMedia(vod(site.base), provider, options, { from: 0, to: 20 })).file, join(folder, 'Pipeline.mp4'));
+		assert.equal((await downloadMedia(vod(site.base), provider, options, { from: null, to: null })).file, join(folder, 'Pipeline (2).mp4'));
+		assert.ok(existsSync(join(folder, 'Pipeline (2) - part 03.mp4')));
+
+		// Another video, saved whole, has exactly the name of a part of this one.
+		const other = { ...vod(site.base), id: 'v9', title: 'Series - part 02' };
+		const single = await downloadMedia(other, provider, site.options(), { from: null, to: null });
+		const content = readFileSync(single.file, 'utf8');
+		const series = await downloadMedia({ ...vod(site.base), title: 'Series' }, provider, site.options('--split', '20s'), { from: null, to: null });
+		assert.equal(series.file, join(site.dir, 'tester - 2026-12-01 - Series (2).mp4'));
+		assert.equal(readFileSync(single.file, 'utf8'), content);
+	});
+});
+
+test('a finished file under the name of a part still to come is moved aside, not written over', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const options = site.options('--split', '20s');
+		assert.equal((await stopAtSegment(site, vod(site.base), options, 3)).code, 130);
+		// What 4.13.0 left when it replaced another plan's register: that plan's parts.
+		const playable = readFileSync(fileURLToPath(new URL('../scripts/fixtures/mp4/faststart.mp4', import.meta.url)));
+		writeFileSync(join(site.dir, `${STEM} - part 03.mp4`), playable);
+
+		const resumed = await downloadMedia(vod(site.base), provider, options, { from: null, to: null });
+		assert.equal(resumed.file, join(site.dir, `${STEM}.mp4`), 'an unfinished download keeps its name');
+		assert.deepEqual(readFileSync(join(site.dir, `${STEM} - part 03 (2).mp4`)), playable);
+		assert.equal(readFileSync(join(site.dir, `${STEM} - part 03.mp4`)).length, 128);
+	});
+});
+
+test('a --split batch skips a finished register only when it covers what is asked for', { skip: SKIP }, async () => {
+	await withSite(async (site) => {
+		const options = site.options('--split', '20s');
+		const batch = { index: 1, shouldStop: () => false, idIndex: null, partIndex: null };
+		const run = (range, media = vod(site.base)) => downloadMedia(media, provider, options, { ...range, batch });
+		const whole = { from: null, to: null };
+
+		assert.equal((await run({ from: 0, to: 40 })).status, 'saved');
+		assert.equal((await run({ from: 0, to: 40 })).status, 'skipped');
+		assert.equal((await run({ from: 10, to: 30 })).status, 'skipped', 'inside what is saved');
+
+		const second = await run(whole);
+		assert.equal(second.status, 'saved', 'the range is not the whole');
+		site.requests.length = 0;
+		for (const durationSec of [60, 61, 62, 58]) {
+			const again = await run(whole, { ...vod(site.base), durationSec });
+			assert.equal(again.status, 'skipped', `listed as ${durationSec} s`);
+			assert.equal(again.skippedBy, 'name');
+			assert.equal(again.file, join(site.dir, `${STEM} (2).mp4`));
+		}
+		assert.deepEqual(site.requests, []);
+
+		// A register from before the item was recorded, its parts moved away.
+		const file = join(site.dir, `${STEM} (2).parts.json`);
+		const { item, ...old } = readJsonFile(file);
+		assert.equal(item, 'test:vod:v1');
+		writeFileSync(file, JSON.stringify(old));
+		for (const n of [1, 2, 3]) rmSync(join(site.dir, `${STEM} (2) - part 0${n}.mp4`));
+		assert.equal((await run(whole)).status, 'skipped');
+	});
+});

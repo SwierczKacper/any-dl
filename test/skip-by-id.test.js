@@ -663,3 +663,20 @@ test(
 		}
 	})
 );
+
+test(
+	'a --split batch does not take a cut under the default name for the whole VOD',
+	quietly(async () => {
+		const dir = tempDir();
+		try {
+			copyFileSync(fixture('faststart.mp4'), join(dir, `${SHARED_NAME}.mp4`));
+			const options = { dir, yes: true, progress: 'none', split: '1h' };
+			const batch = { index: 1, shouldStop: () => false, idIndex: null, partIndex: createIdIndex({ providers: PROVIDERS }) };
+			const run = (media) => downloadMedia(media, offline, options, { from: null, to: null, batch });
+			await assert.rejects(run({ ...vod, durationSec: 3600 }), /looked up/);
+			assert.equal((await run(vod)).status, 'skipped', 'the whole of it, in one file, still counts');
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	})
+);
