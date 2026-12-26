@@ -159,17 +159,21 @@ export function ivsMasterFromSegment(segmentUrl) {
 	return match ? `${match[1]}master.m3u8` : null;
 }
 
-/** The first media URI in a playlist, resolved against where it came from. */
-function firstUri(playlist, base) {
-	const line = playlist.split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
-	return line ? new URL(line, base).href : null;
+/** The media URIs in a playlist, in order, each resolved against where it came from. */
+function* uris(playlist, base) {
+	for (const line of playlist.split('\n')) {
+		const uri = line.trim();
+		if (uri && !uri.startsWith('#')) yield new URL(uri, base).href;
+	}
 }
 
 /**
  * Find the IVS recording by reading the proxy's own playlists: its segment URLs
- * point straight into it. Costs two small requests, and only for VODs whose
- * playback answer carries no thumbnail. If the shape ever changes, the proxy
- * URL itself is still playable — just with whatever the proxy inserts.
+ * point straight into it, except those of adverts, which often come first. Costs
+ * two small requests, and only for VODs whose playback answer carries no
+ * thumbnail — in late December 2026 that became all of them. If the shape ever
+ * changes, the proxy URL itself is still playable — just with whatever the
+ * proxy inserts.
  */
 async function ivsMasterFromProxy(vodUrl) {
 	if (!vodUrl) return null;
@@ -177,10 +181,13 @@ async function ivsMasterFromProxy(vodUrl) {
 		// web.kick.com refuses a Chrome user-agent from a client whose TLS does not
 		// look like Chrome, which Node's does not.
 		const options = { headers: { 'User-Agent': WEB_HEADERS['User-Agent'] } };
-		const variant = firstUri(await getText(vodUrl, options), vodUrl);
+		const [variant] = uris(await getText(vodUrl, options), vodUrl);
 		if (!variant) return vodUrl;
-		const segment = firstUri(await getText(variant, options), variant);
-		return ivsMasterFromSegment(segment) ?? vodUrl;
+		for (const segment of uris(await getText(variant, options), variant)) {
+			const master = ivsMasterFromSegment(segment);
+			if (master) return master;
+		}
+		return vodUrl;
 	} catch {
 		return vodUrl;
 	}

@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 4.15.0
 
+- **Kick VODs that begin with an advert download again.** Kick stopped naming
+  the plain recording in its answers, so it is found through the playlist it
+  gives the player instead, and there only the first piece was looked at. When
+  that was an advert the download failed with `web.kick.com returned HTTP 403`
+  (4 of 15 VODs tried). The adverts are still not in the file.
 - **A `--split` plan nothing was saved from no longer keeps its name.** A run
   that stopped before its first part, on a full disk say, left a `.parts.json`
   behind, and the same video in another quality was then numbered from `… (2)`

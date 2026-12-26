@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
+import { getText } from '../src/http.js';
 import * as kick from '../src/providers/kick.js';
 import * as twitch from '../src/providers/twitch.js';
 
@@ -392,6 +393,31 @@ test('a Kick VOD without a thumbnail is traced through the ad proxy to the plain
 		async () => {
 			const media = await kick.resolvePlayable({ kind: 'vod', id: KICK_ID, channel: 'chan' });
 			assert.equal(media.masterUrl, `${IVS}/hls/master.m3u8`);
+		}
+	);
+});
+
+test('adverts at the start of a Kick VOD do not hide the recording behind them', async () => {
+	const advert = '#EXTINF:6,\n../../../../segment/abc/production-kick-vod/def/0/0\n';
+	await withFetch(
+		(call) => {
+			if (call.url.endsWith('/playback')) return { playback_url: { thumbnail: '', vod: 'https://web.kick.com/api/v1/stream/manifest.m3u8?init=x' } };
+			if (call.url.startsWith('https://web.kick.com/api/v1/stream/manifest.m3u8')) return '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://proxy.example/v1/manifest/abc/production-kick-vod/def/0.m3u8\n';
+			if (call.url.endsWith('/0.m3u8')) return `#EXTM3U\n${advert.repeat(4)}#EXT-X-DISCONTINUITY\n#EXTINF:10,\n${IVS}/hls/1080p60/0.ts\n`;
+			return undefined;
+		},
+		async () => assert.equal((await kick.resolvePlayable({ kind: 'vod', id: KICK_ID, channel: 'chan' })).masterUrl, `${IVS}/hls/master.m3u8`)
+	);
+});
+
+test('web.kick.com is never told that Node is Chrome, other hosts still are', async () => {
+	await withFetch(
+		() => 'ok',
+		async (calls) => {
+			await getText('https://web.kick.com/api/v1/stream/manifest.m3u8?init=x');
+			await getText('https://stream.kick.com/master.m3u8');
+			assert.equal(calls[0].headers['user-agent'], 'Mozilla/5.0');
+			assert.match(calls[1].headers['user-agent'], /Chrome/);
 		}
 	);
 });

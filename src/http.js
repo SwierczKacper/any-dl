@@ -29,6 +29,14 @@ if (typeof net.setDefaultAutoSelectFamilyAttemptTimeout === 'function') {
 export const USER_AGENT =
 	'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
+// Hosts that check the claim. web.kick.com answers 403 to a client that calls
+// itself Chrome without Chrome's TLS, and Node's is not; it takes a bare one.
+const PLAIN_AGENT_HOSTS = new Set(['web.kick.com']);
+
+function userAgentFor(url) {
+	return PLAIN_AGENT_HOSTS.has(hostOf(url)) ? 'Mozilla/5.0' : USER_AGENT;
+}
+
 const DEFAULT_TIMEOUT_MS = 30_000;
 
 const MB = 1024 * 1024;
@@ -134,7 +142,7 @@ async function request(url, { method = 'GET', body, headers = {}, timeout = DEFA
 			response = await fetch(url, {
 				method,
 				body,
-				headers: { 'User-Agent': USER_AGENT, ...headers },
+				headers: { 'User-Agent': userAgentFor(url), ...headers },
 				signal: joined.signal,
 			});
 		} catch (err) {
