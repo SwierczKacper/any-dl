@@ -15,8 +15,11 @@
 //                        64-byte test segment stands for 10 seconds)
 //   FAKE_FFMPEG_TRACKS  the lengths of picture and sound when they come from two
 //                        files, e.g. "100,40"; "100" for no sound at all
+//   FAKE_FFMPEG_INPUTS   a folder the inputs are copied to, as 1, 2, ...: what
+//                        ffmpeg would have read, since the tool removes them
 //   FAKE_FFMPEG_LOG      a file each invocation's arguments are appended to
 import { appendFileSync, copyFileSync, existsSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 import { taggedMp4 } from './tagged-mp4.mjs';
 
@@ -71,6 +74,10 @@ if (mode === 'empty') {
 	writeFileSync(output, Buffer.alloc(262));
 	progress(0, 262);
 	process.exit(0);
+}
+
+if (process.env.FAKE_FFMPEG_INPUTS) {
+	args.filter((arg, i) => args[i - 1] === '-i').forEach((path, i) => copyFileSync(path, join(process.env.FAKE_FFMPEG_INPUTS, String(i + 1))));
 }
 
 const local = input && existsSync(input);

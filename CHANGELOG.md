@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **`--from`, `--to` and `--length` for Facebook's sizes with their sound in a
+  second file**, such as `1080p-vp9`. Only the pieces around the cut are fetched
+  (one megabyte for half a minute out of an 86-minute video), an interrupted cut
+  resumes, and picture and sound start together exactly as in a cut of the H.264
+  file. `--split` is still refused for these sizes.
 - **Facebook's sizes with their sound in a second file download again with newer
   versions of ffmpeg.** With ffmpeg 9.1, a `1080p-vp9` or the like that took under
   half a second to join ended with `ffmpeg produced an empty file` or `Combining

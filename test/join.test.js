@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -27,7 +27,7 @@ if (!NO_SHELL) {
 	process.on('exit', () => rmSync(binDir, { recursive: true, force: true }));
 }
 
-const { fragmentedHeader, hideFragmentIndex, lengthsMatch } = await import('../src/join.js');
+const { fragmentedHeader, fragmentIndex, fragmentsBetween, hideFragmentIndex, lengthsMatch } = await import('../src/join.js');
 const { buildArgs } = await import('../src/ffmpeg.js');
 const { readMp4Tracks } = await import('../src/mp4tags.js');
 const { PIECE_BYTES } = await import('../src/single-file.js');
@@ -51,6 +51,23 @@ function fragmented({ seconds = 100, fragments = 10, skip = 0, length = 5000 }) 
 		box('sidx', u32(0, 1, 1000, 0, 0), count, ...references),
 	]);
 	return Buffer.concat([head, Buffer.alloc(length - head.length, seconds)]);
+}
+
+/**
+ * A whole fragmented file, every fragment `size` bytes of its own number. `skip` is
+ * in thousandths of a second here, and left out at the start as AAC's warm-up is.
+ */
+function inFragments({ seconds = 100, fragments = 20, skip = 0, size = 3000 }) {
+	const count = Buffer.alloc(4);
+	count.writeUInt16BE(fragments, 2);
+	const references = Array.from({ length: fragments }, () => u32(size, (seconds * 1000) / fragments, 0x10000000));
+	const mdhd = u32(0, 0, 0, 1000, 0, 0);
+	return Buffer.concat([
+		box('ftyp', Buffer.from('dash')),
+		box('moov', box('mvhd', Buffer.alloc(100)), box('trak', box('edts', box('elst', u32(0, 1, 0, skip, 0x10000))), box('mdia', box('mdhd', mdhd)))),
+		box('sidx', u32(0, 1, 1000, 0, 0), count, ...references),
+		...Array.from({ length: fragments }, (_, i) => Buffer.alloc(size, i)),
+	]);
 }
 
 test('the index of a fragmented file gives its length', () => {
@@ -82,6 +99,39 @@ test('the index is hidden only where an edit list makes ffmpeg misread it, and p
 	}
 });
 
+test('where each fragment is, and which ones a cut needs', () => {
+	const file = inFragments({ skip: 100 });
+	const index = fragmentIndex(file);
+	assert.equal(index.headerBytes, file.length - 20 * 3000);
+	assert.equal(index.fragments.length, 20);
+	assert.deepEqual(index.fragments[3], { offset: index.headerBytes + 9000, length: 3000, start: 14.9, end: 19.9 });
+	assert.equal(file[index.fragments[3].offset], 3);
+
+	const between = (from, to) => {
+		const { offset, length, start, end } = fragmentsBetween(fragmentIndex(inFragments({})), { from, to });
+		return [(offset - fragmentIndex(inFragments({})).headerBytes) / 3000, length / 3000, start, end];
+	};
+	assert.deepEqual(between(12, 21), [2, 3, 10, 25]);
+	assert.deepEqual(between(10, 20), [2, 2, 10, 20], 'edges that fall on a fragment');
+	assert.deepEqual(between(9.9999, 20.0001), [2, 2, 10, 20], 'and a rounding away from it');
+	assert.deepEqual(between(null, 1), [0, 1, 0, 5]);
+	assert.deepEqual(between(97, null), [19, 1, 95, 100]);
+	assert.deepEqual(between(97, 400), [19, 1, 95, 100]);
+	assert.deepEqual(between(null, null), [0, 20, 0, 100]);
+});
+
+test('an index that is cut short, of indexes or missing is not used', () => {
+	const file = inFragments({});
+	assert.equal(fragmentIndex(file.subarray(0, fragmentIndex(file).headerBytes - 1)), null);
+	assert.equal(fragmentIndex(Buffer.from('not an mp4 at all')), null);
+	assert.equal(fragmentIndex(box('ftyp', Buffer.from('isom'))), null);
+	const nested = Buffer.from(file);
+	const reference = nested.indexOf('sidx') + 28;
+	assert.equal(nested.readUInt32BE(reference), 3000);
+	nested.writeUInt32BE(0x80000000 + 3000, reference);
+	assert.equal(fragmentIndex(nested), null);
+});
+
 test('lengths that belong together, and ones that do not', () => {
 	assert.ok(lengthsMatch(143.06, 143.04));
 	assert.ok(lengthsMatch(7200, 7205));
@@ -94,6 +144,8 @@ test('ffmpeg is told to keep the times and to take one picture and one sound', (
 	const args = buildArgs({ url: 'v.part', sound: 'a.part', output: 'o.mp4', chaptersFile: 'c.txt' });
 	const text = args.join(' ');
 	assert.match(text, /-copyts -i v\.part -i a\.part -f ffmetadata -i c\.txt -map_chapters 2 -map 0:v:0 -map 1:a:0 -c copy/);
+	const cut = buildArgs({ url: 'v.part', sound: 'a.part', from: 12, to: 20, soundFrom: 10, output: 'o.mp4' }).join(' ');
+	assert.match(cut, /-copyts -itsoffset -12 -i v\.part -itsoffset -12 -seek_timestamp 1 -ss 10 -i a\.part -map 0:v:0 -map 1:a:0 -t 8 -c copy/);
 	assert.doesNotMatch(buildArgs({ url: 'v.part', output: 'o.mp4' }).join(' '), /-map|-copyts/, 'nothing changes without a second file');
 });
 
@@ -126,8 +178,8 @@ const SOUND = fragmented({ skip: 5058, length: 90_000 });
 const WHOLE = Buffer.concat([box('ftyp', Buffer.from('isom')), Buffer.alloc(300_000, 7)]);
 const DURATION = 100;
 
-async function withDownload(run, { pictureSec = DURATION, soundSec = DURATION } = {}) {
-	const site = await startFaultServer({ '/v.mp4': PICTURE, '/a.mp4': SOUND, '/hd.mp4': WHOLE });
+async function withDownload(run, { pictureSec = DURATION, soundSec = DURATION, picture = PICTURE, sound = SOUND } = {}) {
+	const site = await startFaultServer({ '/v.mp4': picture, '/a.mp4': sound, '/hd.mp4': WHOLE });
 	const dir = mkdtempSync(join(tmpdir(), 'any-dl-join-'));
 	const log = `${dir}.log`;
 	process.env.FAKE_FFMPEG_LOG = log;
@@ -189,7 +241,7 @@ async function withDownload(run, { pictureSec = DURATION, soundSec = DURATION } 
 		return await run(context);
 	} finally {
 		process.stderr.write = stderr;
-		for (const name of ['FAKE_FFMPEG_LOG', 'FAKE_FFMPEG_SECONDS', 'FAKE_FFMPEG_TRACKS']) delete process.env[name];
+		for (const name of ['FAKE_FFMPEG_LOG', 'FAKE_FFMPEG_SECONDS', 'FAKE_FFMPEG_TRACKS', 'FAKE_FFMPEG_INPUTS']) delete process.env[name];
 		await site.close();
 		rmSync(log, { force: true });
 		rmSync(dir, { recursive: true, force: true });
@@ -334,12 +386,147 @@ test('a join ffmpeg gives no position for is judged by the file it wrote', T, as
 	});
 });
 
-test('a range and --split are refused with a way forward', T, async () => {
+test('--split is refused with a way forward', T, async () => {
 	await withDownload(async ({ start, site }) => {
-		await assert.rejects(start(undefined, { from: 10, to: 20 }), (error) => /only downloaded whole/.test(error.message) && /--from\/--to, or take 720p/.test(error.hint));
-		await assert.rejects(start(['-q', '1080p-vp9', '--split', '30s']), (error) => /Leave out --split/.test(error.hint));
+		await assert.rejects(start(['-q', '1080p-vp9', '--split', '30s']), (error) => /--split does not cut/.test(error.message) && /Leave out --split/.test(error.hint));
 		assert.equal(site.log.length, 0);
 	});
+});
+
+// --- a cut -------------------------------------------------------------------
+
+const CUTTABLE = { picture: inFragments({ size: 40_000 }), sound: inFragments({ fragments: 50, skip: 100 }) };
+const PICTURE_HEAD = fragmentIndex(CUTTABLE.picture).headerBytes;
+const SOUND_HEAD = fragmentIndex(CUTTABLE.sound).headerBytes;
+
+test('a cut fetches only the fragments around it, and the sound from the keyframe on', T, async () => {
+	await withDownload(async ({ start, site, dir, files, inputs }) => {
+		delete process.env.FAKE_FFMPEG_SECONDS;
+		const kept = `${dir}.inputs`;
+		mkdirSync(kept);
+		process.env.FAKE_FFMPEG_INPUTS = kept;
+		try {
+			assert.equal((await start(undefined, { from: 12, to: 21 })).status, 'saved');
+			assert.deepEqual(files(), [OUTPUT]);
+
+			// 10 to 25 s of the picture; the sound's fragments are two seconds long
+			// and begin a tenth of a second early, so 9.9 to 21.9 s.
+			const hidden = (file, head) => Buffer.from(file.subarray(0, head).toString('latin1').replace('sidx', 'free'), 'latin1');
+			const picture = CUTTABLE.picture.subarray(PICTURE_HEAD + 2 * 40_000, PICTURE_HEAD + 5 * 40_000);
+			const sound = CUTTABLE.sound.subarray(SOUND_HEAD + 5 * 3000, SOUND_HEAD + 11 * 3000);
+			assert.deepEqual(readFileSync(join(kept, '1')), Buffer.concat([hidden(CUTTABLE.picture, PICTURE_HEAD), picture]));
+			assert.deepEqual(readFileSync(join(kept, '2')), Buffer.concat([hidden(CUTTABLE.sound, SOUND_HEAD), sound]));
+			assert.ok(site.log.some(({ path, range }) => path === '/v.mp4' && range === `bytes=${PICTURE_HEAD + 80_000}-${PICTURE_HEAD + 199_999}`));
+
+			const [args] = inputs();
+			assert.match(args.join(' '), /-itsoffset -12 .*-itsoffset -12 -seek_timestamp 1 -ss 10 .* -t 9 /);
+			assert.ok(args.includes('description=Video from 00:00:12 to 00:00:21 (of 00:01:40)'));
+			assert.ok(args.includes('keywords=Quality: 1080p-vp9'));
+		} finally {
+			rmSync(kept, { recursive: true, force: true });
+		}
+	}, CUTTABLE);
+});
+
+test('a cut open at one end', T, async () => {
+	for (const [range, seek, length, seconds] of [
+		[{ to: 8 }, '0', '8', '8'],
+		[{ from: 93 }, '90', null, '7'],
+	]) {
+		await withDownload(async ({ start, inputs }) => {
+			process.env.FAKE_FFMPEG_TRACKS = `${seconds},${seconds}`;
+			assert.equal((await start(undefined, range)).status, 'saved');
+			const [args] = inputs();
+			assert.equal(args[args.indexOf('-ss') + 1], seek);
+			assert.equal(args.includes('-t') ? args[args.indexOf('-t') + 1] : null, length);
+		}, CUTTABLE);
+	}
+});
+
+test('a stopped cut resumes; another range starts over', T, async () => {
+	// Fragments larger than a piece, so that there is something to resume from.
+	const picture = inFragments({ size: PIECE_BYTES + 5000 });
+	const head = fragmentIndex(picture).headerBytes;
+	await withDownload(async ({ start, site, output, files, said }) => {
+		delete process.env.FAKE_FFMPEG_SECONDS;
+		const stopAfter = async (range, hits) => {
+			const listeners = process.listeners('SIGINT');
+			const pending = start(['-q', '1080p-vp9', '--connections', '1'], range);
+			while (site.hits('/v.mp4') < hits) await new Promise((resolve) => setTimeout(resolve, 5));
+			for (const listener of process.listeners('SIGINT')) if (!listeners.includes(listener)) listener();
+			assert.equal((await pending).status, 'stopped');
+		};
+		// Two looks for the cut, two for the download, the header and one piece.
+		site.fault('/v.mp4', {}, {}, {}, {}, {}, {}, { stallAfter: 1000 });
+		await stopAfter({ from: 11, to: 19 }, 7);
+		assert.deepEqual(files(), ['.part', '.part.state', '.sound.part', '.sound.part.state'].map((end) => OUTPUT + end));
+		const first = head + 2 * (PIECE_BYTES + 5000);
+		assert.ok(readFileSync(`${output}.part`).subarray(0, head + PIECE_BYTES).equals(Buffer.concat([picture.subarray(0, head), picture.subarray(first, first + PIECE_BYTES)])));
+
+		site.clear('/v.mp4');
+		let before = site.log.length;
+		const asked = () => site.log.slice(before).map(({ path, range }) => `${path} ${range}`);
+		assert.equal((await start(['-q', '1080p-vp9', '-o', OUTPUT], { from: 11, to: 19 })).status, 'saved');
+		assert.ok(!asked().includes(`/v.mp4 bytes=${first}-${first + PIECE_BYTES - 1}`), 'the first piece is not fetched again');
+		assert.ok(asked().includes(`/v.mp4 bytes=${first + PIECE_BYTES}-${first + 2 * PIECE_BYTES - 1}`));
+		assert.deepEqual(files(), [OUTPUT]);
+		rmSync(output);
+
+		site.fault('/v.mp4', {}, {}, {}, {}, {}, {}, { stallAfter: 1000 });
+		const hits = site.hits('/v.mp4');
+		await stopAfter({ from: 11, to: 19 }, hits + 7);
+		site.clear('/v.mp4');
+		before = site.log.length;
+		assert.equal((await start(undefined, { from: 31, to: 39 })).status, 'saved');
+		assert.match(said(), /of another quality or range/);
+		assert.ok(asked().includes(`/v.mp4 bytes=0-${head - 1}`));
+		assert.deepEqual(files(), [OUTPUT]);
+	}, { picture, sound: CUTTABLE.sound });
+});
+
+test('an index too long for the first look is read to its end', T, async () => {
+	const picture = inFragments({ fragments: 10_000, size: 100 });
+	assert.ok(fragmentIndex(picture).headerBytes > 100_000);
+	await withDownload(async ({ start, inputs }) => {
+		process.env.FAKE_FFMPEG_TRACKS = '10,10';
+		assert.equal((await start(undefined, { from: 50.005, to: 60 })).status, 'saved');
+		const [args] = inputs();
+		assert.equal(args[args.indexOf('-ss') + 1], '50');
+	}, { picture, sound: CUTTABLE.sound });
+});
+
+for (const [what, files] of [
+	['a picture without an index', { picture: WHOLE, sound: CUTTABLE.sound }],
+	['a sound without an index', { picture: CUTTABLE.picture, sound: WHOLE }],
+	['an index of half the video', { picture: inFragments({ seconds: 50 }), sound: CUTTABLE.sound }],
+	['an index of more than there is', { picture: CUTTABLE.picture.subarray(0, 500_000), sound: CUTTABLE.sound }],
+]) {
+	test(`${what} is not cut`, T, async () => {
+		await withDownload(async ({ start, files: left }) => {
+			await assert.rejects(start(undefined, { from: 12, to: 21 }), /does not serve 1080p-vp9 in a way it can be cut from/);
+			assert.deepEqual(left(), []);
+		}, files);
+	});
+}
+
+test('a cut that comes out short in either track is not kept', T, async () => {
+	for (const tracks of ['30,20', '20,30', '20,20']) {
+		await withDownload(async ({ start, files }) => {
+			process.env.FAKE_FFMPEG_TRACKS = tracks;
+			await assert.rejects(start(undefined, { from: 12, to: 42 }));
+			assert.deepEqual(files(), []);
+		}, CUTTABLE);
+	}
+});
+
+test('a cut that does not fit on the disk is refused before anything is fetched', T, async () => {
+	await withDownload(async ({ start, provider, site, said }) => {
+		const { moreQualities } = provider;
+		provider.moreQualities = async () => (await moreQualities()).map((variant) => ({ ...variant, bandwidth: 1e16 }));
+		await assert.rejects(start(undefined, { from: 12, to: 21 }), /Not enough free disk space/);
+		assert.match(said(), /This needs about/);
+		assert.equal(site.log.length, 0);
+	}, CUTTABLE);
 });
 
 test('a .sound.part that is not ours is never touched', T, async () => {

@@ -25,9 +25,10 @@ cutting a whole video served as one file.
   them; older ones, including two-hour documentaries: five of seven), while
   recorded live broadcasts mostly do not — their page holds nothing about the
   video, exactly like a private or deleted one. What remains:
-  - **Cutting a size with its sound apart.** `1080p-vp9` and the like download
-    whole only. `--from`/`--to` could be cut from the two local files once both
-    are there; `--split` would need the index of each file read, as below.
+  - **`--split` for a size with its sound apart.** `--from`/`--to` work on
+    `1080p-vp9` and the like, by fetching only the fragments the index lists for
+    the range. A part would be cut the same way, but the plan, its register and
+    `--replan` know of one working file a part, not two.
   - **Old videos whose H.264 file is tiny.** For some, the only H.264 is 224p
     while a 1080p or 720p VP9 file exists. A run that takes the default without
     a list does not say so, because finding out costs a second request a video.
@@ -37,10 +38,12 @@ cutting a whole video served as one file.
     endpoint serves them to a visitor is not known; neither the page nor
     `plugins/video.php` did for the ones tried.
   - **Live streams and `--live`.** Not looked into.
-  - **Resuming a range or a `--split` part.** A whole video resumes; for a
-    `--from`/`--to` range or a part, ffmpeg seeks in the file on the site's
-    side and starts again when interrupted. Resuming those would mean working
-    out from the file's index which bytes a range needs.
+  - **Resuming a range or a `--split` part of an ordinary size.** A whole video
+    resumes, and so does a range of a size with its sound apart. The ordinary
+    files are not made of fragments: their one index lists every frame, so a
+    range would mean writing a new index for the frames that were fetched, not
+    just picking pieces. Today ffmpeg seeks in the file on the site's side and
+    starts again when interrupted.
 - **TikTok** and **Instagram** — deliberately last. Signed requests and forced
   logins make them a different class of problem from the HLS sites, and they
   are the least forgiving about being automated.
