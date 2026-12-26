@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildFfmetadata } from './chapters.js';
+import { formatStretch } from './stretch.js';
 import { formatDate } from './ui.js';
 import { UserFacingError } from './util.js';
 
@@ -92,8 +93,14 @@ function parseProgressChunk(text) {
  * came from. ffmpeg maps these onto the MP4 tags players show (title, artist,
  * date, comment). A part of a split download says which part it is, and a part
  * cut at a chapter also says which game it holds.
+ *
+ * `stretch` is the part of the video the file holds (see stretch.js). It goes
+ * into the description, which ffmpeg writes to MP4 without any muxer option and
+ * players show, if at all, as a line about the video. A tag of our own would
+ * need `-movflags use_metadata_tags`, which writes every tag in another form that
+ * most players do not read.
  */
-export function fileMetadata({ title, channel, startTime, webUrl, part = null, parts = null, chapter = null }) {
+export function fileMetadata({ title, channel, startTime, webUrl, part = null, parts = null, chapter = null, stretch = null }) {
 	// The same calendar day the file name carries: both are read in local time,
 	// so a stream that started at 23:30 UTC is not dated a day apart from its name.
 	const date = startTime ? formatDate(startTime).slice(0, 10) : null;
@@ -103,6 +110,7 @@ export function fileMetadata({ title, channel, startTime, webUrl, part = null, p
 		artist: channel,
 		date: /^\d{4}-\d{2}-\d{2}$/.test(date ?? '') ? date : null,
 		comment: webUrl,
+		...(stretch && { description: formatStretch(stretch) }),
 	};
 }
 

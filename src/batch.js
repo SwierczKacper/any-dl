@@ -3,6 +3,7 @@ import { basename, dirname, join } from 'node:path';
 
 import { readMp4Tags } from './mp4tags.js';
 import { numberedRegisters, planParts, registerCovers, registryPath } from './parts.js';
+import { chainStretches, parseStretch, stretchCovers, stretchSeconds } from './stretch.js';
 import { parseTimestamp, UserFacingError } from './util.js';
 
 /**
@@ -294,39 +295,58 @@ export function holdsWholeItem(fileSec, itemSec) {
 }
 
 /**
+ * Whether a file that says which stretch of the video it holds has all of what
+ * is `wanted`: `{ from, to, itemSec }`, null for the start, the end and an
+ * unlisted length. The tag alone is never enough: the file has to be as long as
+ * it says, and for a whole item as long as holdsWholeItem() has always asked.
+ */
+export function fileHolds({ stretch, durationSec }, wanted) {
+	if (!stretchCovers(stretch, wanted) || !holdsWholeItem(durationSec, stretchSeconds(stretch))) return false;
+	return wanted.from > 0 || wanted.to != null || holdsWholeItem(durationSec, wanted.itemSec);
+}
+
+/**
  * The file to take for an item whose name is already on disk at `path`, or null
- * when what is there is only a cut of it and the whole is still to be fetched.
+ * when what is there does not hold what this run wants: all of the item, or its
+ * `from`-`to`.
  *
  * Only a file tagged with this very item can be called a cut: one that says
  * nothing about itself (saved before 4.3.0, or by something else) is trusted by
- * its name, as it always was.
+ * its name, as it always was. One that has the link but not the stretch it holds
+ * (saved before that was written) is judged by its length when `byLength`, which
+ * only a run after whole items can do, and trusted otherwise.
  *
- * The whole then goes to "<name> (2).mp4", so the numbered copies are looked at
- * as well. Any of them that is this item counts, whatever its length: should a
- * site list a video as longer than it can be downloaded, the fetch is made once
- * more and not on every run from then on.
+ * The new download then goes to "<name> (2).mp4", so the numbered copies are
+ * looked at as well. Any of them that is this item, and does not say it is
+ * another stretch of it, counts whatever its length: should a site list a video
+ * as longer than it can be downloaded, the fetch is made once more and not on
+ * every run from then on.
  */
-export function wholeCopyByName(path, key, itemSec, { providers, readTags = readMp4Tags, exists = existsSync } = {}) {
+export function copyByName(path, key, wanted, { byLength = true, providers, readTags = readMp4Tags, exists = existsSync } = {}) {
 	const tagsOf = (file) => {
 		const tags = readTags(file);
-		return tags?.comment && !isPartTitle(tags.title) && keyFromUrl(tags.comment, providers) === key ? tags : null;
+		if (!tags?.comment || isPartTitle(tags.title) || keyFromUrl(tags.comment, providers) !== key) return null;
+		return { durationSec: tags.durationSec, stretch: parseStretch(tags.description) };
 	};
-	const tags = key ? tagsOf(path) : null;
-	if (!tags || holdsWholeItem(tags.durationSec, itemSec)) return path;
+	const file = key ? tagsOf(path) : null;
+	if (!file) return path;
+	if (file.stretch ? fileHolds(file, wanted) : !byLength || holdsWholeItem(file.durationSec, wanted.itemSec)) return path;
 	const stem = path.replace(/\.mp4$/i, '');
 	for (let n = 2; exists(`${stem} (${n}).mp4`); n++) {
-		if (tagsOf(`${stem} (${n}).mp4`)) return `${stem} (${n}).mp4`;
+		const copy = tagsOf(`${stem} (${n}).mp4`);
+		// Without its stretch, a numbered copy is no answer to a run after a range.
+		if (copy && (copy.stretch ? stretchCovers(copy.stretch, wanted) : byLength)) return `${stem} (${n}).mp4`;
 	}
 	return null;
 }
 
 /**
  * The MP4s under `root`, down to `depth` folders below it, by the id in their
- * tags: `{ found: Map key → [{ path, durationSec }], parts, stats }`. Hidden
+ * tags: `{ found: Map key → [{ path, durationSec, stretch }], parts, stats }`. Hidden
  * folders and symlinks are not followed; files without a source link (made
  * before the tags were written, or by something else) are left out. --split
  * parts are kept apart, in `parts`: Map key → [{ path, title, durationSec,
- * mtimeMs }].
+ * stretch, mtimeMs }]. `stretch` is null for files that do not say what they hold.
  */
 export function scanForIds(root, { depth = 1, readTags = readMp4Tags, listDir = listDirSafe, mtime = mtimeSafe, providers } = {}) {
 	const found = new Map();
@@ -346,14 +366,15 @@ export function scanForIds(root, { depth = 1, readTags = readMp4Tags, listDir = 
 			if (!tags?.comment) continue;
 			const key = keyFromUrl(tags.comment, providers);
 			if (!key) continue;
+			const stretch = parseStretch(tags.description);
 			if (isPartTitle(tags.title)) {
 				if (!parts.has(key)) parts.set(key, []);
-				parts.get(key).push({ path, title: tags.title, durationSec: tags.durationSec ?? null, mtimeMs: mtime(path) });
+				parts.get(key).push({ path, title: tags.title, durationSec: tags.durationSec ?? null, stretch, mtimeMs: mtime(path) });
 				continue;
 			}
 			stats.tagged++;
 			if (!found.has(key)) found.set(key, []);
-			found.get(key).push({ path, durationSec: tags.durationSec ?? null });
+			found.get(key).push({ path, durationSec: tags.durationSec ?? null, stretch });
 		}
 	};
 	walk(root, 0);
@@ -375,11 +396,54 @@ const PART_TOLERANCE_SECONDS = 2;
 
 const PART_FILE = /^(.*) - part \d{2,}(?: - .*)?\.mp4$/i;
 
+/** The name a part file is numbered from, its folder included, or null once renamed. */
+const partBase = (path) => PART_FILE.exec(path)?.[1] ?? null;
+
+/** Whether the register beside a set of parts is there and still has some to fetch. */
+function isUnfinished(base, { readRegister, exists }) {
+	const register = base == null ? null : registryPath(base);
+	return register != null && exists(register) && !readRegister(register)?.complete;
+}
+
+/**
+ * --split parts that together hold what is `wanted` (`{ from, to, openEnd }`, as
+ * registerCovers takes it), going by the stretch each says it holds: `{ files,
+ * base }` as from findPartSet, or null.
+ *
+ * However they were cut: at another --split, re-cut with --replan, carried on
+ * once the video had grown, or as a wider range than the one wanted. Like a
+ * finished register, this answers whether the video is there, not whether it is
+ * cut the way this run would cut it.
+ *
+ * Only parts numbered from one name in one folder are put together, those since
+ * renamed counting as one more name: parts of two downloads may differ in
+ * quality. An unfinished register beside them has the last word, as below.
+ */
+export function findPartsHolding(candidates, wanted, { readRegister = readJson, exists = existsSync } = {}) {
+	const groups = new Map();
+	for (const entry of candidates ?? []) {
+		if (!entry.stretch) continue;
+		const base = partBase(entry.path);
+		const group = base ?? dirname(entry.path) + '\0';
+		if (!groups.has(group)) groups.set(group, { base, entries: [] });
+		groups.get(group).entries.push(entry);
+	}
+	for (const { base, entries } of groups.values()) {
+		const chain = chainStretches(entries, wanted);
+		if (!chain || isUnfinished(base, { readRegister, exists })) continue;
+		const files = chain.map((entry) => entry.path);
+		return { files, base: base != null ? `${base}.mp4` : files[0] };
+	}
+	return null;
+}
+
 /**
  * A complete set of --split parts of one item, for a run whose register is
- * gone: `{ files, base }`, or null when anything about it is in doubt.
+ * gone and whose parts do not say which stretch they hold (see findPartsHolding
+ * for those that do): `{ files, base }`, or null when anything about it is in
+ * doubt.
  *
- * A part's tags say which item it is from and that it is N of M, but not where
+ * Such a part's tags say which item it is from and that it is N of M, but not where
  * in the video it was cut, so "all M are here" proves nothing by itself: the
  * parts of an hour in the middle look the same. What settles it is `plan`, the
  * cut this run would make of the whole item. Every part has to be there once,
@@ -411,12 +475,8 @@ export function findPartSet(candidates, { plan = null, durationSec, readRegister
 		for (const cut of plan ? [plan] : inferPlans(entries, durationSec)) {
 			const files = matchPlan(entries, cut);
 			if (!files) continue;
-			const bases = new Set(files.map((file) => PART_FILE.exec(file)?.[1] ?? null));
-			const unfinished = [...bases].some((base) => {
-				const register = base == null ? null : registryPath(base);
-				return register != null && exists(register) && !readRegister(register)?.complete;
-			});
-			if (unfinished) continue;
+			const bases = new Set(files.map(partBase));
+			if ([...bases].some((base) => isUnfinished(base, { readRegister, exists }))) continue;
 			const [base] = bases;
 			return { files, base: bases.size === 1 && base != null ? `${base}.mp4` : files[0] };
 		}
@@ -458,6 +518,9 @@ function matchPlan(entries, plan) {
 		const planned = part.to - part.from;
 		const tolerance = Math.min(PART_TOLERANCE_SECONDS, Math.max(1, planned * 0.05));
 		if (entry.durationSec == null || Math.abs(entry.durationSec - planned) > tolerance) return null;
+		// One that says where it was cut has to have been cut there.
+		const { stretch } = entry;
+		if (stretch && !(Math.abs(stretch.from - part.from) <= 1 && Math.abs(stretch.to - part.to) <= tolerance)) return null;
 		if (entry.mtimeMs == null || (previous != null && entry.mtimeMs < previous)) return null;
 		previous = entry.mtimeMs;
 		files.push(entry.path);
@@ -487,12 +550,22 @@ export function createIdIndex(scanOptions = {}) {
 		return scans.get(cacheKey);
 	};
 	return {
-		find(root, depth, key, durationSec) {
+		/**
+		 * A file holding what is `wanted`, as copyByName takes it. For a range only
+		 * one that says which stretch it holds will do; a length proves nothing.
+		 */
+		find(root, depth, key, wanted) {
 			if (!key) return null;
+			const whole = !(wanted.from > 0) && wanted.to == null;
 			const entries = scan(root, depth).found.get(key) ?? [];
-			return entries.find((entry) => holdsWholeItem(entry.durationSec, durationSec))?.path ?? null;
+			const holds = (entry) => (entry.stretch ? fileHolds(entry, wanted) : whole && holdsWholeItem(entry.durationSec, wanted.itemSec));
+			return entries.find(holds)?.path ?? null;
 		},
-		/** The same for a --split run: see findPartSet. */
+		/** The same for a --split run: see findPartsHolding. */
+		findPartsHolding(root, depth, key, wanted) {
+			return key ? findPartsHolding(scan(root, depth).parts.get(key), wanted) : null;
+		},
+		/** And for parts that do not say what they hold: see findPartSet. */
 		findParts(root, depth, key, { plan, durationSec }) {
 			if (!key) return null;
 			return findPartSet(scan(root, depth).parts.get(key), { plan, durationSec });

@@ -596,9 +596,9 @@ test('a refusal that lasts is explained, and later items hardly wait', async () 
 		assert.match(outcome.hint, /run the same command again/);
 		assert.equal(outcome.status, 403);
 	}
-	// Even after one item got through: the next refusal may be as long.
+	// Once one is served the refusal is over, or was about that one item only.
 	const mixed = await askKick([refusal(403), refusal(403), refusal(403), PLAYABLE, refusal(403), PLAYABLE], { items: 3 });
-	assert.deepEqual(mixed.results.map((result) => result.waits), [[5_000, 20_000], [], [2_000]]);
+	assert.deepEqual(mixed.results.map((result) => result.waits), [[5_000, 20_000], [], [5_000]]);
 	assert.ok(mixed.results[2].outcome.masterUrl);
 });
 

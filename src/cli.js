@@ -7,6 +7,7 @@ import { DEFAULT_LIST_LIMIT, HELP_TEXT, parseArgs } from './args.js';
 import {
 	alreadySaved,
 	BULK_CLIP_TEMPLATE,
+	copyByName,
 	createIdIndex,
 	mediaKey,
 	planClipListing,
@@ -16,7 +17,6 @@ import {
 	selectClips,
 	summarizeBatch,
 	unfinishedInParts,
-	wholeCopyByName,
 } from './batch.js';
 import { completionScript } from './completion.js';
 import { chapterRange, chaptersInRange } from './chapters.js';
@@ -74,6 +74,7 @@ import {
 import { downloadFile, ownPartialBytes } from './single-file.js';
 import { claimName, outputName, placeOutput, templateUses } from './naming.js';
 import { readMp4Tags } from './mp4tags.js';
+import { stretchOf } from './stretch.js';
 
 // Below this, ffmpeg wrote a container header and nothing else.
 const MINIMUM_USEFUL_SECONDS = 0.1;
@@ -452,7 +453,7 @@ async function downloadStream({
 	reporter,
 	progressMode,
 	estimatedBytes,
-	metadata,
+	metadataFor,
 	chapters,
 	progressFields = null,
 	owner = null,
@@ -472,7 +473,7 @@ async function downloadStream({
 	}
 	if (signal?.aborted) return stoppedEarly();
 
-	const { segments, totalSeconds, init } = playlist;
+	const { segments, totalSeconds, complete, init } = playlist;
 	const { segments: wanted, leadingSeconds } = selectSegmentRange(segments, { from, to });
 
 	const fetched = await downloadSegments({
@@ -501,7 +502,7 @@ async function downloadStream({
 		reporter,
 		progressMode,
 		estimatedBytes,
-		metadata,
+		metadata: metadataFor({ totalSeconds, complete }),
 		chapters,
 		progressFields,
 	});
@@ -639,7 +640,16 @@ async function fetchRange({
 	chapter = null,
 	signal = null,
 }) {
-	const metadata = fileMetadata({ ...media, webUrl: provider.webUrl(media), part, parts, chapter });
+	// Where a stream really ends is known only from its playlist.
+	const metadataFor = (playlist = null) =>
+		fileMetadata({
+			...media,
+			webUrl: provider.webUrl(media),
+			part,
+			parts,
+			chapter,
+			stretch: stretchOf({ from, to, itemSec: media.durationSec, playlist }),
+		});
 	const sliceSeconds = (to ?? media.durationSec ?? 0) - (from ?? 0);
 	// Measured against the whole VOD; the file starts at `from`, so they move with
 	// it, and a part keeps only the ones that fall inside it.
@@ -708,7 +718,7 @@ async function fetchRange({
 			reporter,
 			progressMode: options.progress,
 			estimatedBytes: estimate,
-			metadata,
+			metadataFor,
 			chapters,
 			progressFields: options.progressFields,
 			owner,
@@ -722,7 +732,7 @@ async function fetchRange({
 			from,
 			to,
 			faststart: options.faststart,
-			metadata,
+			metadata: metadataFor(),
 			chapters,
 			onProgress: reporter.onProgress,
 		});
@@ -739,7 +749,7 @@ async function fetchRange({
 			reporter,
 			progressMode: options.progress,
 			estimatedBytes: estimate,
-			metadata,
+			metadata: metadataFor(),
 			chapters,
 			progressFields: options.progressFields,
 		});
@@ -1273,9 +1283,10 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 		info(`Range:   ${formatDuration(from ?? 0)} → ${to != null ? formatDuration(to) : 'end'}${game}`);
 	}
 	if (outputPath) info(`File:    ${outputPath}`);
-	// A name that is taken and still not skipped: savedPath found only a cut there.
-	if (batch?.idIndex && outputPath && outputPath !== placeOutput(outputDir, requestedName).path) {
-		info(`         (the file already under that name holds only a part of this ${media.kind === 'clip' ? 'clip' : 'video'})`);
+	// A name that is taken and still not skipped: savedPath found another cut there.
+	if (batch && outputPath && outputPath !== placeOutput(outputDir, requestedName).path && !options.split) {
+		const what = from != null || to != null ? 'does not hold all of this range' : `holds only a part of this ${media.kind === 'clip' ? 'clip' : 'video'}`;
+		info(`         (the file already under that name ${what})`);
 	}
 	process.stderr.write('\n');
 
@@ -1460,7 +1471,9 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 					warn('Stopped before anything was downloaded.');
 					return done(130, 'stopped', outputPath, media);
 				}
-				warn(`Stopped after ${formatDuration(result.seconds)} (${formatBytes(partialSize)}).`);
+				// Stopped while what an earlier run left was still being checked.
+				if (result.seconds > 0) warn(`Stopped after ${formatDuration(result.seconds)} (${formatBytes(partialSize)}).`);
+				else warn(`Stopped. What was downloaded before (${formatBytes(partialSize)}) is kept.`);
 				info('Run the same command again to resume from here.');
 				return done(130, 'stopped', outputPath, media);
 			}
@@ -1486,7 +1499,11 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 async function freshAddress(media, provider, variant) {
 	const fresh = await provider.resolvePlayable({ ...media, masterUrl: null, directUrl: null, variants: null });
 	if (!variant) return fresh.directUrl;
-	return fresh.variants?.find((candidate) => candidate.name === variant.name)?.url ?? null;
+	// A size that could not be read this time leaves another name in the same
+	// place. Whether it is the same file is checked before any of it is used.
+	const place = media.variants?.findIndex((candidate) => candidate.name === variant.name) ?? -1;
+	const same = fresh.variants?.length === media.variants?.length ? fresh.variants?.[place] : null;
+	return (fresh.variants?.find((candidate) => candidate.name === variant.name) ?? same)?.url ?? null;
 }
 
 function done(code, status, file, media) {
@@ -1551,9 +1568,11 @@ function savedPath(media, provider, options, variant, batch = null) {
 	const { path, dir } = placeOutput(outputDirFor(media, options), nameOf(media, provider, options, variant));
 	const key = mediaKey(provider, media);
 	if (alreadySaved(path)) {
-		// An index is there exactly when this run wants whole items, which is
-		// when a --from/--to cut saved under the same name must not pass for one.
-		const file = batch?.idIndex || batch?.partIndex ? wholeCopyByName(path, key, media.durationSec ?? null, { providers: PROVIDERS }) : path;
+		// A --from/--to cut saved under the same name must not pass for the whole,
+		// or for another cut. Which games --chapter kept is in no tag, so there the
+		// name has to do.
+		const byLength = isWhole(batch) && Boolean(batch.idIndex || batch.partIndex);
+		const file = batch && !options.chapters?.length ? copyByName(path, key, wantedStretch(media, batch), { byLength, providers: PROVIDERS }) : path;
 		if (file) return { path: file, by: 'name' };
 	}
 	if (options.split) {
@@ -1565,22 +1584,30 @@ function savedPath(media, provider, options, variant, batch = null) {
 	if (!batch?.idIndex) return null;
 	if (!key) return null;
 	const { root, depth } = searchRoot(options, dir);
-	const found = batch.idIndex.find(root, depth, key, media.durationSec ?? null);
+	const found = batch.idIndex.find(root, depth, key, wantedStretch(media, batch));
 	return found ? { path: found, by: 'id' } : null;
 }
 
 /**
  * The parts of an earlier --split run whose register is gone, when they are
- * certain to be the whole item cut the way this run would cut it. Null whenever
- * that cannot be told, or not yet: chapters are known only once the item has
- * been looked up, and a size is a length only once the variant is chosen.
+ * certain to hold what this run wants. Their tags say which stretch each holds;
+ * parts saved before that was written have to be the whole item cut the way this
+ * run would cut it. Null whenever that cannot be told, or not yet: chapters are
+ * known only once the item has been looked up, and a size is a length only once
+ * the variant is chosen.
  */
 function savedParts(media, provider, options, variant, batch) {
 	const key = mediaKey(provider, media);
 	if (!key || !(media.durationSec > 0)) return null;
+	const wanted = wantedRange(media, provider, batch);
 	const { path, dir } = placeOutput(outputDirFor(media, options), nameOf(media, provider, options, variant));
 	// An unfinished register is resumed, whatever else is lying around.
-	if (unfinishedInParts(path, wantedRange(media, provider, batch))) return null;
+	if (unfinishedInParts(path, wanted)) return null;
+
+	const { root, depth } = searchRoot(options, dir);
+	const held = batch.partIndex.findPartsHolding(root, depth, key, wanted);
+	if (held) return { path: held.base, by: 'id', parts: held.files };
+	if (!isWhole(batch)) return null;
 
 	let plan = null;
 	if (isChapterSplit(options.split)) {
@@ -1597,12 +1624,21 @@ function savedParts(media, provider, options, variant, batch) {
 		plan = planParts({ from: 0, to: media.durationSec, splitSeconds });
 	}
 
-	const { root, depth } = searchRoot(options, dir);
 	const set = batch.partIndex.findParts(root, depth, key, { plan, durationSec: media.durationSec });
 	return set ? { path: set.base, by: 'id', parts: set.files } : null;
 }
 
-/** What a batch asks for of one item, as registerCovers takes it. */
+/** Whether a batch wants whole items rather than a --from/--to range of each. */
+function isWhole(batch) {
+	return batch?.from == null && batch?.to == null;
+}
+
+/** What a batch asks for of one item, as copyByName takes it. */
+function wantedStretch(media, batch) {
+	return { from: batch.from ?? null, to: batch.to ?? null, itemSec: media.durationSec ?? null };
+}
+
+/** The same, as registerCovers takes it. */
 function wantedRange(media, provider, batch) {
 	const openEnd = reachesEnd(media, batch?.to ?? null);
 	return { provider: provider.key, id: media.id, from: batch?.from ?? 0, to: openEnd ? media.durationSec : batch.to, openEnd };
@@ -1625,15 +1661,13 @@ function searchRoot(options, dir) {
 
 /**
  * Whether a batch may recognise files by the link in their tags. Not when the
- * files are cut differently from what this run would make: a --from/--to range
- * or a chapter carries the same link as the whole VOD, a template with
- * {quality} keeps one file per quality on purpose. A --split run looks for parts
- * instead of whole files (see savedParts), under the same conditions: a part's
- * tags do not say where in the video it was cut, so those of two ranges of the
- * same length cannot be told apart.
+ * files are cut or sorted by something the tags do not say: the games picked
+ * with --chapter, or a template with {quality}, which keeps one file per quality
+ * on purpose. A --split run looks for parts instead of whole files (see
+ * savedParts), under the same conditions.
  */
-function matchesById(options, { from, to }) {
-	return from == null && to == null && !options.chapters?.length && !templateUses(options.outputTemplate, 'quality');
+function matchesById(options) {
+	return !options.chapters?.length && !templateUses(options.outputTemplate, 'quality');
 }
 
 /**
@@ -1725,7 +1759,7 @@ async function runBatch(options) {
 	const json = options.progress === 'json';
 	// One scan of the output directory per run, made only once an item is not
 	// found by name, and shared by every item after it.
-	const index = matchesById(options, { from, to }) ? createIdIndex({ providers: PROVIDERS }) : null;
+	const index = matchesById(options) ? createIdIndex({ providers: PROVIDERS }) : null;
 	const [idIndex, partIndex] = options.split ? [null, index] : [index, null];
 
 	// Clip titles repeat, so in bulk a clip's name carries its id, or the second
@@ -2203,7 +2237,7 @@ async function recordAndSave({ media, provider, options, variant, outputPath, ap
 				const again = await provider.getLive(media.channel);
 				if (!again || String(again.id) !== String(media.id)) return null;
 				if (fromStart) {
-					const masterUrl = await provider.getLiveArchive(again);
+					const masterUrl = await provider.getLiveArchive(again, { signal, onWait: info });
 					return masterUrl ? sameVariant(await getVariants(masterUrl), variant).url : variant.url;
 				}
 				return sameVariant(await getVariants(again.masterUrl), variant).url;

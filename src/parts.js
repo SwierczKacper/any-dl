@@ -266,6 +266,19 @@ function sameDownload(signature, wanted, openEnd) {
 }
 
 /**
+ * Whether a register's last part ended before the length then listed, as it does
+ * on a running stream, and the video, now `to` long, has more than that by now.
+ * Too little may have been added for the two lengths to look different. The very
+ * length it was saved at says nothing new: there may never be more.
+ */
+function endedShort(register, to) {
+	const listed = parseSignature(register?.signature)?.to;
+	const savedTo = register?.openEnd === true ? register.parts?.at?.(-1)?.savedTo : null;
+	if (savedTo == null || Math.round(to) === listed || to < listed - END_TOLERANCE_SECONDS) return false;
+	return to > savedTo + END_TOLERANCE_SECONDS;
+}
+
+/**
  * Whether what a register describes includes everything between `from` and
  * `to` of this item, whatever the quality and wherever it was cut. One that
  * kept only the games named with --chapter never does. `openEnd` as above; with no
@@ -276,6 +289,7 @@ export function registerCovers(register, { provider, id, from, to, openEnd = fal
 	if (!has || has.provider !== provider || has.id !== String(id)) return false;
 	if (has.mode?.startsWith('chapters=')) return false;
 	if (has.from > Math.round(from ?? 0)) return false;
+	if (openEnd && endedShort(register, to)) return false;
 	return to != null && has.to >= Math.round(to) - (openEnd ? END_TOLERANCE_SECONDS : 0);
 }
 
@@ -335,7 +349,7 @@ function grownSince(register, wanted) {
 	const wants = parseSignature(wanted);
 	if (register?.openEnd !== true || !has || !wants || has.mode != null) return false;
 	const same = ['provider', 'id', 'quality', 'from', 'mode'].every((field) => has[field] === wants[field]);
-	return same && wants.to > has.to + END_TOLERANCE_SECONDS;
+	return same && (wants.to > has.to + END_TOLERANCE_SECONDS || endedShort(register, wants.to));
 }
 
 /**
@@ -390,6 +404,7 @@ export async function claimPartsName({ dir, file, signature, openEnd = false, gr
 
 	for (const entry of registers) {
 		if (!sameDownload(entry.register?.signature, signature, openEnd)) continue;
+		if (grows && grownSince(entry.register, signature)) continue;
 		const registry = await loadRegistry(registryPath(join(dir, entry.file)), entry.register.signature);
 		if (registry) return { file: entry.file, registry, why: entry.n === 1 ? null : whyNot() };
 	}
