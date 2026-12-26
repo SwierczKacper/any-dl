@@ -144,3 +144,18 @@ test('a leftover lock with our own pid, as in a restarted container, is replaced
 		await rm(directory, { recursive: true, force: true });
 	}
 });
+
+test('a lock of another machine, or container, counts while it is being touched', async () => {
+	const { utimes } = await import('node:fs/promises');
+	const directory = await scratch();
+	try {
+		const target = join(directory, 'stream.mp4');
+		await writeFile(`${target}.lock`, JSON.stringify({ pid: process.pid, host: 'not-this-one' }));
+		await assert.rejects(() => acquireLock(target), /already writing to this file/);
+		const before = new Date(Date.now() - 10 * 60_000);
+		await utimes(`${target}.lock`, before, before);
+		await (await acquireLock(target)).release();
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});

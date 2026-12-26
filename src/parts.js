@@ -386,6 +386,10 @@ export function isUnusedPlan(register, wanted) {
  * plan of this item that nothing was saved from (isUnusedPlan) leaves its name
  * free too, unless another run holds the lock on it.
  *
+ * `pastEnd` is the signature this download had before 4.23.0 when its --to is past
+ * the end of the video: parts were planned up to it, and those that do not exist
+ * kept it from finishing. Such a register is taken over and cut to the video.
+ *
  * Resolves `{ file, registry, why }`: registry is null for a new plan, and why
  * says what is under the plain name when another had to be used. `grown` is
  * there, and true, when the registry has yet to be extended (extendPlan) to the
@@ -393,7 +397,7 @@ export function isUnusedPlan(register, wanted) {
  * is there only when the new plan takes the place of an unused one, and says
  * how that one differed.
  */
-export async function claimPartsName({ dir, file, signature, openEnd = false, grows = false }) {
+export async function claimPartsName({ dir, file, signature, openEnd = false, grows = false, pastEnd = null }) {
 	const entries = listNames(dir);
 	const registers = numberedRegisters(dir, file, { entries });
 	const first = registers.find((entry) => entry.n === 1);
@@ -407,6 +411,11 @@ export async function claimPartsName({ dir, file, signature, openEnd = false, gr
 		if (grows && grownSince(entry.register, signature)) continue;
 		const registry = await loadRegistry(registryPath(join(dir, entry.file)), entry.register.signature);
 		if (registry) return { file: entry.file, registry, why: entry.n === 1 ? null : whyNot() };
+	}
+
+	for (const entry of pastEnd ? registers : []) {
+		const registry = await loadRegistry(registryPath(join(dir, entry.file)), pastEnd);
+		if (registry) return { file: entry.file, registry: cutToEnd(registry, signature), why: entry.n === 1 ? null : whyNot() };
 	}
 
 	// The longest of them, should there be several: it has the most to keep.
@@ -429,6 +438,16 @@ export async function claimPartsName({ dir, file, signature, openEnd = false, gr
 			...(taken.has(n) && { replaces: differences(taken.get(n).signature, signature).join(', ') }),
 		};
 	}
+}
+
+/**
+ * A plan that went on past the end of the video, without what is not there. A
+ * part that was saved is kept, whatever length it was planned at.
+ */
+function cutToEnd(registry, signature) {
+	const { to } = parseSignature(signature);
+	const parts = registry.parts.filter((part) => part.done || part.from < to).map((part) => (part.to > to ? { ...part, to } : part));
+	return { ...registry, signature, parts, openEnd: true };
 }
 
 /** How one download of an item differs from the one wanted, in words. */

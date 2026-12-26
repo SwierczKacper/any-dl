@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { mkdtemp, readFile, rm, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -809,5 +810,29 @@ test('saves of the resume record that overlap do not trip over each other', asyn
 		server.closeAllConnections?.();
 		await new Promise((resolve) => server.close(resolve));
 		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test('starting over leaves no record of the earlier download beside the new pieces', async () => {
+	const directory = await mkdtemp(join(tmpdir(), 'any-dl-stale-'));
+	try {
+		const target = join(directory, 'video.part');
+		await writeFile(target, Buffer.alloc(192));
+		await writeFile(`${target}.state`, JSON.stringify({ version: 2, signature: '9:90:/720/0.ts', offsets: [64, 128, 192] }));
+		const looked = [];
+		await assert.rejects(
+			downloadSegments({
+				segments: [{ url: 'http://127.0.0.1:1/1080/0.ts', seconds: 10, start: 0 }],
+				target,
+				onStart: () => {
+					looked.push(existsSync(`${target}.state`));
+					throw new Error('killed here');
+				},
+			}),
+			/killed here/
+		);
+		assert.deepEqual(looked, [false]);
+	} finally {
+		await rm(directory, { recursive: true, force: true });
 	}
 });
