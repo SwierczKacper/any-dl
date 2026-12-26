@@ -8,6 +8,10 @@
   and their lengths show the whole video, cut the way this run would cut it.
   An incomplete set, a part cut short, another `--split` value or the parts of a
   `--from` / `--to` range are still downloaded.
+- **A cut of a short clip no longer passes for the whole of it in a bulk run.**
+  A file could be ten seconds shorter than the item and still count as saved,
+  which for a clip of ten seconds is any file at all. Below 200 seconds the
+  allowance is now 5% of the length, and at least one second.
 
 ## 4.12.0
 

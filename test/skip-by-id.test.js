@@ -158,7 +158,14 @@ test('holdsWholeItem lets listings round, and refuses a range or a short remux',
 	assert.equal(holdsWholeItem(3595, 3600), true);
 	assert.equal(holdsWholeItem(3530, 3600), true); // 2% of an hour
 	assert.equal(holdsWholeItem(1800, 3600), false); // --from/--to, or cut short
-	assert.equal(holdsWholeItem(25, 30), true); // within 10 s on a clip
+	assert.equal(holdsWholeItem(191, 200), true); // 10 s from 200 s up, as ever
+	assert.equal(holdsWholeItem(189, 200), false);
+	assert.equal(holdsWholeItem(50, 46), true); // a Kick clip, longer than listed
+	assert.equal(holdsWholeItem(58, 60), true);
+	assert.equal(holdsWholeItem(25, 30), false); // a cut of a clip
+	assert.equal(holdsWholeItem(5, 10), false);
+	assert.equal(holdsWholeItem(4.2, 5), true); // a second, however short the clip
+	assert.equal(holdsWholeItem(3, 5), false);
 	assert.equal(holdsWholeItem(null, 3600), false);
 	assert.equal(holdsWholeItem(100, null), true); // nothing to compare with
 });

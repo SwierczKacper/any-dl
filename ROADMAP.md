@@ -197,10 +197,10 @@ before it becomes anything more than a line in this section.
   it covers, so after `--split 1h --from 0 --to 2h` a `--split` batch skips
   that VOD. Downloading instead would, as things stand, write over the parts of
   the range (see above), so the two need solving together.
-- **A cut of a very short clip still passes for the whole.** A file may be ten
-  seconds shorter than the item before it counts as a cut, so for a clip of ten
-  seconds or less any cut does. A tolerance that shrinks with the length would
-  fix it, once it is known how far clip listings round.
+- **A cut of a Kick clip can pass for the whole when it misses only the end.**
+  Kick's clips run up to four seconds longer than the site lists them (a clip
+  listed as 46 s is 50 s as a file), and a file is compared with the listed
+  length, so a cut that leaves out just those seconds is not told apart.
 - **Kick refused a VOD's playback request for a while.** Seen once, in
   December 2026: while several channels were being read at the same time, most
   requests for one channel's VODs got HTTP 403, and minutes later the same VODs

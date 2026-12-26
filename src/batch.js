@@ -265,13 +265,17 @@ export function isPartTitle(title) {
 /**
  * Whether a file found by its id holds the whole item. A file cut with
  * --from/--to carries the same link as the whole VOD, and so does one an
- * interrupted remux left short; its length tells them apart. Up to 10 seconds
- * or 2% short is allowed, which listings round by.
+ * interrupted remux left short; its length tells them apart.
+ *
+ * Listings round, but hardly ever up: of 38 clips from both sites none was more
+ * than 0.03 s shorter than listed (Kick's run up to 4 s longer), and of 28 VODs
+ * none more than a second. So a file may be 5% short, though always by a second
+ * and never by more than ten, until 2% is more than that.
  */
 export function holdsWholeItem(fileSec, itemSec) {
 	if (!(itemSec > 0)) return true;
 	if (!(fileSec >= 0)) return false;
-	return fileSec >= itemSec - Math.max(10, itemSec * 0.02);
+	return fileSec >= itemSec - Math.max(1, Math.min(10, itemSec * 0.05), itemSec * 0.02);
 }
 
 /**
