@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Tab completion no longer collects Facebook page names.** Facebook has no
+  channel listings, so there was nothing to complete them for.
+
 ## 4.15.0
 
 - **Kick VODs that begin with an advert download again.** Kick stopped naming

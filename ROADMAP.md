@@ -39,10 +39,6 @@ cutting a whole video served as one file.
   - **Resuming.** ffmpeg reads the file directly, so an interrupted download
     starts again. Fetching it in ranges through the downloader would let it
     resume like HLS pieces do.
-  - **Channel history.** A downloaded video's page name is added to the
-    channels Tab completion offers, like any site's, although Facebook has
-    no listings to offer it for. Harmless, but pointless; the history could
-    skip sites with `channels: false`.
 - **TikTok** and **Instagram** — deliberately last. Signed requests and forced
   logins make them a different class of problem from the HLS sites, and they
   are the least forgiving about being automated.

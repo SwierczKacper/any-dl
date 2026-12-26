@@ -1070,8 +1070,9 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	// What is already saved is judged against the stretch this run asks for.
 	if (batch) batch = { ...batch, from, to };
 
-	// Found, so the channel exists: Tab can offer it next time.
-	rememberChannel(provider.key, chosen.channel);
+	// Found, so the channel exists: Tab can offer it next time. Not on a site
+	// without channel listings, where there would be nothing to do with the name.
+	if (provider.channels !== false) rememberChannel(provider.key, chosen.channel);
 
 	// Skipping as early as the name allows: a listing entry knows its channel,
 	// date and title, and finding it already saved costs no request at all.
