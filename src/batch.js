@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
 import { readMp4Tags } from './mp4tags.js';
-import { numberedRegisters, planParts, registerCovers, registryPath } from './parts.js';
+import { grownPastTag, numberedRegisters, planParts, registerCovers, registryPath } from './parts.js';
 import { chainStretches, parseQuality, parseStretch, stretchCovers, stretchSeconds } from './stretch.js';
 import { parseTimestamp, UserFacingError } from './util.js';
 
@@ -218,7 +218,7 @@ export function alreadySaved(path, { exists = existsSync } = {}) {
  */
 export function savedInParts(path, wanted) {
 	const dir = dirname(path);
-	const finished = numberedRegisters(dir, basename(path)).find(({ register }) => register?.complete && registerCovers(register, wanted));
+	const finished = numberedRegisters(dir, basename(path)).find(({ file, register }) => register?.complete && registerCovers(register, wanted) && grownPastTag(dir, file, register, wanted.length) == null);
 	return finished ? join(dir, finished.file) : null;
 }
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -976,5 +976,83 @@ test('a stream that ended just past the length listed while it ran still has its
 		// Nothing new to go by, or what was saved is all there is.
 		for (const to of [3600, 3590]) assert.notEqual((await claim(to)).grown, true, `${to}`);
 		assert.equal(covers(3600), true);
+	});
+});
+
+// --- a plan of an earlier version that went on past the end of a running stream ---
+
+/** Parts of 60 s up to `to`, the first `done` of them saved; the last of those says it ends at `endsAt`. */
+async function pastTheEnd({ to, done, endsAt = null, soFar = true, total = 150, count = Math.ceil(to / 60) }, run) {
+	const dir = await mkdtemp(join(tmpdir(), 'any-dl-past-'));
+	const { taggedMp4 } = await import('../scripts/tagged-mp4.mjs');
+	const { formatStretch } = await import('../src/stretch.js');
+	try {
+		const parts = Array.from({ length: count }, (_, i) => ({ index: i + 1, from: i * 60, to: Math.min((i + 1) * 60, to), done: i < done }));
+		const signature = `twitch:42:720p60:0:${to}`;
+		const registry = { version: 1, signature, splitSeconds: 60, parts, ...(done === count && { complete: true }) };
+		writeFileSync(join(dir, 's.parts.json'), JSON.stringify(registry));
+		if (endsAt != null) {
+			const from = parts[done - 1].from;
+			const description = formatStretch({ from, to: endsAt, end: true, soFar, total });
+			writeFileSync(join(dir, `s - part ${String(done).padStart(Math.max(2, String(count).length), '0')}.mp4`), taggedMp4({ description, durationSec: endsAt - from }));
+		}
+		const claim = (now) =>
+			claimPartsName({
+				dir,
+				file: 's.mp4',
+				signature: `twitch:42:720p60:0:${Math.min(now, to)}`,
+				openEnd: to >= now,
+				grows: true,
+				pastEnd: to > now ? signature : null,
+				length: now,
+			});
+		await run({ dir, claim });
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+}
+
+const planOf = ({ registry }) => registry.parts.map((part) => `${part.from}-${part.to}${part.done ? '*' : ''}${part.savedTo ? `@${part.savedTo}` : ''}`).join(' ');
+
+test('a part cut short by the end of a stream that has gone on since is followed from where it ended', async () => {
+	await pastTheEnd({ to: 400, done: 3, endsAt: 150 }, async ({ claim }) => {
+		const same = await claim(150);
+		assert.equal(planOf(same), '0-60* 60-120* 120-150*@150');
+		assert.ok(!same.grown);
+
+		const later = await claim(280);
+		assert.equal(later.grown, true);
+		const longer = extendPlan(later.registry, { signature: 'twitch:42:720p60:0:280', to: 280 });
+		assert.deepEqual(longer.parts.slice(3).map((part) => [part.index, part.from, part.to]), [[4, 150, 210], [5, 210, 270], [6, 270, 280]]);
+	});
+});
+
+test('the same when that part was the last one planned, so the register says complete', async () => {
+	await pastTheEnd({ to: 180, done: 3, endsAt: 150 }, async ({ dir, claim }) => {
+		const { savedInParts } = await import('../src/batch.js');
+		for (const now of [170, 280]) {
+			const claimed = await claim(now);
+			assert.equal(claimed.grown, true, `at ${now}`);
+			assert.equal(claimed.registry.parts.at(-1).savedTo, 150);
+		}
+		const wanted = { provider: 'twitch', id: '42', from: 0, to: 180, openEnd: false };
+		assert.equal(savedInParts(join(dir, 's.mp4'), { ...wanted, length: 280 }), null);
+	});
+	// Saved when the video was over, or long enough: nothing to add.
+	await pastTheEnd({ to: 180, done: 3, endsAt: 180, total: 200 }, async ({ claim }) => assert.ok(!(await claim(280)).grown));
+});
+
+test('a part of such a plan that was moved away is fetched once more rather than believed', async () => {
+	await pastTheEnd({ to: 400, done: 3 }, async ({ claim }) => {
+		const claimed = await claim(280);
+		assert.equal(planOf(claimed), '0-60* 60-120* 120-180 180-240 240-280');
+		assert.equal(claimed.registry.complete, undefined);
+	});
+});
+
+test('cutting such a plan keeps the width of its numbers', async () => {
+	await pastTheEnd({ to: 6600, done: 2, endsAt: 120, soFar: false, total: 280 }, async ({ claim }) => {
+		const { registry } = await claim(280);
+		assert.equal(registryPartFilename('s.mp4', registry, registry.parts[2]), 's - part 003.mp4');
 	});
 });

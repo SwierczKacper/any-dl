@@ -1,5 +1,22 @@
 # Changelog
 
+## 4.23.3
+
+- **A `--split` of a running stream, begun before 4.23.0 with a `--to` past the
+  end, no longer misses a piece.** 4.23.1 carried such a download on, but took the
+  part that had been cut short by the end of the stream for a full one, and said
+  everything was saved. Where that part really ended is now read from the file, and
+  one that has been moved away is fetched once more. If you ran 4.23.1 or
+  4.23.2 on such a download, check the length of that part.
+- **Runs on different computers or in different containers recognise each other
+  without comparing clocks**, also when containers share a host name. A lock left
+  by a run that is gone is cleared after about half a minute.
+- **A live recording saved as ` (2)` is safe from another run given that name with
+  `--output`.**
+- **`--live --qualities` works without ffmpeg again.**
+- **A full disk while the list of parts is saved is explained** instead of printing
+  a stack trace.
+
 ## 4.23.2
 
 - **A missing ffmpeg is reported before anything is fetched.** Until now a stream

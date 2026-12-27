@@ -3,7 +3,10 @@ import { readFile, rename, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { chaptersInRange, keepChapterParts } from './chapters.js';
+import { writeFailure } from './downloader.js';
 import { lockedByAnother } from './lock.js';
+import { readMp4Tags } from './mp4tags.js';
+import { parseStretch } from './stretch.js';
 import { formatDuration } from './ui.js';
 import { NAME_MAX_BYTES, parseUnitDuration, sanitizeFilename, UserFacingError } from './util.js';
 
@@ -388,7 +391,8 @@ export function isUnusedPlan(register, wanted) {
  *
  * `pastEnd` is the signature this download had before 4.23.0 when its --to is past
  * the end of the video: parts were planned up to it, and those that do not exist
- * kept it from finishing. Such a register is taken over and cut to the video.
+ * kept it from finishing. Such a register is taken over and cut to the video,
+ * which is `length` seconds long (see cutToEnd and grownPastTag).
  *
  * Resolves `{ file, registry, why }`: registry is null for a new plan, and why
  * says what is under the plain name when another had to be used. `grown` is
@@ -397,7 +401,7 @@ export function isUnusedPlan(register, wanted) {
  * is there only when the new plan takes the place of an unused one, and says
  * how that one differed.
  */
-export async function claimPartsName({ dir, file, signature, openEnd = false, grows = false, pastEnd = null }) {
+export async function claimPartsName({ dir, file, signature, openEnd = false, grows = false, pastEnd = null, length = null }) {
 	const entries = listNames(dir);
 	const registers = numberedRegisters(dir, file, { entries });
 	const first = registers.find((entry) => entry.n === 1);
@@ -410,12 +414,18 @@ export async function claimPartsName({ dir, file, signature, openEnd = false, gr
 		if (!sameDownload(entry.register?.signature, signature, openEnd)) continue;
 		if (grows && grownSince(entry.register, signature)) continue;
 		const registry = await loadRegistry(registryPath(join(dir, entry.file)), entry.register.signature);
-		if (registry) return { file: entry.file, registry, why: entry.n === 1 ? null : whyNot() };
+		if (!registry) continue;
+		const why = entry.n === 1 ? null : whyNot();
+		const endedAt = grownPastTag(dir, entry.file, registry, length);
+		if (endedAt == null) return { file: entry.file, registry, why };
+		const parts = [...registry.parts.slice(0, -1), { ...registry.parts.at(-1), savedTo: endedAt }];
+		return { file: entry.file, registry: { ...registry, parts }, why, grown: true };
 	}
 
 	for (const entry of pastEnd ? registers : []) {
 		const registry = await loadRegistry(registryPath(join(dir, entry.file)), pastEnd);
-		if (registry) return { file: entry.file, registry: cutToEnd(registry, signature), why: entry.n === 1 ? null : whyNot() };
+		const cut = registry && cutToEnd(dir, entry.file, registry, signature);
+		if (cut) return { file: entry.file, why: entry.n === 1 ? null : whyNot(), ...cut };
 	}
 
 	// The longest of them, should there be several: it has the most to keep.
@@ -440,14 +450,60 @@ export async function claimPartsName({ dir, file, signature, openEnd = false, gr
 	}
 }
 
+/** What a finished part says it holds (see parseStretch), or null when it is not there or does not say. */
+function stretchOfPart(dir, file, registry, part) {
+	const name = part.file ?? registryPartFilename(file, registry, part);
+	const stretch = parseStretch(readMp4Tags(join(dir, name))?.description);
+	return stretch?.to != null && Math.abs(stretch.from - part.from) < 1 ? stretch : null;
+}
+
+/** Whether a video `length` long has more by now than when a file that ran to its end was saved. */
+const wentOn = (stretch, length) => stretch.soFar && (stretch.total == null || length > stretch.total + 0.5);
+
 /**
- * A plan that went on past the end of the video, without what is not there. A
- * part that was saved is kept, whatever length it was planned at.
+ * Where the last part of a finished plan really ended, when that was the end of
+ * a running stream and the stream has gone on since; null otherwise. Up to
+ * 4.22.0 a register with a --to past the end said nothing of it, so the part
+ * itself is asked. Moved away it cannot be, and the register is then believed.
  */
-function cutToEnd(registry, signature) {
+export function grownPastTag(dir, file, registry, length) {
+	const last = registry?.parts?.at?.(-1);
+	if (!last?.done || registry.openEnd || last.savedTo != null || !(length > 0) || isChapterRegistry(registry)) return null;
+	const stretch = stretchOfPart(dir, file, registry, last);
+	return stretch && stretch.to < last.to - END_TOLERANCE_SECONDS && wentOn(stretch, length) ? stretch.to : null;
+}
+
+/**
+ * A plan that went on past the end of the video, without what is not there:
+ * `{ registry, grown }`, or null when it has to be left as it is.
+ *
+ * The last part saved may have been cut short by the end of a stream that has
+ * gone on since, and only the part itself says where. The rest then follows from
+ * there. One that is no longer beside the register is fetched once more: taking
+ * its planned length for what it holds could leave a hole nobody would notice.
+ */
+function cutToEnd(dir, file, registry, signature) {
 	const { to } = parseSignature(signature);
-	const parts = registry.parts.filter((part) => part.done || part.from < to).map((part) => (part.to > to ? { ...part, to } : part));
-	return { ...registry, signature, parts, openEnd: true };
+	const { complete, ...rest } = registry;
+	const nameWidth = Math.max(registry.nameWidth ?? 2, String(registry.parts.length).length);
+	const cut = (parts) => ({ ...rest, signature, nameWidth, parts: parts.map((part) => (part.to > to ? { ...part, to } : part)), openEnd: true });
+
+	const kept = registry.parts.filter((part) => part.done || part.from < to);
+	const at = kept.findLastIndex((part) => part.done);
+	if (at === -1) return { registry: cut(kept) };
+	const last = kept[at];
+	if (last.from >= to) return null;
+	const stretch = stretchOfPart(dir, file, registry, last);
+	if (!stretch) {
+		const { file: name, bytes, ...again } = last;
+		return { registry: cut(kept.map((part) => (part === last ? { ...again, done: false } : part))) };
+	}
+	if (!stretch.end || stretch.to >= last.to - END_TOLERANCE_SECONDS) return { registry: cut(kept) };
+
+	// It ran to the end there was, so nothing after it was ever saved.
+	const parts = [...kept.slice(0, at), { ...last, ...(stretch.soFar && { savedTo: stretch.to }) }];
+	if (!wentOn(stretch, to)) return { registry: cut(parts) };
+	return isChapterRegistry(registry) ? null : { registry: { ...cut(parts), parts }, grown: true };
 }
 
 /** How one download of an item differs from the one wanted, in words. */
@@ -569,8 +625,12 @@ export async function renameOver(from, to, { platform = process.platform, rename
  */
 export async function saveRegistry(path, registry, renaming) {
 	const temporary = `${path}.tmp`;
-	await writeFile(temporary, `${JSON.stringify(registry, null, 2)}\n`);
-	await renameOver(temporary, path, renaming);
+	try {
+		await writeFile(temporary, `${JSON.stringify(registry, null, 2)}\n`);
+		await renameOver(temporary, path, renaming);
+	} catch (error) {
+		throw writeFailure(error);
+	}
 }
 
 /** Every part saved: the register a finished run leaves behind. */
@@ -752,9 +812,10 @@ export function extendPlan(registry, { signature, to, at = new Date().toISOStrin
 /** What an extension did, in one line. */
 export function extendNotice(before, after) {
 	const last = before.parts.at(-1);
+	const end = after.parts.at(-1).to;
 	const finished = after.parts.filter((part) => part.done).length;
 	const kept = finished === 0 ? 'no part was finished yet' : finished === 1 ? 'the finished part is kept' : `the ${finished} finished parts are kept`;
-	return `The video has grown since this download was planned, from ${formatDuration(last.to)} to ${formatDuration(after.parts.at(-1).to)}: carrying on to its new end; ${kept}.`;
+	return `The video has grown since this download was planned, from ${formatDuration(last.to < end ? last.to : (last.savedTo ?? last.to))} to ${formatDuration(end)}: carrying on to its new end; ${kept}.`;
 }
 
 /**

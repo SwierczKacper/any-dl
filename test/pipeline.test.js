@@ -1344,7 +1344,9 @@ test('a --split past the end from before 4.23.0 is taken over with the parts it 
 		writeFileSync(register, JSON.stringify({ ...rest, openEnd: false, signature: saved.signature.replace(/:60$/, ':100'), parts: planned }));
 		site.requests.length = 0;
 		assert.equal((await go()).file, join(site.dir, OUTPUT));
-		assert.deepEqual(site.segmentRequests(), []);
+		// The stand-in's parts do not say what they hold, so the last one saved,
+		// which the end may have cut short, is fetched once more. Only that one.
+		assert.deepEqual(site.segmentRequests(), ['/4.ts', '/5.ts']);
 		assert.equal(readJsonFile(register).parts.length, 3);
 		assert.equal(readJsonFile(register).signature, saved.signature);
 		assert.equal(readJsonFile(register).complete, true);

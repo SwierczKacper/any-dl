@@ -145,16 +145,31 @@ test('a leftover lock with our own pid, as in a restarted container, is replaced
 	}
 });
 
-test('a lock of another machine, or container, counts while it is being touched', async () => {
+test('a lock of another machine, or container, counts for as long as it is touched', async () => {
 	const { utimes } = await import('node:fs/promises');
 	const directory = await scratch();
+	const watching = { watchFor: 600, lookEvery: 20 };
 	try {
 		const target = join(directory, 'stream.mp4');
-		await writeFile(`${target}.lock`, JSON.stringify({ pid: process.pid, host: 'not-this-one' }));
-		await assert.rejects(() => acquireLock(target), /already writing to this file/);
-		const before = new Date(Date.now() - 10 * 60_000);
-		await utimes(`${target}.lock`, before, before);
-		await (await acquireLock(target)).release();
+		const other = { pid: process.pid, host: 'not-this-one', id: 'theirs' };
+		await writeFile(`${target}.lock`, JSON.stringify(other));
+		// Its clock is an hour behind; what counts is that the time moves.
+		let at = Date.now() - 3_600_000;
+		const touching = setInterval(() => utimes(`${target}.lock`, new Date(at), new Date((at += 1000))), 50);
+		const said = [];
+		await assert.rejects(() => acquireLock(target, { ...watching, onWait: (text) => said.push(text) }), /already writing to this file/);
+		assert.equal(said.length, 1);
+		clearInterval(touching);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+
+		// Nobody touches it any more, though its clock is an hour ahead.
+		await utimes(`${target}.lock`, new Date(), new Date(Date.now() + 3_600_000));
+		const lock = await acquireLock(target, watching);
+
+		// Taken over in turn, say while this computer slept: no longer ours to remove.
+		await writeFile(`${target}.lock`, JSON.stringify(other));
+		await lock.release();
+		assert.equal(JSON.parse(await readFile(`${target}.lock`, 'utf8')).id, 'theirs');
 	} finally {
 		await rm(directory, { recursive: true, force: true });
 	}
