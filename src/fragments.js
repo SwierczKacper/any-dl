@@ -50,7 +50,7 @@ function tracksOf(moov) {
 			duration: 0,
 			// Only these run without a break; captions and the like come and go.
 			steady: type === 'vide' || type === 'soun',
-			end: null, // where its last fragment ended, in seconds
+			end: null, // where its last fragment ended, in seconds; set by follow()
 		});
 	}
 	const mvex = inside(moov, whole, 'mvex')[0];
@@ -89,8 +89,11 @@ function readTraf(moof, traf, tracks) {
 	return { track, wide, clock, begins: wide ? Number(moof.readBigUInt64BE(clock)) : moof.readUInt32BE(clock), ticks };
 }
 
-/** The moovs and moofs between two offsets of the file: `[{ type, at, body }]`, at being where the body is. */
-function movieBoxes(fd, from, to) {
+/**
+ * The moovs and moofs between two offsets: `[{ type, at, body }]`, at being where
+ * the body is. `read(buffer, position)` fills the buffer and answers how much it got.
+ */
+function movieBoxes(read, from, to) {
 	const found = [];
 	const near = Buffer.alloc(READ_AHEAD);
 	let begins = 0;
@@ -98,7 +101,7 @@ function movieBoxes(fd, from, to) {
 	for (let offset = from; offset + 8 <= to; ) {
 		if (offset < begins || offset + 16 > begins + held) {
 			begins = offset;
-			held = readSync(fd, near, 0, READ_AHEAD, offset);
+			held = read(near, offset);
 			if (held < 8) break;
 		}
 		const at = offset - begins;
@@ -113,13 +116,68 @@ function movieBoxes(fd, from, to) {
 		if (type === 'moov' || type === 'moof') {
 			if (length > MAX_BOX) throw new RangeError('not a box');
 			const body = Buffer.alloc(length - header);
-			if (readSync(fd, body, 0, body.length, offset + header) < body.length) throw new RangeError('cut off');
+			if (read(body, offset + header) < body.length) throw new RangeError('cut off');
 			found.push({ type, at: offset + header, body });
 		}
 		offset += length;
 	}
 	return found;
 }
+
+/**
+ * Follows the clock from piece to piece. `piece(boxes, start)` answers what has to
+ * be written to bring one back to the playlist, which has it at `start`:
+ * `{ writes: [{ at, bytes }], shift }`, or null when it cannot be done.
+ */
+function follow(tracks, { ahead = null, ends = {} } = {}) {
+	// `ahead` is how far the clock was ahead of the playlist, the piece before.
+	for (const [id, track] of tracks) track.end = ends[id] ?? null;
+	return {
+		state: () => ({ ahead, ends: Object.fromEntries([...tracks].filter(([, { end }]) => end != null).map(([id, { end }]) => [id, end])) }),
+		piece(found, start, { move = true } = {}) {
+			const runs = found
+				.filter(({ type }) => type === 'moof')
+				.flatMap(({ at: where, body }) =>
+					inside(body, { start: 0, end: body.length }, 'traf')
+						.map((traf) => readTraf(body, traf, tracks))
+						.filter(Boolean)
+						.map((run) => ({ ...run, where }))
+				);
+			// How each track that runs without a break begins this piece.
+			const steady = [...new Map(runs.filter(({ track }) => track.steady).reverse().map((run) => [run.track, run])).values()];
+			if (steady.length === 0) return { writes: [], shift: 0 };
+			const now = Math.min(...steady.map((run) => run.begins / run.track.timescale)) - start;
+
+			let shift = 0;
+			if (move && ahead != null && Math.abs(now - ahead) > JUMP_SECONDS) {
+				const gap = Math.min(...steady.filter(({ track }) => track.end != null).map((run) => run.begins / run.track.timescale - run.track.end));
+				// Never so far that a track would overlap what it had before.
+				shift = Math.min(gap, now - ahead);
+				// Later only if the clock did go back. Else the playlist lists a piece as
+				// longer than it is, and a standstill would be made where there is none.
+				if (Math.abs(shift) <= JUMP_SECONDS || (shift < 0 && gap > -JUMP_SECONDS)) shift = 0;
+			}
+			const moved = runs.map((run) => ({ ...run, to: Math.max(0, Math.round(run.begins - shift * run.track.timescale)) }));
+			// A clock that started anew can be too narrow for where it belongs. Moving
+			// only some of them would part picture and sound.
+			if (moved.some(({ wide, to }) => !wide && to > 0xffffffff)) return null;
+
+			const writes = [];
+			for (const { track, wide, clock, where, to, ticks } of moved) {
+				track.end = (to + ticks) / track.timescale;
+				if (shift === 0) continue;
+				const bytes = Buffer.alloc(wide ? 8 : 4);
+				if (wide) bytes.writeBigUInt64BE(BigInt(to));
+				else bytes.writeUInt32BE(to);
+				writes.push({ at: where + clock, bytes });
+			}
+			ahead = now - shift;
+			return { writes, shift };
+		},
+	};
+}
+
+const moovIn = (found) => found.find(({ type }) => type === 'moov')?.body ?? Buffer.alloc(0);
 
 /**
  * Make the clock of a fragmented MP4 follow the playlist across the breaks in it,
@@ -140,49 +198,19 @@ export async function closeGaps(path, { pieces, offsets, signal = null }) {
 	if (first === -1) return 0;
 
 	const fd = openSync(path, 'r+');
+	const read = (buffer, position) => readSync(fd, buffer, 0, buffer.length, position);
 	try {
-		const tracks = tracksOf(movieBoxes(fd, 0, offsets[0]).find(({ type }) => type === 'moov')?.body ?? Buffer.alloc(0));
-		let ahead = null; // of the playlist, the piece before
+		const clock = follow(tracksOf(moovIn(movieBoxes(read, 0, offsets[0]))));
 		let closed = 0;
 		for (let i = first - 1; i < pieces.length; i += 1) {
 			// Lets a Ctrl+C through, and never between two halves of a piece.
 			if (i % 50 === 0) await new Promise((resolve) => setImmediate(resolve));
 			if (signal?.aborted) break;
 
-			const moofs = movieBoxes(fd, i === 0 ? 0 : offsets[i - 1], offsets[i]).filter(({ type }) => type === 'moof');
-			const runs = moofs.flatMap(({ at: where, body }) =>
-				inside(body, { start: 0, end: body.length }, 'traf').map((traf) => readTraf(body, traf, tracks)).filter(Boolean).map((run) => ({ ...run, where }))
-			);
-			// How each track that runs without a break begins this piece.
-			const steady = [...new Map(runs.filter(({ track }) => track.steady).reverse().map((run) => [run.track, run])).values()];
-			if (steady.length === 0) continue;
-			const begins = Math.min(...steady.map((run) => run.begins / run.track.timescale));
-			const now = begins - (pieces[i].start - pieces[0].start);
-
-			let shift = 0;
-			if (ahead != null && Math.abs(now - ahead) > JUMP_SECONDS) {
-				const gap = Math.min(...steady.filter(({ track }) => track.end != null).map((run) => run.begins / run.track.timescale - run.track.end));
-				// Never so far that a track would overlap what it had before.
-				shift = Math.min(gap, now - ahead);
-				// Later only if the clock did go back. Else the playlist lists a piece as
-				// longer than it is, and a standstill would be made where there is none.
-				if (Math.abs(shift) <= JUMP_SECONDS || (shift < 0 && gap > -JUMP_SECONDS)) shift = 0;
-			}
-			const moved = runs.map((run) => ({ ...run, to: Math.max(0, Math.round(run.begins - shift * run.track.timescale)) }));
-			// A clock that started anew can be too narrow for where it belongs. Moving
-			// only some of them would part picture and sound.
-			if (moved.some(({ wide, to }) => !wide && to > 0xffffffff)) break;
-
-			for (const { track, wide, clock, where, to, ticks } of moved) {
-				track.end = (to + ticks) / track.timescale;
-				if (shift === 0) continue;
-				const bytes = Buffer.alloc(wide ? 8 : 4);
-				if (wide) bytes.writeBigUInt64BE(BigInt(to));
-				else bytes.writeUInt32BE(to);
-				writeSync(fd, bytes, 0, bytes.length, where + clock);
-			}
-			ahead = now - shift;
-			closed += Math.abs(shift);
+			const change = clock.piece(movieBoxes(read, i === 0 ? 0 : offsets[i - 1], offsets[i]), pieces[i].start);
+			if (!change) break;
+			for (const { at: where, bytes } of change.writes) writeSync(fd, bytes, 0, bytes.length, where);
+			closed += Math.abs(change.shift);
 		}
 		return closed;
 	} catch (error) {
@@ -191,4 +219,41 @@ export async function closeGaps(path, { pieces, offsets, signal = null }) {
 	} finally {
 		closeSync(fd);
 	}
+}
+
+const reader = (buffer) => (into, position) => buffer.copy(into, 0, position);
+
+/**
+ * The same for a recording, whose pieces are put right before they are written:
+ * whatever happens to it, what is in the file is good. `init` is the file's init
+ * segment and `saved` what `state()` said when an earlier run stopped.
+ *
+ * `fix(piece, start, broken)` changes the piece in place; `start` is how much the
+ * file held before it. Nothing is moved before the first break, as in closeGaps().
+ */
+export function createLiveClock(init, saved = null) {
+	let broken = saved?.broken ?? false;
+	let lost = saved?.lost ?? false;
+	let clock = null;
+	try {
+		clock = follow(tracksOf(moovIn(movieBoxes(reader(init), 0, init.length))), saved ?? {});
+	} catch (error) {
+		if (!(error instanceof RangeError)) throw error;
+		lost = true;
+	}
+	return {
+		fix(piece, start, afterBreak = false) {
+			broken ||= afterBreak;
+			if (lost) return;
+			try {
+				const change = clock.piece(movieBoxes(reader(piece), 0, piece.length), start, { move: broken });
+				if (change) for (const { at: where, bytes } of change.writes) bytes.copy(piece, where);
+				else lost = true;
+			} catch (error) {
+				if (!(error instanceof RangeError)) throw error;
+				lost = true;
+			}
+		},
+		state: () => ({ broken, lost, ...clock?.state() }),
+	};
 }
