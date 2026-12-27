@@ -1,4 +1,5 @@
 import { open, readFile, rm, stat, truncate, writeFile } from 'node:fs/promises';
+import { createLiveClock } from './fragments.js';
 import { fetchSegment as defaultFetchSegment, retryAfterMs, writeFailure } from './downloader.js';
 import { parseAttributes } from './hls.js';
 import { getText as defaultGetText } from './http.js';
@@ -265,6 +266,7 @@ export function createLiveTracker({ lastLiveSeq = null, lastPdt = null } = {}) {
 			const { segments } = playlist;
 			if (segments.length === 0) return { fresh: [], adverts: [], missedSeconds: 0, changed: false };
 
+			let renumbered = false;
 			if (lastSeq != null && segments.at(-1).seq < lastSeq) {
 				// Every segment already seen: a lagging edge serving an older copy of
 				// this same playlist. Nothing in it is new, and the sequence it has
@@ -276,6 +278,7 @@ export function createLiveTracker({ lastLiveSeq = null, lastPdt = null } = {}) {
 				// Otherwise a sequence that went backwards is a new session, whatever
 				// the caller thinks.
 				lastSeq = null;
+				renumbered = true;
 			}
 
 			const sameSession = lastSeq != null;
@@ -283,6 +286,7 @@ export function createLiveTracker({ lastLiveSeq = null, lastPdt = null } = {}) {
 			const added = segments.filter(isNew);
 			const fresh = added.filter((segment) => !segment.advert);
 			const adverts = added.filter((segment) => segment.advert);
+			if (renumbered && fresh[0]) fresh[0].discontinuity = true;
 			for (const segment of segments) {
 				seen.delete(segment.url);
 				seen.add(segment.url);
@@ -384,6 +388,7 @@ export function createArchiveReader({ next = 0, source = null, lastPdt = null, e
 					segment.byteRange &&
 					last.url === segment.url &&
 					last.init === segment.init &&
+					!segment.discontinuity &&
 					last.byteRange.offset + last.byteRange.length === segment.byteRange.offset &&
 					last.seconds + segment.seconds <= JOIN_SECONDS
 				) {
@@ -399,6 +404,7 @@ export function createArchiveReader({ next = 0, source = null, lastPdt = null, e
 					byteRange: segment.byteRange ? { ...segment.byteRange } : null,
 					seconds: segment.seconds,
 					init: segment.init,
+					discontinuity: segment.discontinuity,
 					end: segment.seq + 1,
 					pdtEnd,
 				});
@@ -598,6 +604,10 @@ export async function recordLive({
 	let header = null;
 	let headerChecked = !previous || previous.format !== 'fmp4';
 	let currentInit = null;
+	// Fragments carry their own clock, which runs on through whatever the file goes
+	// without: a reconnect, an advert, a piece that was missed, the time between runs.
+	let clock = null;
+	let apart = Boolean(previous);
 	let inAdvert = 0;
 
 	const handle = await open(target, 'a');
@@ -628,6 +638,7 @@ export async function recordLive({
 			segments,
 			advertSeconds,
 			missedSeconds,
+			...((clock || previous?.clock) && { clock: clock?.state() ?? previous.clock }),
 			...tracker.snapshot(),
 		};
 		try {
@@ -652,6 +663,7 @@ export async function recordLive({
 	const missed = (amount, why) => {
 		if (amount <= 0) return;
 		missedSeconds += amount;
+		apart = true;
 		onEvent?.({ type: 'missed', seconds: amount, why });
 	};
 
@@ -687,10 +699,19 @@ export async function recordLive({
 				header = fetched;
 				if (bytes === 0) await addToFile(header);
 			}
+			clock ??= createLiveClock(header, previous?.clock);
 			currentInit = segment.init;
 		}
 		format = segmentFormat;
 		return 'ok';
+	};
+
+	const addPiece = async (piece, data) => {
+		clock?.fix(data, seconds, apart || piece.discontinuity);
+		await addToFile(data);
+		apart = false;
+		seconds += piece.seconds;
+		segments += 1;
 	};
 
 	let url = playlistUrl;
@@ -778,6 +799,7 @@ export async function recordLive({
 
 				for (const segment of taken.adverts) {
 					if (inAdvert === 0) onEvent?.({ type: 'advert-start' });
+					apart = true;
 					inAdvert += segment.seconds;
 					advertSeconds += segment.seconds;
 				}
@@ -842,6 +864,7 @@ export async function recordLive({
 					url = next;
 					if (archive) archive.open(url);
 					else tracker.newSession();
+					apart = true;
 					onEvent?.({ type: 'reopened' });
 					continue;
 				}
@@ -896,9 +919,7 @@ export async function recordLive({
 					}
 					missed(piece.seconds, 'failed');
 				} else {
-					await addToFile(results[index].buffer);
-					seconds += piece.seconds;
-					segments += 1;
+					await addPiece(piece, results[index].buffer);
 				}
 				archive.done(piece);
 				changed = true;
@@ -936,9 +957,7 @@ export async function recordLive({
 				await saveState();
 				return false;
 			}
-			await addToFile(result.buffer);
-			seconds += segment.seconds;
-			segments += 1;
+			await addPiece(segment, result.buffer);
 		}
 
 		await saveState();

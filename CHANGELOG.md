@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.23.6
+
+- **A live recording no longer freezes where something is missing from it.** When
+  the broadcaster reconnected, an advert was left out, a piece could not be had or
+  the recording was carried on later, the picture stood still for as long. This is
+  about streams that come as fragmented MP4, with `--live` and with `--from-start`;
+  4.23.5 did the same for downloads. Recordings made before are not changed.
+
 ## 4.23.5
 
 - **Twitch VODs of a broadcast that was interrupted download again.** Some of them

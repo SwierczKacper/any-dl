@@ -1373,8 +1373,9 @@ anything. After the broadcaster has reconnected the playlist may name another
 one; if it holds the same thing the video is saved as usual, and if not you are
 told where it changes, to save each side with `--to` and `--from`. The clock in
 the pieces has usually moved on during such a break, which would leave the
-picture standing still; that is closed up before ffmpeg gets the file. Encrypted
-streams are not supported.
+picture standing still; that is closed up before ffmpeg gets the file. A live
+recording has it done piece by piece as it is written, also where an advert was
+left out or a piece could not be had. Encrypted streams are not supported.
 
 The same pass writes the chapters into the MP4. They are handed to ffmpeg as a
 small metadata file alongside the video — still no re-encoding — after being
