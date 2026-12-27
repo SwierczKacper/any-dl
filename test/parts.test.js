@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,6 +18,8 @@ import {
 	planSeconds,
 	registryComplete,
 	registryPartFilename,
+	checkPlan,
+	isShortCopy,
 	claimPartsName,
 	extendNotice,
 	extendPlan,
@@ -30,6 +32,8 @@ import {
 	replanRemaining,
 	saveRegistry,
 } from '../src/parts.js';
+import { taggedMp4 } from '../scripts/tagged-mp4.mjs';
+import { formatStretch } from '../src/stretch.js';
 import { NAME_MAX_BYTES, sanitizeFilename, UserFacingError } from '../src/util.js';
 
 // 1080p60 at ~9.1 Mbps, the shape this was written for.
@@ -1014,32 +1018,127 @@ async function pastTheEnd({ to, done, endsAt = null, soFar = true, total = 150, 
 
 const planOf = ({ registry }) => registry.parts.map((part) => `${part.from}-${part.to}${part.done ? '*' : ''}${part.savedTo ? `@${part.savedTo}` : ''}`).join(' ');
 
-test('a part cut short by the end of a stream that has gone on since is followed from where it ended', async () => {
-	await pastTheEnd({ to: 400, done: 3, endsAt: 150 }, async ({ claim }) => {
-		const same = await claim(150);
-		assert.equal(planOf(same), '0-60* 60-120* 120-150*@150');
-		assert.ok(!same.grown);
+/** The claim, and the plan after an extension it still needs. */
+const settled = async (claim, now, to = now) => {
+	const claimed = await claim(now);
+	const registry = claimed.grown ? extendPlan(claimed.registry, { signature: `twitch:42:720p60:0:${to}`, to }) : claimed.registry;
+	return { ...claimed, registry };
+};
 
-		const later = await claim(280);
-		assert.equal(later.grown, true);
-		const longer = extendPlan(later.registry, { signature: 'twitch:42:720p60:0:280', to: 280 });
-		assert.deepEqual(longer.parts.slice(3).map((part) => [part.index, part.from, part.to]), [[4, 150, 210], [5, 210, 270], [6, 270, 280]]);
+test('a last part cut short is followed from where it ended', async () => {
+	await pastTheEnd({ to: 400, done: 3, endsAt: 150 }, async ({ claim }) => {
+		assert.equal(planOf(await settled(claim, 150)), '0-60* 60-120* 120-150*@150');
+		const later = await settled(claim, 280);
+		assert.equal(planOf(later), '0-60* 60-120* 120-180*@150 150-210 210-270 270-280');
+	});
+	// The listed length runs a little ahead of what there is.
+	await pastTheEnd({ to: 400, done: 3, endsAt: 146 }, async ({ claim }) => assert.equal(planOf(await settled(claim, 150)), '0-60* 60-120* 120-150*@146'));
+	// However little is missing.
+	await pastTheEnd({ to: 180, done: 3, endsAt: 179, total: 179 }, async ({ claim }) => assert.equal(planOf(await settled(claim, 280, 180)), '0-60* 60-120* 120-180*@179 165-180'));
+
+	const long = { version: 1, signature: 'twitch:42:720p60:0:9000', splitSeconds: 9000, parts: [{ index: 1, from: 0, to: 9000, done: true, savedTo: 5000, listed: 5003 }], complete: true };
+	const checked = checkPlan('/nowhere', 's.mp4', long, { to: 9000, length: 9500 });
+	assert.equal(checked.grown, true);
+	assert.equal(planOf({ registry: extendPlan(checked.registry, { signature: long.signature, to: 9000 }) }), '0-9000*@5000 5000-9000');
+	assert.equal(checkPlan('/nowhere', 's.mp4', long, { to: 9000, length: 5003 }).changed, false);
+
+	// A stream that has stalled: the added part is fetched again, not followed by more.
+	const added = { index: 2, from: 135, to: 150, done: true, savedTo: 140, listed: 151 };
+	const stalled = { version: 1, signature: 'twitch:42:720p60:0:150', splitSeconds: 60, parts: [{ index: 1, from: 0, to: 150, done: true, savedTo: 140, listed: 149 }, added] };
+	const next = checkPlan('/nowhere', 's.mp4', stalled, { to: 150, length: 152 });
+	const plan = extendPlan(next.registry, { signature: stalled.signature, to: 150 });
+	assert.equal(planOf({ registry: plan }), '0-150*@140 135-150');
+	assert.equal(plan.parts[1].again, true);
+});
+
+test('every finished part has to reach the next, whoever wrote the register', async () => {
+	const parts = [
+		{ index: 1, from: 0, to: 60, done: true },
+		{ index: 2, from: 60, to: 120, done: true, savedTo: 90, listed: 91 },
+		{ index: 3, from: 120, to: 180, done: true, savedTo: 150, listed: 151 },
+		{ index: 4, from: 150, to: 210, done: true },
+	];
+	const register = { version: 1, signature: 'twitch:42:720p60:0:210', openEnd: true, splitSeconds: 60, parts, complete: true };
+	const checked = checkPlan('/nowhere', 's.mp4', register, { to: 210, openEnd: true });
+	assert.equal(planOf(checked), '0-60* 60-120 120-180*@150 150-210*');
+	assert.equal(checked.registry.complete, undefined);
+	assert.equal(checked.grown, false);
+	// It can be re-cut all the same; there is nothing left to cut.
+	assert.equal(replanRemaining(checked.registry, { splitSeconds: 30 }).changed, false);
+	// What was asked for lies before the hole.
+	assert.equal(checkPlan('/nowhere', 's.mp4', register, { to: 80, length: 210 }).changed, false);
+});
+
+test('a plan by chapter that a running stream has outgrown is left alone', async () => {
+	const parts = [{ index: 1, from: 0, to: 100, done: true, title: 'A' }, { index: 2, from: 100, to: 400, done: true, title: 'B', savedTo: 150, listed: 150 }];
+	const register = { version: 1, signature: 'twitch:42:720p60:0:400:chapters', parts, complete: true };
+	assert.equal(checkPlan('/nowhere', 's.mp4', register, { to: 280, doubtLast: true }), null);
+	assert.equal(checkPlan('/nowhere', 's.mp4', register, { to: 150, doubtLast: true }).changed, false);
+});
+
+test('chapters kept with --chapter need not touch, finished or not', async () => {
+	const parts = [{ index: 1, from: 0, to: 100, done: true, title: 'A' }, { index: 2, from: 200, to: 280, done: true, title: 'A' }];
+	await withFolder({}, async (dir) => {
+		for (const [i, part] of parts.entries()) {
+			await writeFile(join(dir, `s - part 0${i + 1} - A.mp4`), taggedMp4({ durationSec: part.to - part.from, description: formatStretch({ from: part.from, to: part.to, total: 280 }) }));
+		}
+		for (const more of [[], [{ index: 3, from: 300, to: 400, done: false, title: 'A' }]]) {
+			const register = { version: 1, signature: 'twitch:42:720p60:0:400:chapters=a', parts: [...parts, ...more] };
+			const checked = checkPlan(dir, 's.mp4', register, { to: 400 });
+			assert.equal(checked?.changed, false);
+			assert.equal(checked.registry, register);
+		}
 	});
 });
 
-test('the same when that part was the last one planned, so the register says complete', async () => {
+test('a plan by chapter past the end is put right while the chapters are the same', () => {
+	const parts = [{ index: 1, from: 0, to: 100, done: true, title: 'A' }, { index: 2, from: 100, to: 400, done: true, title: 'B' }];
+	const register = { version: 1, signature: 'twitch:42:720p60:0:400:chapters', parts, complete: true };
+	const now = [{ from: 0, to: 100, title: 'A' }, { from: 100, to: 280, title: 'B' }];
+	const check = (chapters) => checkPlan('/nowhere', 's.mp4', register, { to: 280, openEnd: true, doubtLast: true, chapters });
+	assert.equal(planOf(check(now)), '0-100* 100-400');
+	assert.equal(check([now[0], { ...now[1], to: 200 }, { from: 200, to: 280, title: 'C' }]), null);
+	assert.equal(check([now[0], { ...now[1], title: 'C' }]), null);
+});
+
+test('only the short copy of a part, from the same link, is written over', async () => {
+	await withFolder({}, async (dir) => {
+		const registry = { parts: [{ index: 1, from: 0, to: 60, done: false, again: true }] };
+		const write = (to, comment) => writeFile(join(dir, 's - part 01.mp4'), taggedMp4({ durationSec: to, comment, description: formatStretch({ from: 0, to, total: 200 }) }));
+		const short = (part = registry.parts[0]) => isShortCopy(dir, 's.mp4', registry, part, 'https://x/1');
+		await write(30, 'https://x/1');
+		assert.equal(short(), true);
+		assert.equal(short({ ...registry.parts[0], again: undefined }), false);
+		await write(60, 'https://x/1');
+		assert.equal(short(), false);
+		await write(30, 'https://x/2');
+		assert.equal(short(), false);
+	});
+});
+
+test('a register that makes no sense does not stop a batch', async () => {
+	const { savedInParts } = await import('../src/batch.js');
+	const good = { index: 1, from: 0, to: 60, done: true };
+	for (const parts of [undefined, [], [null], [{ ...good, file: 5 }]]) {
+		await withFolder({ 's.parts.json': JSON.stringify({ version: 1, signature: 'twitch:42:720p60:0:60', complete: true, parts }) }, async (dir) => {
+			assert.equal(savedInParts(join(dir, 's.mp4'), { provider: 'twitch', id: '42', from: 0, to: 60, length: 60 }), null);
+		});
+	}
+});
+
+test('a complete register with a short last part is neither believed nor skipped by a batch', async () => {
 	await pastTheEnd({ to: 180, done: 3, endsAt: 150 }, async ({ dir, claim }) => {
 		const { savedInParts } = await import('../src/batch.js');
-		for (const now of [170, 280]) {
-			const claimed = await claim(now);
-			assert.equal(claimed.grown, true, `at ${now}`);
-			assert.equal(claimed.registry.parts.at(-1).savedTo, 150);
-		}
+		assert.equal(planOf(await settled(claim, 170)), '0-60* 60-120* 120-170*@150 150-170');
+		const claimed = await settled(claim, 280, 180);
+		assert.equal(planOf(claimed), '0-60* 60-120* 120-180*@150 150-180');
+		assert.equal(claimed.registry.complete, undefined);
 		const wanted = { provider: 'twitch', id: '42', from: 0, to: 180, openEnd: false };
 		assert.equal(savedInParts(join(dir, 's.mp4'), { ...wanted, length: 280 }), null);
+		assert.equal(savedInParts(join(dir, 's.mp4'), { ...wanted, to: 140, length: 280 }), join(dir, 's.mp4'));
 	});
 	// Saved when the video was over, or long enough: nothing to add.
-	await pastTheEnd({ to: 180, done: 3, endsAt: 180, total: 200 }, async ({ claim }) => assert.ok(!(await claim(280)).grown));
+	await pastTheEnd({ to: 180, done: 3, endsAt: 180, total: 200 }, async ({ claim }) => assert.ok(!(await claim(280)).changed));
 });
 
 test('a part of such a plan that was moved away is fetched once more rather than believed', async () => {
@@ -1055,4 +1154,17 @@ test('cutting such a plan keeps the width of its numbers', async () => {
 		const { registry } = await claim(280);
 		assert.equal(registryPartFilename('s.mp4', registry, registry.parts[2]), 's - part 003.mp4');
 	});
+});
+
+test('an end asked for a second past the listed one is carried on to once the stream gets there', async () => {
+	const dir = await mkdtemp(join(tmpdir(), 'any-dl-past-'));
+	try {
+		const parts = [{ index: 1, from: 0, to: 149, done: true }];
+		writeFileSync(join(dir, 's.parts.json'), JSON.stringify({ version: 1, signature: 'twitch:42:720p60:0:149', openEnd: true, splitSeconds: 600, parts, complete: true }));
+		const claimed = await claimPartsName({ dir, file: 's.mp4', signature: 'twitch:42:720p60:0:150', grows: true, length: 200 });
+		assert.equal(claimed.file, 's.mp4');
+		assert.equal(claimed.grown, true);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
 });

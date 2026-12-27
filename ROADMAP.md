@@ -208,6 +208,10 @@ before it becomes anything more than a line in this section.
   chapter, the last game may still have been going when its part was saved, and
   a second part of the same game would have to follow it, so the longer video
   goes to `… (2)` and is downloaded from the start. Nothing is lost.
+- **The last seconds of a running stream split with `--split` can stay out.** Its
+  listed length runs a few seconds ahead of what can be fetched. If the finished
+  VOD has to the second the length listed when the last part was saved, a later
+  run sees nothing new and does not look for the rest.
 - **Folding accents also strips emoji variation selectors.** U+FE0F goes, so
   `❤️` in a title is saved as the plain-text `❤`. Harmless, and left alone on
   purpose: keeping it would rename files that resuming and skipping look for.

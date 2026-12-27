@@ -270,15 +270,14 @@ function sameDownload(signature, wanted, openEnd) {
 
 /**
  * Whether a register's last part ended before the length then listed, as it does
- * on a running stream, and the video, now `to` long, has more than that by now.
- * Too little may have been added for the two lengths to look different. The very
- * length it was saved at says nothing new: there may never be more.
+ * on a running stream, and the video, `length` long by now, may have gone on
+ * since. A length that is still the same says nothing new: there may never be
+ * more. A shorter one does, for a stream can end just before the length it had.
  */
-function endedShort(register, to) {
-	const listed = parseSignature(register?.signature)?.to;
-	const savedTo = register?.openEnd === true ? register.parts?.at?.(-1)?.savedTo : null;
-	if (savedTo == null || Math.round(to) === listed || to < listed - END_TOLERANCE_SECONDS) return false;
-	return to > savedTo + END_TOLERANCE_SECONDS;
+function endedShort(register, to, length) {
+	const last = register?.parts?.at?.(-1);
+	const listed = last?.listed ?? parseSignature(register?.signature)?.to;
+	return last?.savedTo != null && Math.abs(length - listed) > 0.5 && to > last.savedTo + END_TOLERANCE_SECONDS;
 }
 
 /**
@@ -287,12 +286,12 @@ function endedShort(register, to) {
  * kept only the games named with --chapter never does. `openEnd` as above; with no
  * `to` at all the length is unknown, and then nothing can be said to cover it.
  */
-export function registerCovers(register, { provider, id, from, to, openEnd = false }) {
+export function registerCovers(register, { provider, id, from, to, openEnd = false, length = to }) {
 	const has = parseSignature(register?.signature);
 	if (!has || has.provider !== provider || has.id !== String(id)) return false;
 	if (has.mode?.startsWith('chapters=')) return false;
 	if (has.from > Math.round(from ?? 0)) return false;
-	if (openEnd && endedShort(register, to)) return false;
+	if (endedShort(register, to, length)) return false;
 	return to != null && has.to >= Math.round(to) - (openEnd ? END_TOLERANCE_SECONDS : 0);
 }
 
@@ -347,12 +346,13 @@ function hasPartFiles(file, entries) {
  * does a plan by chapter: the last game may have gone on, and its part would
  * be followed by another of the same name.
  */
-function grownSince(register, wanted) {
+function grownSince(register, wanted, openEnd) {
 	const has = parseSignature(register?.signature);
 	const wants = parseSignature(wanted);
 	if (register?.openEnd !== true || !has || !wants || has.mode != null) return false;
 	const same = ['provider', 'id', 'quality', 'from', 'mode'].every((field) => has[field] === wants[field]);
-	return same && (wants.to > has.to + END_TOLERANCE_SECONDS || endedShort(register, wants.to));
+	// The listed end may be a second or two off. An end asked for is exact.
+	return same && wants.to > has.to + (openEnd ? END_TOLERANCE_SECONDS : 0);
 }
 
 /**
@@ -392,16 +392,19 @@ export function isUnusedPlan(register, wanted) {
  * `pastEnd` is the signature this download had before 4.23.0 when its --to is past
  * the end of the video: parts were planned up to it, and those that do not exist
  * kept it from finishing. Such a register is taken over and cut to the video,
- * which is `length` seconds long (see cutToEnd and grownPastTag).
+ * which is `length` seconds long (see cutToEnd and checkPlan). `chapters` are the
+ * parts a split by chapter would have now.
  *
  * Resolves `{ file, registry, why }`: registry is null for a new plan, and why
- * says what is under the plain name when another had to be used. `grown` is
+ * says what is under the plain name when another had to be used. `changed` is there,
+ * and true, when the registry differs from the one on disk and is to be saved
+ * before anything else. `grown` is
  * there, and true, when the registry has yet to be extended (extendPlan) to the
  * length the video has now. `replaces`
  * is there only when the new plan takes the place of an unused one, and says
  * how that one differed.
  */
-export async function claimPartsName({ dir, file, signature, openEnd = false, grows = false, pastEnd = null, length = null }) {
+export async function claimPartsName({ dir, file, signature, openEnd = false, grows = false, pastEnd = null, length = null, chapters = null, onWait = null }) {
 	const entries = listNames(dir);
 	const registers = numberedRegisters(dir, file, { entries });
 	const first = registers.find((entry) => entry.n === 1);
@@ -412,35 +415,35 @@ export async function claimPartsName({ dir, file, signature, openEnd = false, gr
 
 	for (const entry of registers) {
 		if (!sameDownload(entry.register?.signature, signature, openEnd)) continue;
-		if (grows && grownSince(entry.register, signature)) continue;
+		if (grows && grownSince(entry.register, signature, openEnd)) continue;
 		const registry = await loadRegistry(registryPath(join(dir, entry.file)), entry.register.signature);
 		if (!registry) continue;
 		const why = entry.n === 1 ? null : whyNot();
-		const endedAt = grownPastTag(dir, entry.file, registry, length);
-		if (endedAt == null) return { file: entry.file, registry, why };
-		const parts = [...registry.parts.slice(0, -1), { ...registry.parts.at(-1), savedTo: endedAt }];
-		return { file: entry.file, registry: { ...registry, parts }, why, grown: true };
+		const checked = checkPlan(dir, entry.file, registry, { to: parseSignature(signature).to, length: length ?? undefined, openEnd, chapters });
+		if (checked) return { file: entry.file, why, ...claimedAs(checked, registry) };
 	}
 
 	for (const entry of pastEnd ? registers : []) {
 		const registry = await loadRegistry(registryPath(join(dir, entry.file)), pastEnd);
-		const cut = registry && cutToEnd(dir, entry.file, registry, signature);
-		if (cut) return { file: entry.file, why: entry.n === 1 ? null : whyNot(), ...cut };
+		const cut = registry && cutToEnd(dir, entry.file, registry, signature, chapters);
+		if (cut) return { file: entry.file, why: entry.n === 1 ? null : whyNot(), ...claimedAs(cut) };
 	}
 
 	// The longest of them, should there be several: it has the most to keep.
-	const shorter = grows ? registers.filter((entry) => grownSince(entry.register, signature)) : [];
+	const shorter = grows ? registers.filter((entry) => grownSince(entry.register, signature, openEnd)) : [];
 	shorter.sort((a, b) => parseSignature(b.register.signature).to - parseSignature(a.register.signature).to);
 	for (const entry of shorter) {
 		const registry = await loadRegistry(registryPath(join(dir, entry.file)), entry.register.signature);
-		if (registry && planSeconds(registry) > 0) return { file: entry.file, registry, why: entry.n === 1 ? null : whyNot(), grown: true };
+		if (!registry || !(planSeconds(registry) > 0)) continue;
+		const checked = checkPlan(dir, entry.file, registry, { to: parseSignature(signature).to, length: length ?? undefined, openEnd });
+		return { file: entry.file, why: entry.n === 1 ? null : whyNot(), ...claimedAs({ ...checked, grown: true }) };
 	}
 
 	const taken = new Map(registers.map((entry) => [entry.n, entry.register]));
 	for (let n = 1; ; n += 1) {
 		const name = numberedName(file, n);
 		if (hasPartFiles(name, entries)) continue;
-		if (taken.has(n) && (!isUnusedPlan(taken.get(n), signature) || (await lockedByAnother(join(dir, name))))) continue;
+		if (taken.has(n) && (!isUnusedPlan(taken.get(n), signature) || (await lockedByAnother(join(dir, name), { onWait })))) continue;
 		return {
 			file: name,
 			registry: null,
@@ -450,60 +453,122 @@ export async function claimPartsName({ dir, file, signature, openEnd = false, gr
 	}
 }
 
+/** What checkPlan() found, as claimPartsName() says it; `asItWas` when it found nothing. */
+function claimedAs({ registry, changed, grown }, asItWas = registry) {
+	return { registry: changed || grown ? registry : asItWas, ...(changed && { changed: true }), ...(grown && { grown: true }) };
+}
+
 /** What a finished part says it holds (see parseStretch), or null when it is not there or does not say. */
 function stretchOfPart(dir, file, registry, part) {
 	const name = part.file ?? registryPartFilename(file, registry, part);
-	const stretch = parseStretch(readMp4Tags(join(dir, name))?.description);
-	return stretch?.to != null && Math.abs(stretch.from - part.from) < 1 ? stretch : null;
-}
-
-/** Whether a video `length` long has more by now than when a file that ran to its end was saved. */
-const wentOn = (stretch, length) => stretch.soFar && (stretch.total == null || length > stretch.total + 0.5);
-
-/**
- * Where the last part of a finished plan really ended, when that was the end of
- * a running stream and the stream has gone on since; null otherwise. Up to
- * 4.22.0 a register with a --to past the end said nothing of it, so the part
- * itself is asked. Moved away it cannot be, and the register is then believed.
- */
-export function grownPastTag(dir, file, registry, length) {
-	const last = registry?.parts?.at?.(-1);
-	if (!last?.done || registry.openEnd || last.savedTo != null || !(length > 0) || isChapterRegistry(registry)) return null;
-	const stretch = stretchOfPart(dir, file, registry, last);
-	return stretch && stretch.to < last.to - END_TOLERANCE_SECONDS && wentOn(stretch, length) ? stretch.to : null;
+	const tags = readMp4Tags(join(dir, name));
+	const stretch = parseStretch(tags?.description);
+	return stretch?.to != null && Math.abs(stretch.from - part.from) < 1 ? { ...stretch, link: tags.comment } : null;
 }
 
 /**
- * A plan that went on past the end of the video, without what is not there:
- * `{ registry, grown }`, or null when it has to be left as it is.
+ * Check a register against what its parts really hold: `{ registry, changed,
+ * grown }`, or null when its plan cannot be put right and is to be left alone.
  *
- * The last part saved may have been cut short by the end of a stream that has
- * gone on since, and only the part itself says where. The rest then follows from
- * there. One that is no longer beside the register is fetched once more: taking
- * its planned length for what it holds could leave a hole nobody would notice.
+ * A part cut short by the end of a running stream holds less than was planned for
+ * it. The register says so in `savedTo`, but not in every version, and then the
+ * file does. Believed to be full, it leaves a hole nobody would notice. So each
+ * finished part has to reach the one after it, and the last one the end asked for
+ * (`to`), unless the video, `length` long now, has not gone on since.
+ *
+ * One with others saved after it is fetched again whole, for those keep their
+ * numbers. After the last one the plan goes on from where that ended: `grown`,
+ * and then extendPlan() is still to be called. Unless the part to follow would
+ * begin about where this one does, as on a stream that has stalled, where each run
+ * would add one more; then this one is fetched again. `doubtLast` has the last one
+ * fetched again also when nothing tells where it ended.
+ *
+ * A plan by chapter is only touched while the chapters are still the ones it was
+ * made for: `chapters` are the parts it would have now. Otherwise null.
  */
-function cutToEnd(dir, file, registry, signature) {
-	const { to } = parseSignature(signature);
+export function checkPlan(dir, file, registry, { to, length = to, openEnd = false, doubtLast = false, chapters = null }) {
+	const ends = registry.parts.map((part) => {
+		if (!part.done) return null;
+		const stretch = stretchOfPart(dir, file, registry, part);
+		const at = part.savedTo ?? stretch?.to ?? null;
+		const listed = part.listed ?? stretch?.total ?? parseSignature(registry.signature)?.to;
+		const over = stretch && !stretch.soFar;
+		return { at, listed, wentOn: over ? length > listed + END_TOLERANCE_SECONDS : Math.abs(length - listed) > 0.5 };
+	});
+	const last = registry.parts.findLastIndex((part) => part.done);
+	if (last === -1) return { registry, changed: false, grown: false };
+
 	const { complete, ...rest } = registry;
-	const nameWidth = Math.max(registry.nameWidth ?? 2, String(registry.parts.length).length);
-	const cut = (parts) => ({ ...rest, signature, nameWidth, parts: parts.map((part) => (part.to > to ? { ...part, to } : part)), openEnd: true });
+	const reopen = ({ savedTo, listed, file: name, bytes, ...part }) => ({ ...part, done: false, again: true });
+	let changed = false;
+	const parts = registry.parts.map((part, i) => {
+		const { at } = ends[i] ?? {};
+		// Its own end as well: with --chapter the next one can begin much later.
+		if (i >= last || at == null || at >= Math.min(part.to, registry.parts[i + 1].from, to) - 0.5) return part;
+		changed = true;
+		return reopen(part);
+	});
 
-	const kept = registry.parts.filter((part) => part.done || part.from < to);
-	const at = kept.findLastIndex((part) => part.done);
-	if (at === -1) return { registry: cut(kept) };
-	const last = kept[at];
-	if (last.from >= to) return null;
-	const stretch = stretchOfPart(dir, file, registry, last);
-	if (!stretch) {
-		const { file: name, bytes, ...again } = last;
-		return { registry: cut(kept.map((part) => (part === last ? { ...again, done: false } : part))) };
+	const part = registry.parts[last];
+	const { at, listed, wentOn } = ends[last];
+	// Only the listed end of the video may be off, not where another part begins.
+	const atTheEnd = openEnd && part.to >= to - END_TOLERANCE_SECONDS;
+	const wanted = atTheEnd ? to - END_TOLERANCE_SECONDS : Math.min(part.to, to) - 0.5;
+	// A part still to come may already take up where it ended.
+	const followed = at != null && registry.parts[last + 1]?.from <= at + 0.5;
+	const short = at != null && at < wanted && wentOn && !followed;
+	const doubted = at == null && doubtLast;
+	if (isChapterRegistry(registry)) {
+		if (!changed && !short && !doubted && !(doubtLast && wentOn)) return { registry, changed: false, grown: false };
+		if (!sameChapters(registry.parts, chapters, to)) return null;
+		if (short || doubted) parts[last] = reopen(part);
+		return changed || short || doubted ? { registry: { ...rest, parts }, changed: true, grown: false } : { registry, changed: false, grown: false };
 	}
-	if (!stretch.end || stretch.to >= last.to - END_TOLERANCE_SECONDS) return { registry: cut(kept) };
+	if (short) {
+		const ahead = Math.min(at, to - SHORTEST_ADDED_PART) - part.from;
+		const ended = ahead < Math.min(SHORTEST_ADDED_PART, planSeconds(registry) / 2) ? reopen(part) : { ...part, savedTo: at, listed };
+		return { registry: { ...rest, parts: [...parts.slice(0, last), ended] }, changed: true, grown: true };
+	}
+	if (doubted) {
+		changed = true;
+		parts[last] = reopen(part);
+	} else if (at != null && at < part.to) {
+		parts[last] = { ...part, savedTo: at, listed };
+	}
+	return { registry: changed ? { ...rest, parts } : { ...registry, parts }, changed, grown: false };
+}
 
-	// It ran to the end there was, so nothing after it was ever saved.
-	const parts = [...kept.slice(0, at), { ...last, ...(stretch.soFar && { savedTo: stretch.to }) }];
-	if (!wentOn(stretch, to)) return { registry: cut(parts) };
-	return isChapterRegistry(registry) ? null : { registry: { ...cut(parts), parts }, grown: true };
+/** Whether the parts of a register, up to `to`, are the chapters in `plan`. */
+function sameChapters(parts, plan, to) {
+	return (
+		plan?.length === parts.length &&
+		plan.every((part, i) => part.title === parts[i].title && Math.abs(part.from - parts[i].from) < 1 && Math.abs(Math.min(part.to, to) - Math.min(parts[i].to, to)) <= END_TOLERANCE_SECONDS)
+	);
+}
+
+/**
+ * Whether the file at a part's place is the short one it is fetched again for,
+ * and not somebody's own: from the same `link`, and ending before the part does.
+ */
+export function isShortCopy(dir, file, registry, part, link) {
+	if (!part.again) return false;
+	const stretch = stretchOfPart(dir, file, registry, part);
+	return stretch != null && stretch.to < part.to - 0.5 && stretch.link === link;
+}
+
+/** A plan that went on past the end of the video, without what is not there; null when it cannot be. */
+function cutToEnd(dir, file, registry, signature, chapters) {
+	const { to } = parseSignature(signature);
+	if (registry.parts.some((part) => part.done && part.from >= to)) return null;
+	const checked = checkPlan(dir, file, registry, { to, openEnd: true, doubtLast: true, chapters });
+	if (!checked) return null;
+	const { complete, ...rest } = checked.registry;
+	const parts = rest.parts.filter((part) => part.from < to).map((part) => (part.to > to ? { ...part, to } : part));
+	return {
+		registry: { ...rest, signature, nameWidth: Math.max(registry.nameWidth ?? 2, String(registry.parts.length).length), openEnd: true, parts },
+		changed: true,
+		grown: checked.grown,
+	};
 }
 
 /** How one download of an item differs from the one wanted, in words. */
@@ -529,7 +594,8 @@ function describeRegister(register, wanted, grows = false) {
 	if (grows && register.openEnd === true && differs.length === 1 && has.from === wants.from && has.to < wants.to) {
 		return `parts of this video from when it was shorter (${formatDuration(has.to)})`;
 	}
-	return differs.length > 0 ? `parts of another download of this video (${differs.join(', ')})` : 'a .parts.json that cannot be read';
+	if (differs.length > 0) return `parts of another download of this video (${differs.join(', ')})`;
+	return isChapterRegistry(register) && wellFormedRegister(register) ? 'parts cut by the chapters this video had before' : 'a .parts.json that cannot be read';
 }
 
 function listNames(dir) {
@@ -566,12 +632,13 @@ function wellFormedPart(part) {
 		part.index >= 1 &&
 		Number.isFinite(part.from) &&
 		Number.isFinite(part.to) &&
-		(part.title == null || typeof part.title === 'string')
+		(part.title == null || typeof part.title === 'string') &&
+		(part.file == null || typeof part.file === 'string')
 	);
 }
 
 /** Whether a register has the shape this version writes and can go by. */
-function wellFormedRegister(registry) {
+export function wellFormedRegister(registry) {
 	if (registry?.version !== REGISTRY_VERSION) return false;
 	if (!Array.isArray(registry.parts) || registry.parts.length === 0) return false;
 	// Part file names are built from these fields, so a register edited by hand
@@ -706,8 +773,9 @@ export function planSeconds(registry) {
  *
  * Pure: returns a new register (or the same one, with `changed: false`, when
  * the new cut would be identical) and never touches a file. Parts are saved in
- * order, so the finished ones are a prefix; a register where they are not has
- * been edited by hand and is refused rather than guessed at.
+ * order, so the finished ones are a prefix, but for those fetched `again` (see
+ * checkPlan), which stay as they are too. Any other register where they are not
+ * has been edited by hand and is refused rather than guessed at.
  *
  * The parts still to come are renumbered on from the last finished one, so the
  * files keep sorting in order. Finished files cannot be renamed — they may
@@ -722,9 +790,9 @@ export function replanRemaining(registry, { splitSeconds, split = null, at = new
 			'Run it without --replan to carry on, one part per game.'
 		);
 	}
-	const firstOpen = parts.findIndex((part) => !part.done);
-	if (firstOpen === -1) return { registry, changed: false };
-	if (parts.slice(firstOpen).some((part) => part.done)) {
+	const firstOpen = parts.findLastIndex((part) => part.done) + 1;
+	if (firstOpen === parts.length) return { registry, changed: false };
+	if (parts.slice(0, firstOpen).some((part) => !part.done && !part.again)) {
 		throw new UserFacingError(
 			'The parts register lists a finished part after one that is not, so it cannot be re-cut safely.',
 			'Run without --replan to carry on with the plan it has.'
@@ -739,6 +807,7 @@ export function replanRemaining(registry, { splitSeconds, split = null, at = new
 		index: done.length + part.index,
 		done: false,
 	}));
+	if (parts[firstOpen].again) tail[0].again = true;
 
 	const before = parts.slice(firstOpen);
 	const same =
@@ -800,6 +869,7 @@ export function extendPlan(registry, { signature, to, at = new Date().toISOStrin
 		index: last.index - (last.done ? 0 : 1) + part.index,
 		done: false,
 	}));
+	if (last.again) added[0].again = true;
 	const { complete, ...rest } = registry;
 	return {
 		...rest,
@@ -815,7 +885,7 @@ export function extendNotice(before, after) {
 	const end = after.parts.at(-1).to;
 	const finished = after.parts.filter((part) => part.done).length;
 	const kept = finished === 0 ? 'no part was finished yet' : finished === 1 ? 'the finished part is kept' : `the ${finished} finished parts are kept`;
-	return `The video has grown since this download was planned, from ${formatDuration(last.to < end ? last.to : (last.savedTo ?? last.to))} to ${formatDuration(end)}: carrying on to its new end; ${kept}.`;
+	return `The video has grown since this download was planned, from ${formatDuration(last.to < end ? last.to : (last.savedTo ?? last.from))} to ${formatDuration(end)}: carrying on to its new end; ${kept}.`;
 }
 
 /**

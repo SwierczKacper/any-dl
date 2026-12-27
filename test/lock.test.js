@@ -174,3 +174,19 @@ test('a lock of another machine, or container, counts for as long as it is touch
 		await rm(directory, { recursive: true, force: true });
 	}
 });
+
+test('a leftover lock from elsewhere is watched once, then gone', async () => {
+	const { lockedByAnother } = await import('../src/lock.js');
+	const directory = await scratch();
+	try {
+		const target = join(directory, 'stream.mp4');
+		await writeFile(`${target}.lock`, JSON.stringify({ pid: 1, host: 'not-this-one', id: 'theirs' }));
+		const said = [];
+		const watching = { watchFor: 60, lookEvery: 20, onWait: (text) => said.push(text) };
+		assert.equal(await lockedByAnother(target, watching), false);
+		assert.equal(await lockedByAnother(target, watching), false);
+		assert.equal(said.length, 1);
+	} finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});

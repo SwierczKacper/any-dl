@@ -47,6 +47,9 @@ const MACHINE = (() => {
 	}
 })();
 
+// Locks that lockedByAnother() has found to be leftovers.
+const leftovers = new Map();
+
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function lockPathFor(outputPath) {
@@ -109,10 +112,22 @@ async function isHeld(holder, path, watching) {
 	return holder.pid !== process.pid && isRunning(holder.pid);
 }
 
+/** Remove a lock found to be a leftover, unless another run has put its own there meanwhile. */
+async function clearLeftover(path, holder) {
+	if (JSON.stringify(await readHolder(path)) === JSON.stringify(holder)) await rm(path, { force: true });
+}
+
 /** Whether another process, still running, holds the lock for this output. */
-export async function lockedByAnother(outputPath) {
+export async function lockedByAnother(outputPath, watching = {}) {
 	const path = lockPathFor(outputPath);
-	return !held.has(path) && (await isHeld(await readHolder(path), path));
+	if (held.has(path)) return false;
+	const holder = await readHolder(path);
+	// Watched once a run. Only looked at, it is not removed: its run may be asleep.
+	const said = JSON.stringify(holder);
+	if (leftovers.get(path) === said) return false;
+	if (await isHeld(holder, path, watching)) return true;
+	leftovers.set(path, said);
+	return false;
 }
 
 async function writeLock(path, id) {
@@ -156,7 +171,7 @@ export async function acquireLock(outputPath, watching = {}) {
 
 			// Nobody is home. Clear it and try once more; if that race is lost, the
 			// second attempt throws EEXIST with a live pid and says so properly.
-			await rm(path, { force: true });
+			await clearLeftover(path, holder);
 			if (attempt === 1) {
 				throw new UserFacingError(
 					'Could not take the lock on this file.',
