@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.23.4
+
+- **A `--split` of a running stream begun before 4.23.0 with a `--to` past the end
+  is now completed in every case.** 4.23.3 looked only at the last part saved, and
+  a run stopped at the wrong moment forgot what it had found. Any part the end of
+  the stream had cut short is now fetched again whole, under its own number; the
+  short file is kept beside it as ` (2)`.
+- **A split up to a `--to` a second or two past the end of a running stream is
+  carried on** once the stream gets there, instead of starting over as ` (2)`.
+- **A lock left behind by a container that is gone is waited for once**, and the
+  wait is explained. It cost up to 70 silent seconds on every run.
+
 ## 4.23.3
 
 - **A `--split` of a running stream, begun before 4.23.0 with a `--to` past the

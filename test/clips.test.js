@@ -146,6 +146,17 @@ test('pageClips follows the cursor to the end, through empty pages, without dupl
 	assert.deepEqual(calls, [null, '1', '2']);
 });
 
+test('pageClips ends when the site hands out the same cursor again', async () => {
+	let asked = 0;
+	const fetchPage = async () => {
+		asked += 1;
+		if (asked > 5) throw new Error('still asking');
+		return { clips: [{ id: 'a' }], cursor: 'same' };
+	};
+	assert.equal((await pageClips({ fetchPage, wait: noWait })).length, 1);
+	assert.equal(asked, 2);
+});
+
 test('pageClips stops early once nothing further can qualify', async () => {
 	const pages = [[clip('a', 900, null), clip('b', 700, null)], [clip('c', 400, null)], [clip('d', 100, null)]];
 	const { fetchPage, calls } = fakeKick(pages);

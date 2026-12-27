@@ -109,10 +109,20 @@ async function isHeld(holder, path, watching) {
 	return holder.pid !== process.pid && isRunning(holder.pid);
 }
 
+/** Remove a lock found to be a leftover, unless another run has put its own there meanwhile. */
+async function clearLeftover(path, holder) {
+	if (JSON.stringify(await readHolder(path)) === JSON.stringify(holder)) await rm(path, { force: true });
+}
+
 /** Whether another process, still running, holds the lock for this output. */
-export async function lockedByAnother(outputPath) {
+export async function lockedByAnother(outputPath, watching = {}) {
 	const path = lockPathFor(outputPath);
-	return !held.has(path) && (await isHeld(await readHolder(path), path));
+	if (held.has(path)) return false;
+	const holder = await readHolder(path);
+	if (await isHeld(holder, path, watching)) return true;
+	// Otherwise the next look would have to watch it all over again.
+	if (holder?.host != null && holder.host !== MACHINE) await clearLeftover(path, holder);
+	return false;
 }
 
 async function writeLock(path, id) {
@@ -156,7 +166,7 @@ export async function acquireLock(outputPath, watching = {}) {
 
 			// Nobody is home. Clear it and try once more; if that race is lost, the
 			// second attempt throws EEXIST with a live pid and says so properly.
-			await rm(path, { force: true });
+			await clearLeftover(path, holder);
 			if (attempt === 1) {
 				throw new UserFacingError(
 					'Could not take the lock on this file.',

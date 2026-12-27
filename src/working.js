@@ -118,11 +118,11 @@ function basesUnder(path) {
  * then left alone; null when it may be started over. `kept` is what else of this
  * video is unfinished here: `[{ path, bytes, range }]`.
  */
-export async function chooseWorkingFiles({ outputPath, requestedPath = outputPath, owner, range, quality = null }) {
+export async function chooseWorkingFiles({ outputPath, requestedPath = outputPath, owner, range, quality = null, onWait = null }) {
 	const slots = [];
 	for (const { base, output } of basesUnder(requestedPath)) {
 		// A " (2)" may be another run's, started under that very name.
-		if (output !== requestedPath && (await lockedByAnother(output))) continue;
+		if (output !== requestedPath && (await lockedByAnother(output, { onWait }))) continue;
 		slots.push({ ...inspect(base, { owner, range }), here: output === outputPath });
 	}
 

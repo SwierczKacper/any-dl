@@ -475,7 +475,9 @@ export async function pageClips({
 		}
 		onProgress?.({ pages, clips: collected.length });
 
-		cursor = page.cursor;
+		// The same cursor again would be the same page for ever.
+		const next = page.cursor === cursor ? null : page.cursor;
+		cursor = next;
 		if (!cursor || clipPagingDone(collected, { sort, minViews, since, limit })) return collected;
 		await wait(pauseMs);
 	}

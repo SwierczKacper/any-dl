@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1014,32 +1014,40 @@ async function pastTheEnd({ to, done, endsAt = null, soFar = true, total = 150, 
 
 const planOf = ({ registry }) => registry.parts.map((part) => `${part.from}-${part.to}${part.done ? '*' : ''}${part.savedTo ? `@${part.savedTo}` : ''}`).join(' ');
 
-test('a part cut short by the end of a stream that has gone on since is followed from where it ended', async () => {
+test('a part cut short by the end of a stream that has gone on since is fetched again', async () => {
 	await pastTheEnd({ to: 400, done: 3, endsAt: 150 }, async ({ claim }) => {
-		const same = await claim(150);
-		assert.equal(planOf(same), '0-60* 60-120* 120-150*@150');
-		assert.ok(!same.grown);
-
+		assert.equal(planOf(await claim(150)), '0-60* 60-120* 120-150*@150');
 		const later = await claim(280);
-		assert.equal(later.grown, true);
-		const longer = extendPlan(later.registry, { signature: 'twitch:42:720p60:0:280', to: 280 });
-		assert.deepEqual(longer.parts.slice(3).map((part) => [part.index, part.from, part.to]), [[4, 150, 210], [5, 210, 270], [6, 270, 280]]);
+		assert.equal(planOf(later), '0-60* 60-120* 120-180 180-240 240-280');
+		assert.equal(later.changed, true);
+		assert.ok(!later.grown);
 	});
+	// The listed length runs a little ahead of what there is.
+	await pastTheEnd({ to: 400, done: 3, endsAt: 146 }, async ({ claim }) => assert.equal(planOf(await claim(150)), '0-60* 60-120* 120-150*@146'));
+	// However little is missing.
+	await pastTheEnd({ to: 180, done: 3, endsAt: 179, total: 179 }, async ({ claim }) => assert.equal(planOf(await claim(280)), '0-60* 60-120* 120-180'));
 });
 
-test('the same when that part was the last one planned, so the register says complete', async () => {
+test('the same when the register says complete, or parts were saved after the short one', async () => {
 	await pastTheEnd({ to: 180, done: 3, endsAt: 150 }, async ({ dir, claim }) => {
 		const { savedInParts } = await import('../src/batch.js');
-		for (const now of [170, 280]) {
-			const claimed = await claim(now);
-			assert.equal(claimed.grown, true, `at ${now}`);
-			assert.equal(claimed.registry.parts.at(-1).savedTo, 150);
-		}
+		assert.equal(planOf(await claim(170)), '0-60* 60-120* 120-170');
+		const claimed = await claim(280);
+		assert.equal(planOf(claimed), '0-60* 60-120* 120-180');
+		assert.equal(claimed.registry.complete, undefined);
 		const wanted = { provider: 'twitch', id: '42', from: 0, to: 180, openEnd: false };
 		assert.equal(savedInParts(join(dir, 's.mp4'), { ...wanted, length: 280 }), null);
 	});
+	await pastTheEnd({ to: 400, done: 3, endsAt: 150 }, async ({ dir, claim }) => {
+		const file = join(dir, 's.parts.json');
+		const register = JSON.parse(readFileSync(file, 'utf8'));
+		register.parts[3].done = true;
+		writeFileSync(file, JSON.stringify(register));
+		// The fourth is not there to ask, so it is fetched again as well.
+		assert.equal(planOf(await claim(280)), '0-60* 60-120* 120-180 180-240 240-280');
+	});
 	// Saved when the video was over, or long enough: nothing to add.
-	await pastTheEnd({ to: 180, done: 3, endsAt: 180, total: 200 }, async ({ claim }) => assert.ok(!(await claim(280)).grown));
+	await pastTheEnd({ to: 180, done: 3, endsAt: 180, total: 200 }, async ({ claim }) => assert.ok(!(await claim(280)).changed));
 });
 
 test('a part of such a plan that was moved away is fetched once more rather than believed', async () => {
@@ -1055,4 +1063,17 @@ test('cutting such a plan keeps the width of its numbers', async () => {
 		const { registry } = await claim(280);
 		assert.equal(registryPartFilename('s.mp4', registry, registry.parts[2]), 's - part 003.mp4');
 	});
+});
+
+test('an end asked for a second past the listed one is carried on to once the stream gets there', async () => {
+	const dir = await mkdtemp(join(tmpdir(), 'any-dl-past-'));
+	try {
+		const parts = [{ index: 1, from: 0, to: 149, done: true }];
+		writeFileSync(join(dir, 's.parts.json'), JSON.stringify({ version: 1, signature: 'twitch:42:720p60:0:149', openEnd: true, splitSeconds: 600, parts, complete: true }));
+		const claimed = await claimPartsName({ dir, file: 's.mp4', signature: 'twitch:42:720p60:0:150', grows: true, length: 200 });
+		assert.equal(claimed.file, 's.mp4');
+		assert.equal(claimed.grown, true);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
 });
