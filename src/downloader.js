@@ -1,3 +1,4 @@
+import { setMaxListeners } from 'node:events';
 import { createWriteStream } from 'node:fs';
 import { open, rm, stat, writeFile, readFile, truncate } from 'node:fs/promises';
 import { bodyLimit, declaredLength, oversizeMessage, USER_AGENT } from './http.js';
@@ -31,6 +32,10 @@ const BACKOFF_MS = [500, 1500, 4000];
 // simply stops sending (a CDN edge that hangs, a network that drops without a
 // reset) held a download, or an unattended --live recording, forever.
 const STALL_MS = 30_000;
+// A live playlist holds about half a minute, and nothing new is looked for while
+// one piece is being tried. Its loss is a few seconds; waiting longer costs more.
+const LIVE_STALL_MS = 6_000;
+const LIVE_TRYING_MS = 12_000;
 // A Retry-After up to this long is waited out. One asking for longer is taken
 // as "not now": the segment fails at once with the wait named, rather than the
 // run sitting silent for an hour.
@@ -169,13 +174,17 @@ function grownFrom(recorded, signature) {
  * `check(response)` looks at the headers of an answer before its body is read,
  * and throws to refuse it: an error with `final` set is not tried again, and its
  * `reason` is passed on. `finalStatuses` are HTTP statuses a retry cannot help.
+ * `hurry` is for a piece that others wait behind while they go out of reach: see
+ * LIVE_STALL_MS.
  */
-export async function fetchSegment(url, signal, onBytes, byteRange = null, { check = null, finalStatuses = [] } = {}) {
+export async function fetchSegment(url, signal, onBytes, byteRange = null, { check = null, finalStatuses = [], hurry = false } = {}) {
 	let lastError;
 	const headers = { 'User-Agent': USER_AGENT };
 	if (byteRange) headers.Range = `bytes=${byteRange.offset}-${byteRange.offset + byteRange.length - 1}`;
 
-	const { stallMs, maxRetryAfterMs, backoffMs } = timings();
+	const { maxRetryAfterMs, backoffMs, ...usual } = timings();
+	const stallMs = hurry ? Math.min(usual.stallMs, LIVE_STALL_MS) : usual.stallMs;
+	const started = Date.now();
 
 	// A segment is held in memory until every earlier one is written, so its size
 	// is capped. Going over is not something a retry fixes: the server announced
@@ -285,7 +294,7 @@ export async function fetchSegment(url, signal, onBytes, byteRange = null, { che
 			onBytes?.(-received);
 			if (signal?.aborted) throw error;
 			lastError = stalled ? new Error(`nothing arrived for ${stallMs >= 1000 ? `${Math.round(stallMs / 1000)} s` : `${stallMs} ms`}`) : error;
-			if (lastError.final) break;
+			if (lastError.final || (hurry && Date.now() - started + wait > LIVE_TRYING_MS)) break;
 			if (attempt < ATTEMPTS - 1) await sleep(wait, signal);
 		} finally {
 			clearTimeout(stallTimer);
@@ -430,6 +439,14 @@ async function resumePoint(target, stateFile, signature, segments, format, heade
  * needs another one. A new address alone means nothing: after a broadcaster has
  * reconnected, Twitch serves the same bytes under a new name.
  */
+/**
+ * Every piece being fetched, and every wait before another try, listens for the
+ * stop. That is many at once, and no leak, which is what Node would warn of.
+ */
+export function expectManyListeners(signal) {
+	if (signal) setMaxListeners(0, signal);
+}
+
 async function fetchHeader(segments, init, signal) {
 	const mapOf = (segment) => segment.init ?? init;
 	const fetchMap = (map) => fetchSegment(map.url, signal, null, map.byteRange);
@@ -493,6 +510,7 @@ export async function downloadSegments({
 	const signature = file?.signature ?? signatureOf(segments, totalSeconds ?? segments.reduce((total, s) => total + s.seconds, 0));
 	const wantedSeconds = segments.reduce((total, segment) => total + segment.seconds, 0);
 	const format = file ? FORMAT_FILE : init ? FORMAT_FMP4 : FORMAT_TS;
+	expectManyListeners(signal);
 	const fetchOne = file?.fetch ?? ((segment, onBytes) => fetchSegment(segment.url, signal, onBytes));
 
 	let header = null;

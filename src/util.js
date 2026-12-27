@@ -158,6 +158,14 @@ export function sanitizeFilename(name, maxLength = 120, fallback = 'video', maxB
 }
 
 /**
+ * A title as a site gives it, or null. Without control characters: printed, an
+ * escape sequence in one would be obeyed by the terminal.
+ */
+export function plainTitle(title) {
+	return String(title ?? '').replace(/[\0-\x08\x0e-\x1f\x7f-\x9f]/g, '').trim() || null;
+}
+
+/**
  * Stream titles are advertising space: they routinely end in a run of chat
  * commands ("!sklep !skins !holy") that say nothing about the video. Strip
  * those, tidy the leftover punctuation, and keep the part worth reading.

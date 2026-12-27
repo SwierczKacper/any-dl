@@ -1,6 +1,6 @@
 import { open, readFile, rm, stat, truncate, writeFile } from 'node:fs/promises';
 import { createLiveClock } from './fragments.js';
-import { fetchSegment as defaultFetchSegment, retryAfterMs, writeFailure } from './downloader.js';
+import { expectManyListeners, fetchSegment as defaultFetchSegment, retryAfterMs, writeFailure } from './downloader.js';
 import { parseAttributes } from './hls.js';
 import { getText as defaultGetText } from './http.js';
 import { renameOver } from './parts.js';
@@ -580,6 +580,7 @@ export async function recordLive({
 	const fetchSegment = deps.fetchSegment ?? defaultFetchSegment;
 	const wait = deps.sleep ?? sleep;
 	const now = deps.now ?? Date.now;
+	expectManyListeners(signal);
 
 	const previous = append ? await readLiveState(target) : null;
 	let bytes = 0;
@@ -596,6 +597,16 @@ export async function recordLive({
 	const archive = fromStart ? createArchiveReader(previous ?? {}) : null;
 	archive?.open(playlistUrl);
 	const tracker = archive ?? createLiveTracker(previous ?? {});
+	// Where a recording from the live edge has got to in the file. The tracker is
+	// ahead of it by whatever is still being fetched, which Ctrl+C leaves out.
+	let position = tracker.snapshot();
+	const passed = (segment) => {
+		if (archive) return;
+		position = {
+			lastLiveSeq: segment.liveSeq ?? position.lastLiveSeq,
+			lastPdt: segment.pdt == null ? position.lastPdt : segment.pdt + segment.seconds * 1000,
+		};
+	};
 	let seconds = previous?.seconds ?? 0;
 	let segments = previous?.segments ?? 0;
 	let advertSeconds = previous?.advertSeconds ?? 0;
@@ -639,7 +650,7 @@ export async function recordLive({
 			advertSeconds,
 			missedSeconds,
 			...((clock || previous?.clock) && { clock: clock?.state() ?? previous.clock }),
-			...tracker.snapshot(),
+			...(archive ? archive.snapshot() : position),
 		};
 		try {
 			await writeFile(`${target}.tmp`, JSON.stringify(record));
@@ -937,7 +948,7 @@ export async function recordLive({
 	 * false when recording has to stop: aborted, or a change of format.
 	 */
 	async function writeSegments(fresh) {
-		const results = await fetchAll(fresh, concurrency, (segment) => fetchSegment(segment.url, signal));
+		const results = await fetchAll(fresh, concurrency, (segment) => fetchSegment(segment.url, signal, null, null, { hurry: true }));
 		if (signal?.aborted) return false;
 
 		for (const [index, segment] of fresh.entries()) {
@@ -946,11 +957,13 @@ export async function recordLive({
 				// A live stream cannot wait for one stubborn segment; the retries in
 				// fetchSegment have already had their go.
 				missed(segment.seconds, 'failed');
+				passed(segment);
 				continue;
 			}
 			const ready = await prepareFor(segment);
 			if (ready === 'missing') {
 				missed(segment.seconds, 'failed');
+				passed(segment);
 				continue;
 			}
 			if (ready !== 'ok') {
@@ -958,6 +971,7 @@ export async function recordLive({
 				return false;
 			}
 			await addPiece(segment, result.buffer);
+			passed(segment);
 		}
 
 		await saveState();

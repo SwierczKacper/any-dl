@@ -1,5 +1,37 @@
 # Changelog
 
+## 4.24.0
+
+- **`--split chapters` carries on when the stream has grown**, as a split by time
+  does, instead of starting over as ` (2)`. Finished games are kept and new ones
+  added; the last one is fetched again if it went on, so one game is one file.
+- **A Kick stream saved by its VOD link while it was still running is no longer
+  taken for finished.** A later `--batch` said "already saved", though there was
+  more of it. Such a file made by an earlier version is still taken for whole:
+  delete it to fetch the rest.
+- **A piece that does not arrive costs `--live` a few seconds, not a minute and a
+  half** of what was broadcast meanwhile.
+- **A live recording stopped with Ctrl+C and carried on later says what it missed**
+  while stopped, also when a piece was just being fetched.
+- **A long clip listing survives a server error or a dropped connection.** It asks
+  again, and if that does not help goes on with what it has.
+- **`--list` with a link to one video no longer downloads it**; it says that a
+  channel is needed. `--qualities` with `--json` is refused too: it printed plain
+  text.
+- **`--split 500M` is refused** as unclear. It made parts of 500 minutes; write
+  `500MB` or `500m`.
+- **Free space is measured where the file goes**, also when `--output` names a
+  folder on another disk, and an end past the video no longer counts as if it
+  were that long.
+- **A download goes on when whatever read its output has gone**, such as
+  `| head` or a program reading `--progress json`.
+- **A folder that cannot be written to is explained** instead of printing a stack
+  trace.
+- **Batch files saved by Windows PowerShell (UTF-16) are read.**
+- **The picker keeps its shape with Japanese, Chinese and Korean titles and emoji.**
+- **A Kick clip that could not be looked up is not called deleted**, links to the
+  tabs of a Kick channel work, and control characters in titles are left out.
+
 ## 4.23.6
 
 - **A live recording no longer freezes where something is missing from it.** When

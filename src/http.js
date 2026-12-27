@@ -2,6 +2,15 @@ import net from 'node:net';
 
 import { UserFacingError } from './util.js';
 
+/** A request that got no answer, or not all of it: worth asking again. */
+const noAnswer = (message) => Object.assign(new UserFacingError(message), { noAnswer: true });
+
+/** Whether asking again later can help: no answer, too many requests, or a server in trouble. */
+export const mayPass = (error) => error?.noAnswer === true || error?.status === 429 || error?.status >= 500;
+
+/** What went wrong with a request that mayPass(), for a sentence about it. */
+export const whyRefused = (error) => (error.status === 429 ? 'HTTP 429, too many requests' : error.status ? `HTTP ${error.status}` : 'no answer');
+
 // For a host with both IPv4 and IPv6 addresses, Node tries one family, gives it
 // 250 ms, then abandons it for the other. On a connection where a handshake
 // takes longer than that — a VPN, a distant network — and IPv6 goes nowhere,
@@ -149,9 +158,9 @@ async function request(url, { method = 'GET', body, headers = {}, timeout = DEFA
 			// Asked to stop: not a network failure, and the caller is waiting for it.
 			if (signal?.aborted) throw err;
 			if (err.name === 'TimeoutError') {
-				throw new UserFacingError(`${hostOf(url)} did not respond within ${timeout / 1000}s.`);
+				throw noAnswer(`${hostOf(url)} did not respond within ${timeout / 1000}s.`);
 			}
-			throw new UserFacingError(`Could not reach ${hostOf(url)}: ${err.message}`);
+			throw noAnswer(`Could not reach ${hostOf(url)}: ${err.message}`);
 		}
 
 		if (!response.ok) {
@@ -201,7 +210,7 @@ export async function getBytes(url, length, options = {}) {
 			}
 		} catch (err) {
 			if (options.signal?.aborted) throw err;
-			throw new UserFacingError(`The connection to ${hostOf(url)} dropped part way through its answer: ${err.message}`);
+			throw noAnswer(`The connection to ${hostOf(url)} dropped part way through its answer: ${err.message}`);
 		}
 		return Buffer.concat(chunks).subarray(0, length);
 	});
@@ -241,9 +250,9 @@ async function readBody(response, url, options, kind) {
 	} catch (err) {
 		if (options.signal?.aborted) throw err;
 		if (err.name === 'TimeoutError') {
-			throw new UserFacingError(`${hostOf(url)} did not finish answering within ${(options.timeout ?? DEFAULT_TIMEOUT_MS) / 1000}s.`);
+			throw noAnswer(`${hostOf(url)} did not finish answering within ${(options.timeout ?? DEFAULT_TIMEOUT_MS) / 1000}s.`);
 		}
-		throw new UserFacingError(`The connection to ${hostOf(url)} dropped part way through its answer: ${err.message}`);
+		throw noAnswer(`The connection to ${hostOf(url)} dropped part way through its answer: ${err.message}`);
 	}
 	if (over) throw new UserFacingError(`${hostOf(url)} ${oversizeMessage(kind, limit)}.`);
 	return Buffer.concat(chunks, received);

@@ -735,7 +735,7 @@ async function fetchRange({
 			part,
 			parts,
 			chapter,
-			stretch: stretchOf({ from, to, itemSec: media.durationSec, playlist }),
+			stretch: stretchOf({ from, to, itemSec: media.durationSec, playlist: playlist && { ...playlist, complete: playlist.complete && !media.running } }),
 			quality,
 		});
 	const sliceSeconds = (to ?? media.durationSec ?? 0) - (from ?? 0);
