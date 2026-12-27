@@ -39,7 +39,15 @@ jobs:
           node-version: '20'
 
       - name: Install ffmpeg
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+        # Retried when a mirror stalls, as in ci.yml.
+        run: |
+          for attempt in 1 2 3; do
+            timeout 150 sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::Retries=3 update -qq &&
+              timeout 150 sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::Retries=3 install -y -qq ffmpeg &&
+              exit 0
+            echo "apt-get attempt $attempt did not finish, trying again"
+          done
+          exit 1
 
       - name: Install dependencies
         run: npm ci

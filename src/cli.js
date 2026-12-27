@@ -38,6 +38,7 @@ import {
 	extendPlan,
 	chapterSplitMode,
 	isChapterSplit,
+	isShortCopy,
 	parseSplit,
 	planChapterSplit,
 	planHeadline,
@@ -1046,7 +1047,8 @@ async function downloadInParts({ outputDir, outputName: requested, from, to, med
 	const pastEnd = to > rangeTo ? signatureTo(to) : null;
 	// Parts of a stream from when it was shorter are carried on also by a run with
 	// a --to: it may be the same --to, given when the stream had not got there yet.
-	const claim = () => claimPartsName({ dir: outputDir, file: requested, signature, openEnd, grows: true, pastEnd, length: media.durationSec });
+	const chapters = isChapterSplit(options.split) ? planChapterSplit({ chapters: media.chapters, from: from ?? 0, to: rangeTo, names: options.chapters }) : null;
+	const claim = () => claimPartsName({ dir: outputDir, file: requested, signature, openEnd, grows: true, pastEnd, length: media.durationSec, chapters, onWait: info });
 
 	let claimed = await claim();
 	let lock = null;
@@ -1079,6 +1081,7 @@ async function downloadInParts({ outputDir, outputName: requested, from, to, med
 			outputName: claimed.file,
 			registry: claimed.registry,
 			grown: claimed.grown ?? false,
+			changed: claimed.changed ?? false,
 			signature,
 			from,
 			// A --to at the very end was asked for as it stands; one past it was cut
@@ -1117,7 +1120,7 @@ function keepExistingFile(path) {
 }
 
 /** The downloading itself, once it is settled which name the parts go under. */
-async function downloadPlan({ isStream = true, sourceUrl, sound = null, renew = null, outputDir, outputName, registry, grown = false, signature, from, openEnd = false, rangeTo, media, options, variant, provider, onFetch = null, signal = null }) {
+async function downloadPlan({ isStream = true, sourceUrl, sound = null, renew = null, outputDir, outputName, registry, grown = false, changed = false, signature, from, openEnd = false, rangeTo, media, options, variant, provider, onFetch = null, signal = null }) {
 	const byChapter = isChapterSplit(options.split);
 	const bytesPerSecond = variant?.bandwidth ? variant.bandwidth / 8 : null;
 	// Worked out only when a plan by time is actually made or checked: a resumed
@@ -1139,6 +1142,12 @@ async function downloadPlan({ isStream = true, sourceUrl, sound = null, renew = 
 	// written before the field existed the next time it is saved.
 	const item = mediaKey(provider, media);
 	if (registry && item && !registry.item) registry.item = item;
+	// Before anything is fetched: stopped half way, the next run has to find it so.
+	if (registry && changed && !grown) await saveRegistry(registryFile, registry);
+	const again = registry?.parts.filter((part) => part.again && !part.done) ?? [];
+	if (again.length > 0) {
+		info(`Fetching ${again.map((part) => `part ${part.index}`).join(', ')} again: saved while the stream was running, and there is more of it now, or no telling.`);
+	}
 	if (registry && grown) {
 		const before = registry;
 		registry = extendPlan(before, { signature, to: rangeTo });
@@ -1266,7 +1275,7 @@ async function downloadPlan({ isStream = true, sourceUrl, sound = null, renew = 
 		}
 
 		requireFfmpeg();
-		keepExistingFile(partPath);
+		if (!isShortCopy(outputDir, outputName, registry, part, provider.webUrl(media))) keepExistingFile(partPath);
 
 		const game = part.title ? `   ${part.title}` : '';
 		info(`${c.bold(`Part ${part.index}/${total}`)}   ${formatDuration(part.from)} → ${formatDuration(part.to)}${game}`);
@@ -1308,7 +1317,11 @@ async function downloadPlan({ isStream = true, sourceUrl, sound = null, renew = 
 		part.bytes = result.size;
 		// A running stream lists itself a few seconds longer than the pieces it
 		// has. Where this part really ends is where the next one has to start.
-		if (registry.openEnd && result.endsAt < part.to) part.savedTo = result.endsAt;
+		if (result.endsAt < part.to) {
+			part.savedTo = result.endsAt;
+			part.listed = media.durationSec;
+		}
+		delete part.again;
 		await saveRegistry(registryFile, registry);
 
 		success(`Part ${part.index}/${total}: ${c.bold(name)} (${formatBytes(result.size)})`);
@@ -1601,6 +1614,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 			owner: mediaKey(provider, media),
 			range,
 			quality: qualityName(variant),
+			onWait: info,
 		});
 	const found = resumable ? await chooseWorking() : null;
 	const alreadyFetched = found

@@ -116,7 +116,8 @@ test('savedInParts goes by the register, not by the parts on disk', () => {
 	try {
 		const finished = join(dir, 'finished.mp4');
 		const halfway = join(dir, 'halfway.mp4');
-		writeFileSync(join(dir, 'finished.parts.json'), JSON.stringify({ signature: 'twitch:1:720p:0:120', complete: true, parts: [] }));
+		const whole = (to) => ({ version: 1, complete: true, parts: [{ index: 1, from: 0, to, done: true }] });
+		writeFileSync(join(dir, 'finished.parts.json'), JSON.stringify({ signature: 'twitch:1:720p:0:120', ...whole(120) }));
 		writeFileSync(join(dir, 'halfway.parts.json'), JSON.stringify({ signature: 'twitch:1:720p:0:120', parts: [{ done: true }, { done: false }] }));
 		assert.equal(savedInParts(finished, WANTED), finished);
 		assert.equal(savedInParts(finished, { ...WANTED, to: 240 }), null);
@@ -130,7 +131,7 @@ test('savedInParts goes by the register, not by the parts on disk', () => {
 		writeFileSync(join(dir, 'torn.parts.json'), '{"complete": tr');
 		assert.equal(savedInParts(torn, WANTED), null);
 		// Another plan had the plain name: the finished one is under a number.
-		writeFileSync(join(dir, 'halfway (2).parts.json'), JSON.stringify({ signature: 'twitch:1:720p:0:119', complete: true, parts: [] }));
+		writeFileSync(join(dir, 'halfway (2).parts.json'), JSON.stringify({ signature: 'twitch:1:720p:0:119', ...whole(119) }));
 		assert.equal(savedInParts(halfway, WANTED), join(dir, 'halfway (2).mp4'));
 	} finally {
 		rmSync(dir, { recursive: true, force: true });

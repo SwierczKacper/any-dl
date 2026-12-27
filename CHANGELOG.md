@@ -1,16 +1,23 @@
 # Changelog
 
-## 4.23.3
+## 4.23.4
 
-- **A `--split` of a running stream, begun before 4.23.0 with a `--to` past the
-  end, no longer misses a piece.** 4.23.1 carried such a download on, but took the
-  part that had been cut short by the end of the stream for a full one, and said
-  everything was saved. Where that part really ended is now read from the file, and
-  one that has been moved away is fetched once more. If you ran 4.23.1 or
-  4.23.2 on such a download, check the length of that part.
+(4.23.3 was tagged but never reached npm; this has its changes too.)
+
+- **A `--split` of a running stream no longer misses a piece.** A part cut short by
+  the end of the stream as it then was could be taken for a full one, and
+  everything reported as saved. It took a `--to` past that end and a later run,
+  with 4.23.1 or 4.23.2 on a download begun earlier, or two runs of 4.22.0 or
+  before. Each part is now checked against the next, going by the register and by
+  what the file itself says, and what is missing is fetched, also in downloads
+  that were reported as complete. A part that has been moved away cannot always be
+  checked: if you have one from such a download, compare its length.
+- **A split up to a `--to` a second or two past the end of a running stream is
+  carried on** once the stream gets there, instead of starting over as ` (2)`.
 - **Runs on different computers or in different containers recognise each other
   without comparing clocks**, also when containers share a host name. A lock left
-  by a run that is gone is cleared after about half a minute.
+  by a run that is gone is cleared after about half a minute, and the wait is
+  explained.
 - **A live recording saved as ` (2)` is safe from another run given that name with
   `--output`.**
 - **`--live --qualities` works without ffmpeg again.**
