@@ -43,7 +43,6 @@ const UNITS = {
 	gb: 1024 ** 3,
 	g: 1024 ** 3,
 	mb: 1024 ** 2,
-	m: 1024 ** 2,
 	tb: 1024 ** 4,
 	t: 1024 ** 4,
 };
@@ -57,6 +56,11 @@ const UNITS = {
 export function parseSplit(value, { bytesPerSecond = null, freeBytes = null } = {}) {
 	const wanted = String(value ?? '').trim().toLowerCase();
 	if (!wanted) throw new UserFacingError('--split needs a value, e.g. 2h, 10GB, auto, or chapters.');
+	// 4G is a size and 90m a time. Read as minutes, 500M would be parts of 8 hours.
+	const unclear = /^\s*(\d+(?:\.\d+)?)\s*M\s*$/.exec(value);
+	if (unclear) {
+		throw new UserFacingError(`--split ${unclear[1]}M could be minutes or megabytes.`, `Write ${unclear[1]}m for minutes, or ${unclear[1]}MB for megabytes.`);
+	}
 
 	if (wanted === 'auto') {
 		if (!bytesPerSecond || !freeBytes) {
@@ -85,7 +89,7 @@ export function parseSplit(value, { bytesPerSecond = null, freeBytes = null } = 
 		return seconds;
 	}
 
-	const size = wanted.match(/^(\d+(?:\.\d+)?)\s*(tb|t|gb|g|mb|m)$/);
+	const size = wanted.match(/^(\d+(?:\.\d+)?)\s*(tb|t|gb|g|mb)$/);
 	if (size) {
 		if (!bytesPerSecond) {
 			throw new UserFacingError(

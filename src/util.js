@@ -213,6 +213,23 @@ export function resolveOutputDir({ dir, envDir, channel, perChannel = false, cwd
 	return join(absolute, sanitizeFilename(channel, 60));
 }
 
+const PATH_PROBLEMS = {
+	EACCES: 'there is no permission to write there',
+	EPERM: 'there is no permission to write there',
+	EROFS: 'the disk is read-only',
+	ENOTDIR: 'one of the folders in it is a file',
+	EEXIST: 'there is a file by that name where a folder should be',
+	ENAMETOOLONG: 'the name is too long',
+	ENOENT: 'the folder or the drive is not there',
+	ENOSPC: 'the disk is full',
+};
+
+/** Why nothing can be saved at `path`, for the user; null when `error` is about something else. */
+export function unusablePath(path, error) {
+	const why = PATH_PROBLEMS[error?.code];
+	return why ? new UserFacingError(`Cannot save to ${path}: ${why}.`, 'Choose another place with --dir or --output.') : null;
+}
+
 /**
  * Free space on the filesystem holding `path`, in bytes.
  *

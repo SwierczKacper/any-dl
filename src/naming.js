@@ -172,9 +172,9 @@ export function placeOutput(outputDir, name) {
  * "<channel> - <date> - <title> [<id>].mp4". What a second item gets when its
  * name is already taken by another — see claimName.
  */
-export function idName(name, id) {
+export function idName(name, id, { platform = process.platform } = {}) {
 	const full = String(name).replace(/\.mp4$/i, '');
-	const slash = full.lastIndexOf('/') + 1;
+	const slash = Math.max(full.lastIndexOf('/'), platform === 'win32' ? full.lastIndexOf('\\') : -1) + 1;
 	const suffix = ` [${sanitizeFilename(id, 80, 'item')}]`;
 	// The id stays whole — it is what tells the two apart — so an id longer
 	// than the room a name keeps for it shortens the name's own text instead.

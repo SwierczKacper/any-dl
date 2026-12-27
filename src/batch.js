@@ -29,11 +29,19 @@ export function parseBatchList(text) {
 		.filter((entry) => entry.target && !entry.target.startsWith('#'));
 }
 
+/** Text as Windows writes it too: `>` in its own PowerShell makes UTF-16. */
+function decodeText(bytes) {
+	if (typeof bytes === 'string') return bytes;
+	if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.toString('utf16le');
+	if (bytes[0] === 0xfe && bytes[1] === 0xff) return Buffer.from(bytes.subarray(0, bytes.length & ~1)).swap16().toString('utf16le');
+	return bytes.toString('utf8');
+}
+
 /** Read a batch file, or stdin for "-". Fails on an unreadable or empty list. */
-export function readBatchList(path, { readStdin = () => readFileSync(0, 'utf8') } = {}) {
+export function readBatchList(path, { readStdin = () => readFileSync(0) } = {}) {
 	let text;
 	try {
-		text = path === '-' ? readStdin() : readFileSync(path, 'utf8');
+		text = decodeText(path === '-' ? readStdin() : readFileSync(path));
 	} catch (error) {
 		throw new UserFacingError(
 			`Could not read the batch file ${path}: ${error.code === 'ENOENT' ? 'no such file' : error.message}`

@@ -718,7 +718,8 @@ Clip titles repeat — an evening's clips are often all called the same — so i
 bulk a clip's file name carries its id: `<channel> - <date> - <title> [<id>]`.
 Without it the second clip of the same name would be taken for the first and
 skipped. Your own `--output-template` is used as given, with a warning if it
-has no `{id}`.
+has no `{id}`: the first clip then gets the name as it is, and others of the same
+name get their id added.
 
 In a batch file every line has to be a single VOD or clip: a link, or an id
 with the site named in front (`any-dl twitch --batch ids.txt`). A bare channel

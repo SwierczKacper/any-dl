@@ -12,6 +12,13 @@ function terminalWidth() {
 	return process.stderr.columns || 80;
 }
 
+// Chinese, Japanese and Korean characters and emoji take two columns.
+const WIDE = /[\u1100-\u115f\u2e80-\u303e\u3041-\ua4cf\ua960-\ua97f\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u{20000}-\u{3fffd}]|\p{Emoji_Presentation}|\ufe0f/u;
+const NO_WIDTH = /^[\p{M}\p{Cf}\p{Cc}]+$/u;
+const graphemes = new Intl.Segmenter();
+
+const columnsOf = (character) => (NO_WIDTH.test(character) ? 0 : WIDE.test(character) ? 2 : 1);
+
 /**
  * Cut a raw (uncoloured) string so a rendered line never wraps. Only line
  * breaks and tabs are flattened — runs of spaces are load-bearing, since
@@ -20,7 +27,14 @@ function terminalWidth() {
 export function fit(text, reserved = 4) {
 	const max = Math.max(20, terminalWidth() - reserved);
 	const flat = String(text).replace(/[\r\n\t]+/g, ' ');
-	return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+	let columns = 0;
+	let short = '';
+	for (const { segment } of graphemes.segment(flat)) {
+		columns += columnsOf(segment);
+		if (columns > max) return `${short}…`;
+		if (columns < max) short += segment;
+	}
+	return flat;
 }
 
 /**
