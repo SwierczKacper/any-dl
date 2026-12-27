@@ -1,5 +1,6 @@
-import { rmSync } from 'node:fs';
-import { open, readFile, rm, stat, utimes } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { readFileSync, readlinkSync, rmSync } from 'node:fs';
+import { open, readFile, rm, utimes } from 'node:fs/promises';
 import { hostname } from 'node:os';
 
 import { UserFacingError } from './util.js';
@@ -14,9 +15,9 @@ import { UserFacingError } from './util.js';
  * that is missing half an hour of video. That happened — the register said
  * 01:21:31 and the file held 00:48:58 — and nothing in the output suggested it.
  *
- * So the output is locked for the length of a run. The lock is advisory and
- * local; it exists to catch the accident of starting the same command twice,
- * not to arbitrate between machines sharing a directory over a network.
+ * So the output is locked for the length of a run. The lock is advisory: it
+ * exists to catch the accident of starting the same command twice, also from
+ * another container or computer that has the folder.
  */
 
 const STALE_RETRY_DELAY_MS = 50;
@@ -29,10 +30,22 @@ const HALF_WRITTEN_DELAY_MS = 250;
 const held = new Set();
 
 // A pid means nothing on another machine, and every container is one: each gives
-// its runs the same few numbers. A run therefore touches its lock now and then,
-// and one from elsewhere counts for as long as it does.
-const TOUCH_EVERY_MS = 30_000;
-const UNTOUCHED_FOR_MS = 150_000;
+// its runs the same few numbers. A run therefore touches its lock every so often,
+// and one from elsewhere is watched for longer than that before it is taken for a
+// leftover. Watched rather than dated: the two clocks may be minutes apart.
+const TOUCH_EVERY_MS = 10_000;
+const WATCH_FOR_MS = 35_000;
+const LOOK_EVERY_MS = 1000;
+
+// Where a pid of ours means something. Containers can share a host name, but not
+// the space their pids are counted in.
+const MACHINE = (() => {
+	try {
+		return `${hostname()} ${readlinkSync('/proc/self/ns/pid')}`;
+	} catch {
+		return hostname();
+	}
+})();
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -62,17 +75,37 @@ async function readHolder(path) {
 	}
 }
 
+/** When a lock was last touched. Opened for it: a network folder may answer a plain stat() from memory. */
+async function touchedAt(path) {
+	let handle;
+	try {
+		handle = await open(path, 'r');
+		return (await handle.stat()).mtimeMs;
+	} catch {
+		return null;
+	} finally {
+		await handle?.close();
+	}
+}
+
+/** Whether a run elsewhere is still touching its lock. */
+async function isTouched(path, { onWait, watchFor = WATCH_FOR_MS, lookEvery = LOOK_EVERY_MS } = {}) {
+	const first = await touchedAt(path);
+	onWait?.('A run on another computer, or in another container, was writing to this file. Checking whether it still is…');
+	for (let waited = 0; waited < watchFor; waited += lookEvery) {
+		await pause(lookEvery);
+		const now = await touchedAt(path);
+		if (now == null) return false;
+		if (now !== first) return true;
+	}
+	return false;
+}
+
 /** Whether the run a lock names is still going, this one included. */
-async function isHeld(holder, path) {
+async function isHeld(holder, path, watching) {
 	if (holder == null) return false;
 	if (held.has(path)) return true;
-	if (holder.host != null && holder.host !== hostname()) {
-		try {
-			return Date.now() - (await stat(path)).mtimeMs < UNTOUCHED_FOR_MS;
-		} catch {
-			return false;
-		}
-	}
+	if (holder.host != null && holder.host !== MACHINE) return isTouched(path, watching);
 	return holder.pid !== process.pid && isRunning(holder.pid);
 }
 
@@ -82,10 +115,10 @@ export async function lockedByAnother(outputPath) {
 	return !held.has(path) && (await isHeld(await readHolder(path), path));
 }
 
-async function writeLock(path) {
+async function writeLock(path, id) {
 	const handle = await open(path, 'wx');
 	try {
-		await handle.writeFile(`${JSON.stringify({ pid: process.pid, host: hostname(), startedAt: new Date().toISOString() })}\n`);
+		await handle.writeFile(`${JSON.stringify({ pid: process.pid, host: MACHINE, id, startedAt: new Date().toISOString() })}\n`);
 	} finally {
 		await handle.close();
 	}
@@ -96,14 +129,15 @@ async function writeLock(path) {
  *
  * Resolves to a `release()` that is safe to call more than once. A lock left by
  * a crashed run is removed rather than inherited: the pid in it is checked, and
- * a dead owner has no claim.
+ * a dead owner has no claim. `onWait` is told when finding that out takes a while.
  */
-export async function acquireLock(outputPath) {
+export async function acquireLock(outputPath, watching = {}) {
 	const path = lockPathFor(outputPath);
+	const id = randomUUID();
 
 	for (let attempt = 0; attempt < 2; attempt += 1) {
 		try {
-			await writeLock(path);
+			await writeLock(path, id);
 			break;
 		} catch (error) {
 			if (error.code !== 'EEXIST') throw error;
@@ -113,7 +147,7 @@ export async function acquireLock(outputPath) {
 				await pause(HALF_WRITTEN_DELAY_MS);
 				holder = await readHolder(path);
 			}
-			if (await isHeld(holder, path)) {
+			if (await isHeld(holder, path, watching)) {
 				throw new UserFacingError(
 					`Another download is already writing to this file (process ${holder.pid}).`,
 					'Wait for it to finish, or use --output to write somewhere else. Two runs on one file corrupt each other.'
@@ -134,9 +168,12 @@ export async function acquireLock(outputPath) {
 	}
 
 	held.add(path);
-	const touching = setInterval(() => {
+	// A computer that slept may find its lock taken over; that one is not ours to
+	// touch, nor to remove.
+	const touching = setInterval(async () => {
+		if ((await readHolder(path))?.id !== id) return;
 		const now = new Date();
-		utimes(path, now, now).catch(() => {});
+		await utimes(path, now, now).catch(() => {});
 	}, TOUCH_EVERY_MS);
 	touching.unref();
 	let released = false;
@@ -145,7 +182,7 @@ export async function acquireLock(outputPath) {
 		released = true;
 		clearInterval(touching);
 		held.delete(path);
-		await rm(path, { force: true });
+		if ((await readHolder(path))?.id === id) await rm(path, { force: true });
 	};
 
 	// A lock outliving its process would block every later run, so it goes on the
@@ -155,7 +192,7 @@ export async function acquireLock(outputPath) {
 			released = true;
 			try {
 				// Synchronous on purpose: an exit handler gets no event loop turns.
-				rmSync(path, { force: true });
+				if (JSON.parse(readFileSync(path, 'utf8')).id === id) rmSync(path, { force: true });
 			} catch {
 				// Nothing useful to do while exiting.
 			}

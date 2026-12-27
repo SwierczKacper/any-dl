@@ -695,6 +695,8 @@ async function fetchRange({
 	sourceUrl,
 	outputPath,
 	working = { base: outputPath },
+	// Told already that the disk is too small, and to go on.
+	roomOrNot = false,
 	inPieces = false,
 	sound = null,
 	renew = null,
@@ -773,7 +775,7 @@ async function fetchRange({
 		info(keptNotice({ path, bytes, range: null }));
 		// The space check took what is there for the beginning of this download.
 		const free = freeSpaceBytes(dirname(path));
-		if (estimate != null && free != null && estimate * 2 > free) {
+		if (!roomOrNot && estimate != null && free != null && estimate * 2 > free) {
 			throw new UserFacingError(
 				`Not enough free disk space: this needs about ${formatBytes(estimate * 2)} beside it, and ${formatBytes(free)} is free.`,
 				'Delete the unfinished download if you do not need it, or free some space, and run the same command again.'
@@ -1044,7 +1046,7 @@ async function downloadInParts({ outputDir, outputName: requested, from, to, med
 	const pastEnd = to > rangeTo ? signatureTo(to) : null;
 	// Parts of a stream from when it was shorter are carried on also by a run with
 	// a --to: it may be the same --to, given when the stream had not got there yet.
-	const claim = () => claimPartsName({ dir: outputDir, file: requested, signature, openEnd, grows: true, pastEnd });
+	const claim = () => claimPartsName({ dir: outputDir, file: requested, signature, openEnd, grows: true, pastEnd, length: media.durationSec });
 
 	let claimed = await claim();
 	let lock = null;
@@ -1054,7 +1056,7 @@ async function downloadInParts({ outputDir, outputName: requested, from, to, med
 		// --output, so it gets a lock of its own — and is looked at again once the
 		// lock is held, in case that other run has just been through.
 		while (claimed.file !== requested) {
-			lock = await acquireLock(join(outputDir, claimed.file));
+			lock = await acquireLock(join(outputDir, claimed.file), { onWait: info });
 			const again = await claim();
 			const settled = again.file === claimed.file;
 			claimed = again;
@@ -1147,7 +1149,7 @@ async function downloadPlan({ isStream = true, sourceUrl, sound = null, renew = 
 		for (const [i, part] of before.parts.entries()) {
 			const name = registryPartFilename(outputName, before, part);
 			const now = registry.parts[i];
-			if (part.done || (now.to === part.to && registryPartFilename(outputName, registry, now) === name)) continue;
+			if (part.done || (now?.to === part.to && registryPartFilename(outputName, registry, now) === name)) continue;
 			await discardWorkingFiles(join(outputDir, name));
 		}
 	}
@@ -1674,7 +1676,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	for (;;) {
 		placed = placeOutput(outputDir, requestedName);
 		mkdirSync(placed.dir, { recursive: true });
-		lock = await acquireLock(placed.path);
+		lock = await acquireLock(placed.path, { onWait: info });
 		const name = nameFor(variant);
 		if (name === requestedName) break;
 		await lock.release();
@@ -1686,7 +1688,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	while (!options.split && freePath !== placed.path) {
 		let second;
 		try {
-			second = await acquireLock(freePath);
+			second = await acquireLock(freePath, { onWait: info });
 		} catch (error) {
 			await lock.release();
 			throw error;
@@ -1710,6 +1712,12 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 		}
 		outputPath = freePath;
 		if (!options.split) info(`File:    ${outputPath} (another run has used the first name since)`);
+	}
+
+	// A batch only makes a note of Ctrl+C, and taking the lock can last a while.
+	if (batch?.shouldStop()) {
+		await lock.release();
+		return done(130, 'stopped', null, media);
 	}
 
 	// From here to the end Ctrl+C asks the download to stop rather than ending
@@ -1758,6 +1766,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 			sourceUrl,
 			outputPath,
 			working,
+			roomOrNot: tooBig,
 			inPieces,
 			sound,
 			renew,
@@ -2066,7 +2075,7 @@ function wantedFile(media, options, variant, batch) {
 /** The same, as registerCovers takes it. */
 function wantedRange(media, provider, batch) {
 	const openEnd = reachesEnd(media, batch?.to ?? null);
-	return { provider: provider.key, id: media.id, from: batch?.from ?? 0, to: openEnd ? media.durationSec : batch.to, openEnd };
+	return { provider: provider.key, id: media.id, from: batch?.from ?? 0, to: openEnd ? media.durationSec : batch.to, openEnd, length: media.durationSec };
 }
 
 /** Where a batch looks for files by their tags, and how many folders down. */
@@ -2572,7 +2581,7 @@ async function runLive(target, provider, options) {
 	}
 
 	// Before the wait and the recording, not after hours of either.
-	if (!options.json) requireFfmpeg();
+	if (!options.json && !options.qualities) requireFfmpeg();
 	const found = await waitForLive(provider, target.channel, options);
 	if (!found) {
 		warn('Stopped waiting.');
@@ -2644,12 +2653,32 @@ async function runLive(target, provider, options) {
 		}
 	}
 
-	const lock = await acquireLock(placed.path);
+	let lock = await acquireLock(placed.path, { onWait: info });
 	// As for a download: another run may have used the name while a question was
 	// on screen.
 	const settled = await place();
 	if (settled.path !== outputPath) info(`File:    ${settled.path} (another run has used the first name since)`);
 	({ path: outputPath, append } = settled);
+	// A " (2)" can also be asked for by name, so it gets a lock of its own.
+	while (outputPath !== placed.path) {
+		let second;
+		try {
+			second = await acquireLock(outputPath, { onWait: info });
+		} catch (error) {
+			await lock.release();
+			throw error;
+		}
+		const again = await place();
+		if (again.path === outputPath) {
+			const first = lock;
+			append = again.append;
+			lock = { release: async () => (await second.release(), await first.release()) };
+			break;
+		}
+		await second.release();
+		({ path: outputPath, append } = again);
+		info(`File:    ${outputPath} (another run has used the earlier name since)`);
+	}
 
 	// As for a download: from here until the lock is released, Ctrl+C asks the
 	// recording to stop rather than ending the process, wherever it lands — so
