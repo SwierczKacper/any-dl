@@ -1076,6 +1076,48 @@ test('a plan by chapter that a running stream has outgrown is left alone', async
 	assert.equal(checkPlan('/nowhere', 's.mp4', register, { to: 150, doubtLast: true }).changed, false);
 });
 
+test('a split by chapter is carried on once the stream has grown', async () => {
+	const done = (index, from, to, title, more) => ({ index, from, to, title, done: true, file: `s - part 0${index} - ${title}.mp4`, bytes: 1, ...more });
+	const claim = async (parts, now, { length = now.at(-1).to, openEnd = true, had = parts.at(-1).to } = {}) => {
+		const register = { version: 1, signature: `twitch:42:720p60:0:${had}:chapters`, ...(openEnd && { openEnd }), parts, complete: true };
+		let claimed;
+		await withFolder({ 's.parts.json': JSON.stringify(register) }, async (dir) => {
+			const chapters = now.map((part, i) => ({ index: i + 1, ...part }));
+			claimed = await claimPartsName({ dir, file: 's.mp4', signature: `twitch:42:720p60:0:${length}:chapters`, openEnd: true, grows: true, length, chapters });
+		});
+		return claimed;
+	};
+	const A = { from: 0, to: 100, title: 'A' };
+	const saved = [done(1, 0, 100, 'A'), done(2, 100, 200, 'B', { savedTo: 197, listed: 200 })];
+
+	// The last game went on: it is one file, so it is fetched again; the first stays.
+	const on = await claim(saved, [A, { from: 100, to: 300, title: 'B' }, { from: 300, to: 400, title: 'C' }]);
+	assert.equal(on.file, 's.mp4');
+	assert.equal(planOf(on), '0-100* 100-300 300-400');
+	assert.equal(on.registry.parts[1].again, true);
+	assert.equal(on.registry.parts[1].file, undefined);
+	assert.equal(on.registry.signature, 'twitch:42:720p60:0:400:chapters');
+	assert.equal(on.registry.complete, undefined);
+	assert.ok(on.changed && on.longer);
+
+	// It was over where it was saved: only the new one is missing.
+	assert.equal(planOf(await claim([saved[0], done(2, 100, 200, 'B')], [A, { from: 100, to: 200, title: 'B' }, { from: 200, to: 400, title: 'C' }])), '0-100* 100-200* 200-400');
+	// The next had been going for seconds, and belonged to it.
+	assert.equal(planOf(await claim([done(1, 0, 105, 'A')], [A, { from: 100, to: 400, title: 'B' }])), '0-100* 100-400');
+
+	// Other games than those it was planned by, or an end that was asked for.
+	for (const [now, options] of [
+		[[A, { from: 100, to: 400, title: 'X' }]],
+		[[{ ...A, to: 50 }, { from: 50, to: 400, title: 'B' }]],
+		[[{ from: 0, to: 400, title: 'A' }]],
+		[[A, { from: 100, to: 400, title: 'B' }], { openEnd: false }],
+	]) {
+		const other = await claim(saved, now, options);
+		assert.equal(other.file, 's (2).mp4');
+		assert.equal(other.registry, null);
+	}
+});
+
 test('chapters kept with --chapter need not touch, finished or not', async () => {
 	const parts = [{ index: 1, from: 0, to: 100, done: true, title: 'A' }, { index: 2, from: 200, to: 280, done: true, title: 'A' }];
 	await withFolder({}, async (dir) => {

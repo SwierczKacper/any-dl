@@ -1712,10 +1712,11 @@ away or not, and new ones follow from where the last one ended:
 › 6 parts of about 00:00:45, 3 already done.
 ```
 
-That needs a split by time with no `--to`; `--split chapters` starts over as
-`… (2)` instead. Each run goes up to the end of the video as it is then, so the
-last part of every run may be a short one. Kick gives a VOD no length until its
-stream is over, so there `--split` asks for `--from` and `--to` until then.
+That needs a split with no `--to`. Each run goes up to the end of the video as it
+is then, so the last part of every run may be a short one. With `--split chapters`
+the last part is fetched again if its game went on, as one game is one file; the
+games before it are kept. Kick gives a VOD no length until its stream is over, so
+there `--split` asks for `--from` and `--to` until then.
 
 A 22-hour stream at 1080p60 is 87 GB, and assembling it needs twice that at
 once — which is why one file is not always an option.

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { taggedMp4 } from '../scripts/tagged-mp4.mjs';
-import { claimPartsName, extendPlan, planParts, registryComplete, registryPartFilename, registryPath, registrySignature, saveRegistry } from '../src/parts.js';
+import { claimPartsName, extendPlan, planChapterParts, planParts, registryComplete, registryPartFilename, registryPath, registrySignature, saveRegistry } from '../src/parts.js';
 import { formatStretch, stretchOf } from '../src/stretch.js';
 
 /**
@@ -38,7 +38,7 @@ function world() {
 	return { dir, held, moved: join(dir, 'moved'), cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
-const signatureOf = (to) => registrySignature({ provider: 'test', id: 'v1', quality: '720p', from: 0, to });
+const signatureOf = (to, mode = null) => registrySignature({ provider: 'test', id: 'v1', quality: '720p', from: 0, to, mode });
 
 /** Save the parts still to come. Returns whether it got to the end of the plan. */
 async function savePlan(world_, name, registry, stream, { stopAfter = Infinity, notes = true } = {}) {
@@ -74,19 +74,28 @@ async function oldRun(world_, stream, to) {
 	await savePlan(world_, name, registry, stream, { notes: false });
 }
 
+/** The games of a stream so far, each from its start in `games` to the next one's. */
+const chaptersOf = ({ games, listed }) =>
+	games
+		.filter((start) => start < listed)
+		.map((start, i) => ({ title: 'ABC'[i % 3], startSec: start, durationSec: Math.min(games[i + 1] ?? listed, listed) - start }));
+
 /** A run of this version, as downloadInParts and downloadPlan go about it. */
 async function newRun(world_, stream, to, stopAfter) {
 	const openEnd = to == null || to >= stream.listed;
 	const end = openEnd ? stream.listed : to;
-	const signature = signatureOf(end);
+	const mode = stream.games ? 'chapters' : null;
+	const signature = signatureOf(end, mode);
+	const chapters = stream.games ? planChapterParts({ chapters: chaptersOf(stream), to: end }) : null;
 	const claimed = await claimPartsName({
 		dir: world_.dir,
 		file: 's.mp4',
 		signature,
 		openEnd,
 		grows: true,
-		pastEnd: to > end ? signatureOf(to) : null,
+		pastEnd: to > end ? signatureOf(to, mode) : null,
 		length: stream.listed,
+		chapters,
 	});
 	let { registry } = claimed;
 	if (registry && claimed.grown) registry = extendPlan(registry, { signature, to: end });
@@ -94,8 +103,8 @@ async function newRun(world_, stream, to, stopAfter) {
 		version: 1,
 		signature,
 		...((to == null || to > end) && { openEnd: true }),
-		splitSeconds: SPLIT,
-		parts: planParts({ from: 0, to: end, splitSeconds: SPLIT }).map((part) => ({ ...part, done: false })),
+		...(!chapters && { splitSeconds: SPLIT }),
+		parts: (chapters ?? planParts({ from: 0, to: end, splitSeconds: SPLIT })).map((part) => ({ ...part, done: false })),
 	};
 	const before = registry.parts.filter((part) => part.done).length;
 	const all = registryComplete(registry) || (await savePlan(world_, claimed.file, registry, stream, { stopAfter }));
@@ -112,11 +121,15 @@ function holeIn(world_, name, end) {
 	return at >= end ? null : `${name} holds everything only up to ${at} of ${end}`;
 }
 
-async function story(seed) {
+async function story(seed, { byChapter = false } = {}) {
 	const random = randomFrom(seed);
 	const world_ = world();
 	const told = [];
 	const stream = { pieces: 40 + random(140), listed: 0, over: false };
+	if (byChapter) {
+		stream.games = [0];
+		while (stream.games.length < 9) stream.games.push(stream.games.at(-1) + 3 + random(120));
+	}
 	// Never a length it had before: with that, a run has nothing to go by (it is
 	// among the known issues in ROADMAP.md).
 	const had = new Set();
@@ -130,7 +143,7 @@ async function story(seed) {
 	listAhead();
 	// The same command each time, most often, as someone would.
 	const usual = [null, 150, 180, 240, 400][random(5)];
-	const began = random(2) === 0 && usual != null;
+	const began = random(2) === 0 && usual != null && !byChapter;
 	try {
 		for (let step = 0; step < 7; step += 1) {
 			const what = random(4);
@@ -159,6 +172,8 @@ async function story(seed) {
 			if (!run.all) continue;
 			const wanted = Math.min(run.end, stream.pieces) - (run.openEnd ? 2 : 0.5);
 			assert.equal(holeIn(world_, run.name, wanted), null, `seed ${seed}: ${told.join('; ')}`);
+			// One that ends shorter than it was listed is another range, by time as well.
+			if (byChapter && usual == null && stream.listed >= Math.max(...had) - 2) assert.equal(run.name, 's.mp4', `seed ${seed}: started over: ${told.join('; ')}`);
 			assert.ok(run.parts < 30, `seed ${seed}: parts multiply: ${told.join('; ')}`);
 
 			const again = await newRun(world_, stream, to, Infinity);
@@ -181,4 +196,8 @@ async function story(seed) {
 
 test('a --split that says it is complete has no holes, whatever came before', { timeout: 60_000 }, async () => {
 	for (let seed = 1; seed <= 300; seed += 1) await story(seed);
+});
+
+test('the same by chapter, and without starting over as the stream grows', { timeout: 60_000 }, async () => {
+	for (let seed = 1; seed <= 300; seed += 1) await story(seed, { byChapter: true });
 });

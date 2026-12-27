@@ -1093,6 +1093,7 @@ async function downloadInParts({ outputDir, outputName: requested, from, to, med
 			registry: claimed.registry,
 			grown: claimed.grown ?? false,
 			changed: claimed.changed ?? false,
+			longer: claimed.longer ?? false,
 			signature,
 			from,
 			// A --to at the very end was asked for as it stands; one past it was cut
@@ -1131,7 +1132,7 @@ function keepExistingFile(path) {
 }
 
 /** The downloading itself, once it is settled which name the parts go under. */
-async function downloadPlan({ isStream = true, sourceUrl, sound = null, renew = null, outputDir, outputName, registry, grown = false, changed = false, signature, from, openEnd = false, rangeTo, media, options, variant, provider, onFetch = null, signal = null }) {
+async function downloadPlan({ isStream = true, sourceUrl, sound = null, renew = null, outputDir, outputName, registry, grown = false, changed = false, longer = false, signature, from, openEnd = false, rangeTo, media, options, variant, provider, onFetch = null, signal = null }) {
 	const byChapter = isChapterSplit(options.split);
 	const bytesPerSecond = variant?.bandwidth ? variant.bandwidth / 8 : null;
 	// Worked out only when a plan by time is actually made or checked: a resumed
@@ -1155,6 +1156,7 @@ async function downloadPlan({ isStream = true, sourceUrl, sound = null, renew = 
 	if (registry && item && !registry.item) registry.item = item;
 	// Before anything is fetched: stopped half way, the next run has to find it so.
 	if (registry && changed && !grown) await saveRegistry(registryFile, registry);
+	if (registry && longer) info(`The video has grown since this download was planned: carrying on to its new end, ${formatDuration(rangeTo)}.`);
 	const again = registry?.parts.filter((part) => part.again && !part.done) ?? [];
 	if (again.length > 0) {
 		info(`Fetching ${again.map((part) => `part ${part.index}`).join(', ')} again: saved while the stream was running, and there is more of it now, or no telling.`);

@@ -203,11 +203,6 @@ before it becomes anything more than a line in this section.
 
 ## Known issues
 
-- **A VOD split by chapter while the stream is still running starts over once it
-  has grown.** A split by time carries on after its last finished part. By
-  chapter, the last game may still have been going when its part was saved, and
-  a second part of the same game would have to follow it, so the longer video
-  goes to `… (2)` and is downloaded from the start. Nothing is lost.
 - **The last seconds of a running stream split with `--split` can stay out.** Its
   listed length runs a few seconds ahead of what can be fetched. If the finished
   VOD has to the second the length listed when the last part was saved, a later
