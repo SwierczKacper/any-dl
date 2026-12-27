@@ -167,9 +167,13 @@ test('parseMediaPlaylist accepts the same map repeated, as after a discontinuity
 	assert.equal(init.url, 'https://cdn.example.net/vod/720p60/init-0.mp4');
 });
 
-test('parseMediaPlaylist refuses a map that changes part way through', () => {
+test('parseMediaPlaylist says which segments come under another map', () => {
 	const changed = TWITCH_FMP4_PLAYLIST.replace('#EXTINF:7.734,', '#EXT-X-MAP:URI="init-1.mp4"\n#EXTINF:7.734,');
-	assert.throws(() => parseMediaPlaylist(changed, PLAYLIST_URL), /changes its initialisation segment/);
+	const { segments, init } = parseMediaPlaylist(changed, PLAYLIST_URL);
+	assert.match(init.url, /init-0\.mp4$/);
+	const own = segments.map((segment) => segment.init?.url.split('/').at(-1));
+	assert.equal(own[0], undefined);
+	assert.equal(own.at(-1), 'init-1.mp4');
 });
 
 test('parseMediaPlaylist refuses a switch from TS to fragmented MP4 mid-stream', () => {

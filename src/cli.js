@@ -22,8 +22,9 @@ import {
 import { completionScript } from './completion.js';
 import { chapterRange, chaptersInRange } from './chapters.js';
 import { listingToJson, mediaToJson } from './contract.js';
-import { discardPartial, downloadSegments } from './downloader.js';
+import { discardPartial, downloadSegments, writeFailure } from './downloader.js';
 import { download, fileMetadata, remuxFellShort, requireFfmpeg } from './ffmpeg.js';
+import { closeGaps } from './fragments.js';
 import { asksForMore, BEST_WORDS, describeVariant, estimateBytes, getVariants, optInInstead, selectVariant } from './hls.js';
 import { rememberChannel } from './history.js';
 import { getText } from './http.js';
@@ -520,6 +521,16 @@ async function downloadStream({
 		onProgress: reporter.onProgress,
 		signal,
 	});
+
+	// MPEG-TS is re-timed by ffmpeg itself; MP4 is not (see fragments.js).
+	if (init && !fetched.interrupted) {
+		try {
+			await closeGaps(fetched.target, { pieces: wanted, offsets: fetched.offsets, signal });
+		} catch (error) {
+			throw writeFailure(error);
+		}
+		if (signal?.aborted) fetched.interrupted = true;
+	}
 
 	const result = await combine({
 		fetched,

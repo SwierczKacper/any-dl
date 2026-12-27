@@ -2,6 +2,9 @@ import { createWriteStream } from 'node:fs';
 import { open, rm, stat, writeFile, readFile, truncate } from 'node:fs/promises';
 import { bodyLimit, declaredLength, oversizeMessage, USER_AGENT } from './http.js';
 import { renameOver } from './parts.js';
+import { sameMap } from './segments.js';
+import { timecode } from './stretch.js';
+import { formatDuration } from './ui.js';
 import { UserFacingError } from './util.js';
 
 /**
@@ -423,6 +426,25 @@ async function resumePoint(target, stateFile, signature, segments, format, heade
 }
 
 /**
+ * The initialisation segment the pieces need, and the first piece, if any, that
+ * needs another one. A new address alone means nothing: after a broadcaster has
+ * reconnected, Twitch serves the same bytes under a new name.
+ */
+async function fetchHeader(segments, init, signal) {
+	const mapOf = (segment) => segment.init ?? init;
+	const fetchMap = (map) => fetchSegment(map.url, signal, null, map.byteRange);
+	const known = [mapOf(segments[0])];
+	const header = await fetchMap(known[0]);
+	for (const segment of segments) {
+		const map = mapOf(segment);
+		if (known.some((other) => sameMap(other, map))) continue;
+		if (!(await fetchMap(map)).equals(header)) return { header, changesAt: segment };
+		known.push(map);
+	}
+	return { header, changesAt: null };
+}
+
+/**
  * Fetch `segments` into `target`, in order.
  *
  * `init` is the playlist's initialisation segment (`{ url, byteRange }`) for
@@ -474,9 +496,10 @@ export async function downloadSegments({
 	const fetchOne = file?.fetch ?? ((segment, onBytes) => fetchSegment(segment.url, signal, onBytes));
 
 	let header = null;
+	let changesAt = null;
 	if (init) {
 		try {
-			header = await fetchSegment(init.url, signal, null, init.byteRange);
+			({ header, changesAt } = await fetchHeader(segments, init, signal));
 		} catch (error) {
 			if (signal?.aborted) {
 				// Stopped before anything was decided: whatever partial exists is left
@@ -491,6 +514,16 @@ export async function downloadSegments({
 		}
 		if (header.length === 0) {
 			throw new UserFacingError('The stream\'s initialisation segment came back empty.', 'Please report the link.');
+		}
+		if (changesAt) {
+			// On its own side of the change each, by a millisecond if need be: a piece
+			// that merely overlaps a range is fetched for it. The hundredth is for sums
+			// like 10657.548999999999, which would come back as .549.
+			const ms = changesAt.start * 1000;
+			throw new UserFacingError(
+				`The video changes its format at ${formatDuration(changesAt.start)}, and one file cannot hold both.`,
+				`Save each side on its own: end one with --to ${timecode(Math.floor(ms - 0.01) / 1000)}, begin the other with --from ${timecode(Math.ceil(ms + 0.01) / 1000)}.`
+			);
 		}
 	}
 
@@ -516,7 +549,7 @@ export async function downloadSegments({
 	const offsets = resumed?.offsets ?? [];
 
 	if (startIndex >= segments.length) {
-		return { bytes, seconds, completed, interrupted: false, resumedFrom: startIndex, target };
+		return { bytes, seconds, completed, interrupted: false, resumedFrom: startIndex, target, offsets };
 	}
 
 	const writeState = async () => {
@@ -676,7 +709,7 @@ export async function downloadSegments({
 
 	if (failure) throw failure;
 
-	return { bytes, seconds, completed, interrupted, resumedFrom: startIndex, target };
+	return { bytes, seconds, completed, interrupted, resumedFrom: startIndex, target, offsets };
 }
 
 /** Remove a partial download and its state — used once the remux has succeeded. */

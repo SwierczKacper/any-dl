@@ -47,7 +47,7 @@ export function stretchOf({ from = null, to = null, itemSec = null, playlist = n
 	return { from: start, to: total, end: true, soFar: false, total };
 }
 
-function timecode(seconds) {
+export function timecode(seconds) {
 	const ms = Math.round(seconds * 1000);
 	const pad = (n) => String(n).padStart(2, '0');
 	const whole = Math.floor(ms / 1000);

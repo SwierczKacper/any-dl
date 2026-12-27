@@ -212,6 +212,9 @@ before it becomes anything more than a line in this section.
   listed length runs a few seconds ahead of what can be fetched. If the finished
   VOD has to the second the length listed when the last part was saved, a later
   run sees nothing new and does not look for the rest.
+- **A `--live` recording of fragmented MP4 may freeze where the broadcaster
+  reconnected.** Downloads of a VOD close such a break up (`src/fragments.js`);
+  recordings do not go through that yet, and it has not been seen in one so far.
 - **Folding accents also strips emoji variation selectors.** U+FE0F goes, so
   `❤️` in a title is saved as the plain-text `❤`. Harmless, and left alone on
   purpose: keeping it would rename files that resuming and skipping look for.

@@ -75,7 +75,9 @@ export function sameMap(a, b) {
  * a playlist with no `#EXT-X-ENDLIST` — a broadcast still running, where the
  * list is a snapshot rather than the whole stream. `init` is null for MPEG-TS;
  * for fragmented MP4 it is the initialisation segment as `{ url, byteRange }`,
- * with `byteRange` either null or `{ offset, length }`.
+ * with `byteRange` either null or `{ offset, length }`. A segment that comes under
+ * another one has that as its own `init`, and one that follows a break in the
+ * stream is `broken`: its timestamps need not go on from those before it.
  */
 export function parseMediaPlaylist(text, playlistUrl) {
 	const lines = text.split(/\r?\n/);
@@ -84,6 +86,8 @@ export function parseMediaPlaylist(text, playlistUrl) {
 	let start = 0;
 	let complete = false;
 	let init = null;
+	let current = null;
+	let broken = false;
 
 	for (const raw of lines) {
 		const line = raw.trim();
@@ -118,30 +122,28 @@ export function parseMediaPlaylist(text, playlistUrl) {
 					'Please report the link — no supported site has served a playlist like this before.'
 				);
 			}
+			if (line === '#EXT-X-DISCONTINUITY') {
+				broken = segments.length > 0;
+				continue;
+			}
 			if (line.startsWith('#EXT-X-MAP:')) {
 				const map = parseMap(line, playlistUrl);
-				// A map that arrives after the first segment, or changes between
-				// segments, would need the output split at that point into files with
-				// different codec setups. Twitch serves one map, at the top; anything
-				// else is refused rather than stitched into a file that will not play.
+				// A map that arrives after the first segment would need the output split
+				// at that point. One that changes may not: Twitch names a new file after
+				// a broadcaster reconnects, mostly with the same bytes in it. Only the
+				// download can tell (see downloadSegments).
 				if (init == null && segments.length > 0) {
 					throw new UserFacingError(
 						'This stream switches from MPEG-TS to fragmented MP4 part way through, which is not supported.',
 						'Please report the link — no supported site has served a playlist like this before.'
 					);
 				}
-				if (init != null && !sameMap(init, map)) {
-					throw new UserFacingError(
-						'This stream changes its initialisation segment part way through, which is not supported.',
-						'Please report the link — no supported site has served a playlist like this before.'
-					);
-				}
 				init ??= map;
+				current = sameMap(init, map) ? init : map;
 				continue;
 			}
-			// Everything else is informational: #EXT-X-DISCONTINUITY, the Twitch
-			// counters, program date times. Segments concatenate across a
-			// discontinuity and ffmpeg re-times them when remuxing.
+			// Everything else is informational: the Twitch counters, program date
+			// times.
 			continue;
 		}
 
@@ -153,7 +155,10 @@ export function parseMediaPlaylist(text, playlistUrl) {
 			url: new URL(line, playlistUrl).href,
 			seconds: pendingSeconds,
 			start,
+			...(current !== init && { init: current }),
+			...(broken && { broken }),
 		});
+		broken = false;
 		start += pendingSeconds;
 		pendingSeconds = null;
 	}
