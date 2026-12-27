@@ -1,5 +1,18 @@
 # Changelog
 
+## 4.23.5
+
+- **Twitch VODs of a broadcast that was interrupted download again.** Some of them
+  stopped with "This stream changes its initialisation segment part way through",
+  about one in thirty of the newer kind. The segment had a new name, but the same
+  content. When it really differs, the message now says where, and how to save the
+  video as two files.
+- **A break in such a broadcast no longer costs the end of a range or a part.** The
+  picture stood still for as long as the break, and `--split`, `--from`/`--to` and
+  chapters lost as many seconds at the end of the piece it was in. The break is now
+  closed up. This is about Twitch VODs saved as fragmented MP4; to see whether a
+  saved part has it, look for a picture that freezes for some seconds.
+
 ## 4.23.4
 
 (4.23.3 was tagged but never reached npm; this has its changes too.)

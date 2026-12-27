@@ -290,7 +290,7 @@ test('downloadSegments keeps the record of a finished fetch, so a run stopped wh
 
 			const again = await downloadSegments({ segments, target, concurrency: 2 });
 			assert.equal(requests, 3, 'nothing fetched the second time');
-			assert.deepEqual(again, { bytes: 192, seconds: 30, completed: 3, interrupted: false, resumedFrom: 3, target });
+			assert.deepEqual(again, { bytes: 192, seconds: 30, completed: 3, interrupted: false, resumedFrom: 3, target, offsets: [64, 128, 192] });
 			assert.equal((await stat(target)).size, 192);
 		}
 	);
@@ -586,6 +586,32 @@ test('downloadSegments fetches an init segment given as a byte range', async () 
 	}
 });
 
+test('downloadSegments joins pieces under a new init segment when it is the same one', async () => {
+	const server = fmp4Server();
+	const other = (request, response) => (request.url === '/init-9.mp4' ? response.end('another codec') : server(request, response));
+	await withServer(other, async ({ base, directory, requests }) => {
+		const under = (name, from) => makeFragments(base, 4).map((segment) => (segment.index < from ? segment : { ...segment, start: segment.start + 0.4, init: { url: `${base}/${name}`, byteRange: null } }));
+		const init = { url: `${base}/init-0.mp4`, byteRange: null };
+		const target = join(directory, 'out.mp4.part');
+		await downloadSegments({ segments: under('init-1.mp4', 2), target, init });
+		assert.deepEqual(await readFile(target), expectedFmp4(4));
+		assert.equal(requests.filter((url) => url === '/init-1.mp4').length, 1);
+
+		const mixed = join(directory, 'mixed.mp4.part');
+		await assert.rejects(() => downloadSegments({ segments: under('init-9.mp4', 2), target: mixed, init }), (error) => {
+			assert.match(error.message, /changes its format at 00:00:20/);
+			assert.match(error.hint, /--to 00:00:20\.399, begin the other with --from 00:00:20\.401/);
+			return true;
+		});
+		await assert.rejects(() => stat(mixed), { code: 'ENOENT' });
+		// A range wholly on the other side needs only that one.
+		requests.length = 0;
+		await downloadSegments({ segments: under('init-9.mp4', 2).slice(2), target: mixed, init });
+		assert.equal((await readFile(mixed)).subarray(0, 13).toString(), 'another codec');
+		assert.ok(!requests.includes('/init-0.mp4'));
+	});
+});
+
 test('downloadSegments explains a missing init segment and writes nothing', async () => {
 	await withServer(fmp4Server({ initStatus: 404 }), async ({ base, directory, requests }) => {
 		const target = join(directory, 'out.mp4.part');
@@ -684,7 +710,7 @@ test('downloadSegments has nothing to fetch when the record covers every segment
 		await writeFile(`${target}.state`, JSON.stringify({ version: 2, signature: '3:30:/0.ts', offsets: [64, 128, 192] }));
 
 		const result = await downloadSegments({ segments: makeSegments(base, 3), target });
-		assert.deepEqual(result, { bytes: 192, seconds: 30, completed: 3, interrupted: false, resumedFrom: 3, target });
+		assert.deepEqual(result, { bytes: 192, seconds: 30, completed: 3, interrupted: false, resumedFrom: 3, target, offsets: [64, 128, 192] });
 		assert.equal(requests.length, 0);
 	});
 });
