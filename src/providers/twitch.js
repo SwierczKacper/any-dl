@@ -590,13 +590,12 @@ export async function windowClips({
 				requests += 1;
 				return await fetchWindow(from, to);
 			} catch (error) {
-				if (!mayPass(error)) throw error;
+				if (!mayPass(error) || (error.status !== 429 && found.size === 0)) throw error;
 				if (attempt < rateLimitWaits.length) {
 					await wait(rateLimitWaits[attempt]);
 					continue;
 				}
 				if (found.size === 0) {
-					if (error.status !== 429) throw error;
 					throw new UserFacingError(
 						'Twitch is refusing to list clips right now (HTTP 429, too many requests).',
 						'Wait a few minutes and run the same command again.'
@@ -653,8 +652,10 @@ export async function windowClips({
 	await visit(Math.floor(start / CLIP_BUCKET_MS), Math.ceil(end / CLIP_BUCKET_MS));
 
 	if (stopped === 'refused') {
+		// Whatever was not looked into may hold clips that belong before these.
 		onLimit?.(
-			`Twitch stopped answering after ${requests} requests (${refusal}): ${found.size} clips were listed and the rest were not reached. Running the same command later skips what is saved.`
+			`Twitch stopped answering after ${requests} requests (${refusal}): ${found.size} clips were listed and the rest were not reached. Running the same command later skips what is saved.`,
+			{ always: true }
 		);
 	}
 	if (crowded.length) {

@@ -8,8 +8,9 @@ import test from 'node:test';
 
 import { expectManyListeners, fetchSegment } from '../src/downloader.js';
 import { getJson, mayPass } from '../src/http.js';
-import { readLiveState, recordLive } from '../src/live.js';
+import { patienceMs, readLiveState, recordLive } from '../src/live.js';
 import * as kick from '../src/providers/kick.js';
+import { windowClips } from '../src/providers/twitch.js';
 import { formatStretch, parseStretch, stretchCovers, stretchOf } from '../src/stretch.js';
 import { plainTitle } from '../src/util.js';
 
@@ -86,18 +87,43 @@ test('a request without an answer may pass, one with a wrong answer may not', as
 	for (const [status, expected] of [[429, true], [502, true], [403, false], [404, false]]) assert.equal(mayPass({ status }), expected);
 });
 
-test('a piece at the live edge is given up on before the ones behind it are gone', { timeout: 30_000 }, async () => {
+test('a piece at the live edge is tried for as long as the ones behind it are listed', async () => {
+	const window = (count) => ({ targetDuration: 2, segments: Array.from({ length: count }, () => ({ seconds: 2 })) });
+	assert.equal(patienceMs(window(15)), 26_000);
+	assert.equal(patienceMs(window(3)), 24_000);
+	assert.equal(patienceMs(window(100)), 60_000);
+
 	const waits = process.env.ANY_DL_RETRY_DELAYS_MS;
-	process.env.ANY_DL_RETRY_DELAYS_MS = '20000';
-	const started = Date.now();
 	try {
-		// The next try would be too late, so it is not waited for.
-		await withFetch(() => 500, () => assert.rejects(fetchSegment('https://x.example/1.ts', null, null, null, { hurry: true }), /HTTP 500/));
+		for (const [wait, tries] of [['1', 4], ['15000', 1]]) {
+			process.env.ANY_DL_RETRY_DELAYS_MS = wait;
+			let asked = 0;
+			const answer = () => {
+				asked += 1;
+				return 500;
+			};
+			await withFetch(answer, () => assert.rejects(fetchSegment('https://x.example/1.ts', null, null, null, { withinMs: 24_000 }), /HTTP 500/));
+			assert.equal(asked, tries);
+		}
 	} finally {
 		if (waits == null) delete process.env.ANY_DL_RETRY_DELAYS_MS;
 		else process.env.ANY_DL_RETRY_DELAYS_MS = waits;
 	}
-	assert.ok(Date.now() - started < 5_000);
+});
+
+test('Twitch clips cut off part way are said to be so, whatever the limit', async () => {
+	const said = [];
+	let asked = 0;
+	const fetchWindow = async () => {
+		asked += 1;
+		if (asked > 1) throw Object.assign(new Error('HTTP 500'), { status: 500 });
+		return { clips: Array.from({ length: 100 }, (_, i) => ({ id: String(i), views: 100 - i, startTime: '2026-12-01T00:00:00Z' })), more: true };
+	};
+	const end = Date.parse('2026-12-27T00:00:00Z');
+	const clips = await windowClips({ fetchWindow, start: end - 30 * 86_400_000, end, sort: 'date', limit: 5, wait: async () => {}, rateLimitWaits: [1], onLimit: (message, more) => said.push([message, more]) });
+	assert.ok(clips.length > 0);
+	assert.match(said[0][0], /\(HTTP 500\)/);
+	assert.deepEqual(said[0][1], { always: true });
 });
 
 test('many pieces listening for one stop is not reported as a leak', async () => {
@@ -144,6 +170,9 @@ test('a recording stopped during a fetch does not pass over what it was fetching
 		};
 		await run([playlist(0, 2), playlist(0, 5)], { stopAt: '3.ts' });
 		assert.equal((await readLiveState(target)).lastLiveSeq, 1);
+		// Stopped again before anything came: the gap is not counted twice.
+		await run([playlist(4, 3)], { append: true, stopAt: '4.ts' });
+		assert.equal((await readLiveState(target)).missedSeconds, 0);
 		const later = await run([playlist(4, 3, '#EXT-X-ENDLIST\n')], { append: true });
 		assert.equal(readFileSync(target, 'utf8'), '[0.ts][1.ts][4.ts][5.ts][6.ts]');
 		assert.equal(later.missedSeconds, 4);

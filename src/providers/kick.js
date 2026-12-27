@@ -462,13 +462,12 @@ export async function pageClips({
 				page = await fetchPage(cursor);
 				break;
 			} catch (error) {
-				if (!mayPass(error)) throw error;
+				if (!mayPass(error) || (error.status !== 429 && collected.length === 0)) throw error;
 				if (attempt < rateLimitWaits.length) {
 					await wait(rateLimitWaits[attempt]);
 					continue;
 				}
 				if (collected.length === 0) {
-					if (error.status !== 429) throw error;
 					throw new UserFacingError(
 						'Kick is refusing to list clips right now (HTTP 429, too many requests).',
 						'Wait a few minutes and run the same command again.'

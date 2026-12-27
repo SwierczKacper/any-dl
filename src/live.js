@@ -442,6 +442,16 @@ export function pollDelaySeconds(playlist, changed) {
 	return Math.min(Math.max(delay, 1), 10);
 }
 
+/**
+ * How long one piece may be tried for. Nothing new is looked for meanwhile, and
+ * what comes after it stays listed for as long as the playlist is, about half a
+ * minute: one piece lost is a few seconds, and waiting longer costs more.
+ */
+export function patienceMs(playlist) {
+	const listed = playlist.segments.reduce((total, segment) => total + segment.seconds, 0);
+	return Math.min(Math.max(listed - 2 * (playlist.targetDuration || 2), 24), 60) * 1000;
+}
+
 // The partial recording's companion: what a later run on the same broadcast
 // needs to append to it rather than start again. Written after the data it
 // describes, as the VOD path's resume state is.
@@ -600,8 +610,11 @@ export async function recordLive({
 	// Where a recording from the live edge has got to in the file. The tracker is
 	// ahead of it by whatever is still being fetched, which Ctrl+C leaves out.
 	let position = tracker.snapshot();
+	// Missed since that position: the run that carries on from it counts it itself.
+	let missedSince = 0;
 	const passed = (segment) => {
 		if (archive) return;
+		missedSince = 0;
 		position = {
 			lastLiveSeq: segment.liveSeq ?? position.lastLiveSeq,
 			lastPdt: segment.pdt == null ? position.lastPdt : segment.pdt + segment.seconds * 1000,
@@ -648,7 +661,7 @@ export async function recordLive({
 			seconds,
 			segments,
 			advertSeconds,
-			missedSeconds,
+			missedSeconds: missedSeconds - missedSince,
 			...((clock || previous?.clock) && { clock: clock?.state() ?? previous.clock }),
 			...(archive ? archive.snapshot() : position),
 		};
@@ -807,6 +820,7 @@ export async function recordLive({
 				}
 
 				missed(taken.missedSeconds, 'window');
+				missedSince += taken.missedSeconds;
 
 				for (const segment of taken.adverts) {
 					if (inAdvert === 0) onEvent?.({ type: 'advert-start' });
@@ -820,7 +834,7 @@ export async function recordLive({
 						onEvent?.({ type: 'advert-end', seconds: inAdvert });
 						inAdvert = 0;
 					}
-					if (!(await writeSegments(taken.fresh))) {
+					if (!(await writeSegments(taken.fresh, patienceMs(playlist)))) {
 						reason = signal?.aborted ? 'interrupted' : 'format';
 						break;
 					}
@@ -947,8 +961,8 @@ export async function recordLive({
 	 * Fetch the new segments (a few at once) and append them in order. Returns
 	 * false when recording has to stop: aborted, or a change of format.
 	 */
-	async function writeSegments(fresh) {
-		const results = await fetchAll(fresh, concurrency, (segment) => fetchSegment(segment.url, signal, null, null, { hurry: true }));
+	async function writeSegments(fresh, withinMs) {
+		const results = await fetchAll(fresh, concurrency, (segment) => fetchSegment(segment.url, signal, null, null, { withinMs }));
 		if (signal?.aborted) return false;
 
 		for (const [index, segment] of fresh.entries()) {

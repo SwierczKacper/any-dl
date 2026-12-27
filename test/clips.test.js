@@ -188,12 +188,14 @@ test('pageClips fails plainly when Kick refuses the very first page', async () =
 	await assert.rejects(pageClips({ fetchPage, wait: noWait, rateLimitWaits: [1] }), /Kick is refusing to list clips right now/);
 });
 
-test('pageClips passes any other failure straight on, a passing one after asking again', async () => {
+test('pageClips passes any other failure straight on, and any on the first page', async () => {
 	const refused = fakeKick([[clip('a', 9, null)]], { failures: { 1: 400 } });
 	await assert.rejects(pageClips({ fetchPage: refused.fetchPage, wait: noWait }), /HTTP 400/);
 	assert.equal(refused.calls.length, 1);
-	const down = fakeKick([[clip('a', 9, null)]], { failures: { 1: 500, 2: 500 } });
-	await assert.rejects(pageClips({ fetchPage: down.fetchPage, wait: noWait, rateLimitWaits: [1] }), /HTTP 500/);
+	// With nothing listed yet there is nothing to lose, and the failure is said at once.
+	const down = fakeKick([[clip('a', 9, null)]], { failures: { 1: 500 } });
+	await assert.rejects(pageClips({ fetchPage: down.fetchPage, wait: noWait }), /HTTP 500/);
+	assert.equal(down.calls.length, 1);
 });
 
 test('pageClips does not lose a long listing to a server error or a dropped connection', async () => {

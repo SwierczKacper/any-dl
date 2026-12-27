@@ -32,10 +32,8 @@ const BACKOFF_MS = [500, 1500, 4000];
 // simply stops sending (a CDN edge that hangs, a network that drops without a
 // reset) held a download, or an unattended --live recording, forever.
 const STALL_MS = 30_000;
-// A live playlist holds about half a minute, and nothing new is looked for while
-// one piece is being tried. Its loss is a few seconds; waiting longer costs more.
-const LIVE_STALL_MS = 6_000;
-const LIVE_TRYING_MS = 12_000;
+// The same for a piece of a live playlist, which is not there for much longer.
+const LIVE_STALL_MS = 10_000;
 // A Retry-After up to this long is waited out. One asking for longer is taken
 // as "not now": the segment fails at once with the wait named, rather than the
 // run sitting silent for an hour.
@@ -174,16 +172,16 @@ function grownFrom(recorded, signature) {
  * `check(response)` looks at the headers of an answer before its body is read,
  * and throws to refuse it: an error with `final` set is not tried again, and its
  * `reason` is passed on. `finalStatuses` are HTTP statuses a retry cannot help.
- * `hurry` is for a piece that others wait behind while they go out of reach: see
- * LIVE_STALL_MS.
+ * `withinMs` is for a piece that others wait behind while they go out of reach: it
+ * is not tried again when that could take longer.
  */
-export async function fetchSegment(url, signal, onBytes, byteRange = null, { check = null, finalStatuses = [], hurry = false } = {}) {
+export async function fetchSegment(url, signal, onBytes, byteRange = null, { check = null, finalStatuses = [], withinMs = null } = {}) {
 	let lastError;
 	const headers = { 'User-Agent': USER_AGENT };
 	if (byteRange) headers.Range = `bytes=${byteRange.offset}-${byteRange.offset + byteRange.length - 1}`;
 
 	const { maxRetryAfterMs, backoffMs, ...usual } = timings();
-	const stallMs = hurry ? Math.min(usual.stallMs, LIVE_STALL_MS) : usual.stallMs;
+	const stallMs = withinMs == null ? usual.stallMs : Math.min(usual.stallMs, LIVE_STALL_MS);
 	const started = Date.now();
 
 	// A segment is held in memory until every earlier one is written, so its size
@@ -294,7 +292,7 @@ export async function fetchSegment(url, signal, onBytes, byteRange = null, { che
 			onBytes?.(-received);
 			if (signal?.aborted) throw error;
 			lastError = stalled ? new Error(`nothing arrived for ${stallMs >= 1000 ? `${Math.round(stallMs / 1000)} s` : `${stallMs} ms`}`) : error;
-			if (lastError.final || (hurry && Date.now() - started + wait > LIVE_TRYING_MS)) break;
+			if (lastError.final || (withinMs != null && Date.now() - started + wait + stallMs > withinMs)) break;
 			if (attempt < ATTEMPTS - 1) await sleep(wait, signal);
 		} finally {
 			clearTimeout(stallTimer);

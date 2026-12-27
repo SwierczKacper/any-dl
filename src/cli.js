@@ -292,7 +292,7 @@ const PERIOD_WORDS = { day: 'past day', week: 'past week', month: 'past month', 
  * done here, on what it returned, and said out loud. So is a listing that
  * ended for the site's reasons rather than ours (Twitch's single page, Kick
  * refusing further pages), unless --limit was met anyway and nothing that
- * would have been taken is missing.
+ * would have been taken is missing (`always` when that cannot be known).
  */
 async function listChannelClips(provider, channel, options, limit) {
 	const sort = options.sort ?? 'views';
@@ -310,14 +310,14 @@ async function listChannelClips(provider, channel, options, limit) {
 		period: plan.period,
 		minViews: options.minViews,
 		since: options.since,
-		onLimit: (message) => limits.push(message),
+		onLimit: (message, { always = false } = {}) => limits.push({ message, always }),
 		onProgress: ({ pages, clips }) => {
 			if (pages % 10 === 0) info(`Listed ${clips.toLocaleString('en-US')} clips so far (${pages} pages)…`);
 		},
 	});
 
 	const items = selectClips(listed, { sort, minViews: options.minViews, since: options.since, limit });
-	if (limit == null || items.length < limit) for (const message of limits) warn(message);
+	for (const { message, always } of limits) if (always || limit == null || items.length < limit) warn(message);
 	return { items, listed, period: plan.period };
 }
 
