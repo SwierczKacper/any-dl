@@ -718,7 +718,8 @@ Clip titles repeat — an evening's clips are often all called the same — so i
 bulk a clip's file name carries its id: `<channel> - <date> - <title> [<id>]`.
 Without it the second clip of the same name would be taken for the first and
 skipped. Your own `--output-template` is used as given, with a warning if it
-has no `{id}`.
+has no `{id}`: the first clip then gets the name as it is, and others of the same
+name get their id added.
 
 In a batch file every line has to be a single VOD or clip: a link, or an id
 with the site named in front (`any-dl twitch --batch ids.txt`). A bare channel
@@ -1712,10 +1713,11 @@ away or not, and new ones follow from where the last one ended:
 › 6 parts of about 00:00:45, 3 already done.
 ```
 
-That needs a split by time with no `--to`; `--split chapters` starts over as
-`… (2)` instead. Each run goes up to the end of the video as it is then, so the
-last part of every run may be a short one. Kick gives a VOD no length until its
-stream is over, so there `--split` asks for `--from` and `--to` until then.
+That needs a split with no `--to`. Each run goes up to the end of the video as it
+is then, so the last part of every run may be a short one. With `--split chapters`
+the last part is fetched again if its game went on, as one game is one file; the
+games before it are kept. Kick gives a VOD no length until its stream is over, so
+there `--split` asks for `--from` and `--to` until then.
 
 A 22-hour stream at 1080p60 is 87 GB, and assembling it needs twice that at
 once — which is why one file is not always an option.

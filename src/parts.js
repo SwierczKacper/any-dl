@@ -43,7 +43,6 @@ const UNITS = {
 	gb: 1024 ** 3,
 	g: 1024 ** 3,
 	mb: 1024 ** 2,
-	m: 1024 ** 2,
 	tb: 1024 ** 4,
 	t: 1024 ** 4,
 };
@@ -57,6 +56,11 @@ const UNITS = {
 export function parseSplit(value, { bytesPerSecond = null, freeBytes = null } = {}) {
 	const wanted = String(value ?? '').trim().toLowerCase();
 	if (!wanted) throw new UserFacingError('--split needs a value, e.g. 2h, 10GB, auto, or chapters.');
+	// 4G is a size and 90m a time. Read as minutes, 500M would be parts of 8 hours.
+	const unclear = /^\s*(\d+(?:\.\d+)?)\s*M\s*$/.exec(value);
+	if (unclear) {
+		throw new UserFacingError(`--split ${unclear[1]}M could be minutes or megabytes.`, `Write ${unclear[1]}m for minutes, or ${unclear[1]}MB for megabytes.`);
+	}
 
 	if (wanted === 'auto') {
 		if (!bytesPerSecond || !freeBytes) {
@@ -85,7 +89,7 @@ export function parseSplit(value, { bytesPerSecond = null, freeBytes = null } = 
 		return seconds;
 	}
 
-	const size = wanted.match(/^(\d+(?:\.\d+)?)\s*(tb|t|gb|g|mb|m)$/);
+	const size = wanted.match(/^(\d+(?:\.\d+)?)\s*(tb|t|gb|g|mb)$/);
 	if (size) {
 		if (!bytesPerSecond) {
 			throw new UserFacingError(
@@ -342,14 +346,12 @@ function hasPartFiles(file, entries) {
  *
  * Only a register that says it ran to the end of the video as it then was
  * (`openEnd`) qualifies. The same range asked for with --to is finished when it
- * is finished, and one written before this was recorded could be either. Nor
- * does a plan by chapter: the last game may have gone on, and its part would
- * be followed by another of the same name.
+ * is finished, and one written before this was recorded could be either.
  */
 function grownSince(register, wanted, openEnd) {
 	const has = parseSignature(register?.signature);
 	const wants = parseSignature(wanted);
-	if (register?.openEnd !== true || !has || !wants || has.mode != null) return false;
+	if (register?.openEnd !== true || !has || !wants) return false;
 	const same = ['provider', 'id', 'quality', 'from', 'mode'].every((field) => has[field] === wants[field]);
 	// The listed end may be a second or two off. An end asked for is exact.
 	return same && wants.to > has.to + (openEnd ? END_TOLERANCE_SECONDS : 0);
@@ -400,7 +402,8 @@ export function isUnusedPlan(register, wanted) {
  * and true, when the registry differs from the one on disk and is to be saved
  * before anything else. `grown` is
  * there, and true, when the registry has yet to be extended (extendPlan) to the
- * length the video has now. `replaces`
+ * length the video has now, and `longer` when that has been done (growChapters).
+ * `replaces`
  * is there only when the new plan takes the place of an unused one, and says
  * how that one differed.
  */
@@ -434,7 +437,13 @@ export async function claimPartsName({ dir, file, signature, openEnd = false, gr
 	shorter.sort((a, b) => parseSignature(b.register.signature).to - parseSignature(a.register.signature).to);
 	for (const entry of shorter) {
 		const registry = await loadRegistry(registryPath(join(dir, entry.file)), entry.register.signature);
-		if (!registry || !(planSeconds(registry) > 0)) continue;
+		if (!registry) continue;
+		if (isChapterRegistry(registry)) {
+			const longer = growChapters(dir, entry.file, registry, { signature, chapters, openEnd });
+			if (longer) return { file: entry.file, registry: longer, why: entry.n === 1 ? null : whyNot(), changed: true, longer: true };
+			continue;
+		}
+		if (!(planSeconds(registry) > 0)) continue;
 		const checked = checkPlan(dir, entry.file, registry, { to: parseSignature(signature).to, length: length ?? undefined, openEnd });
 		return { file: entry.file, why: entry.n === 1 ? null : whyNot(), ...claimedAs({ ...checked, grown: true }) };
 	}
@@ -536,6 +545,39 @@ export function checkPlan(dir, file, registry, { to, length = to, openEnd = fals
 		parts[last] = { ...part, savedTo: at, listed };
 	}
 	return { registry: changed ? { ...rest, parts } : { ...registry, parts }, changed, grown: false };
+}
+
+/**
+ * Carry a plan by chapter on to `chapters`, the parts it would have now that the
+ * video is longer; null when it is not the beginning of them.
+ *
+ * The games before the last one stay as they are, and new ones follow. The last
+ * may still have been going when its part was saved. It is then fetched again
+ * whole, for one game is one file, whatever moment it was asked for.
+ */
+function growChapters(dir, file, registry, { signature, chapters, openEnd }) {
+	const had = registry.parts;
+	const last = had.length - 1;
+	if (!chapters || chapters.length < had.length) return null;
+	const same = had.every((part, i) => {
+		const { title, from, to } = chapters[i];
+		if (part.title !== title || Math.abs(part.from - from) >= 1) return false;
+		// The last can also end a little earlier: a game only just begun belonged to it.
+		return i < last ? Math.abs(part.to - to) <= END_TOLERANCE_SECONDS : to > part.to - SHORTEST_CHAPTER_PART;
+	});
+	if (!same) return null;
+
+	const { to: end } = parseSignature(signature);
+	const { complete, ...rest } = registry;
+	const parts = chapters.map((chapter, i) => {
+		const part = had[i];
+		if (!part?.done) return { ...chapter, done: false, ...(part?.again && { again: true }) };
+		const held = part.savedTo ?? stretchOfPart(dir, file, registry, part)?.to ?? part.to;
+		const slack = openEnd && chapter.to >= end - END_TOLERANCE_SECONDS ? END_TOLERANCE_SECONDS : 0.5;
+		if (held >= chapter.to - slack) return { ...part, to: chapter.to };
+		return { ...chapter, done: false, again: true };
+	});
+	return { ...rest, signature, nameWidth: Math.max(registry.nameWidth ?? 2, String(had.length).length), parts };
 }
 
 /** Whether the parts of a register, up to `to`, are the chapters in `plan`. */

@@ -158,6 +158,14 @@ export function sanitizeFilename(name, maxLength = 120, fallback = 'video', maxB
 }
 
 /**
+ * A title as a site gives it, or null. Without control characters: printed, an
+ * escape sequence in one would be obeyed by the terminal.
+ */
+export function plainTitle(title) {
+	return String(title ?? '').replace(/[\0-\x08\x0e-\x1f\x7f-\x9f]/g, '').trim() || null;
+}
+
+/**
  * Stream titles are advertising space: they routinely end in a run of chat
  * commands ("!sklep !skins !holy") that say nothing about the video. Strip
  * those, tidy the leftover punctuation, and keep the part worth reading.
@@ -211,6 +219,23 @@ export function resolveOutputDir({ dir, envDir, channel, perChannel = false, cwd
 	if (!perChannel || !channel) return absolute;
 
 	return join(absolute, sanitizeFilename(channel, 60));
+}
+
+const PATH_PROBLEMS = {
+	EACCES: 'there is no permission to write there',
+	EPERM: 'there is no permission to write there',
+	EROFS: 'the disk is read-only',
+	ENOTDIR: 'one of the folders in it is a file',
+	EEXIST: 'there is a file by that name where a folder should be',
+	ENAMETOOLONG: 'the name is too long',
+	ENOENT: 'the folder or the drive is not there',
+	ENOSPC: 'the disk is full',
+};
+
+/** Why nothing can be saved at `path`, for the user; null when `error` is about something else. */
+export function unusablePath(path, error) {
+	const why = PATH_PROBLEMS[error?.code];
+	return why ? new UserFacingError(`Cannot save to ${path}: ${why}.`, 'Choose another place with --dir or --output.') : null;
 }
 
 /**

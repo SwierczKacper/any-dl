@@ -70,6 +70,7 @@ import {
 } from './ui.js';
 import {
 	freeSpaceBytes,
+	unusablePath,
 	isWebUrl,
 	resolveOutputDir,
 	uniquePath,
@@ -291,7 +292,7 @@ const PERIOD_WORDS = { day: 'past day', week: 'past week', month: 'past month', 
  * done here, on what it returned, and said out loud. So is a listing that
  * ended for the site's reasons rather than ours (Twitch's single page, Kick
  * refusing further pages), unless --limit was met anyway and nothing that
- * would have been taken is missing.
+ * would have been taken is missing (`always` when that cannot be known).
  */
 async function listChannelClips(provider, channel, options, limit) {
 	const sort = options.sort ?? 'views';
@@ -309,14 +310,14 @@ async function listChannelClips(provider, channel, options, limit) {
 		period: plan.period,
 		minViews: options.minViews,
 		since: options.since,
-		onLimit: (message) => limits.push(message),
+		onLimit: (message, { always = false } = {}) => limits.push({ message, always }),
 		onProgress: ({ pages, clips }) => {
 			if (pages % 10 === 0) info(`Listed ${clips.toLocaleString('en-US')} clips so far (${pages} pages)…`);
 		},
 	});
 
 	const items = selectClips(listed, { sort, minViews: options.minViews, since: options.since, limit });
-	if (limit == null || items.length < limit) for (const message of limits) warn(message);
+	for (const { message, always } of limits) if (always || limit == null || items.length < limit) warn(message);
 	return { items, listed, period: plan.period };
 }
 
@@ -734,7 +735,7 @@ async function fetchRange({
 			part,
 			parts,
 			chapter,
-			stretch: stretchOf({ from, to, itemSec: media.durationSec, playlist }),
+			stretch: stretchOf({ from, to, itemSec: media.durationSec, playlist: playlist && { ...playlist, complete: playlist.complete && !media.running } }),
 			quality,
 		});
 	const sliceSeconds = (to ?? media.durationSec ?? 0) - (from ?? 0);
@@ -1093,6 +1094,7 @@ async function downloadInParts({ outputDir, outputName: requested, from, to, med
 			registry: claimed.registry,
 			grown: claimed.grown ?? false,
 			changed: claimed.changed ?? false,
+			longer: claimed.longer ?? false,
 			signature,
 			from,
 			// A --to at the very end was asked for as it stands; one past it was cut
@@ -1108,6 +1110,20 @@ async function downloadInParts({ outputDir, outputName: requested, from, to, med
 	} finally {
 		await lock?.release();
 	}
+}
+
+function makeFolder(dir) {
+	try {
+		mkdirSync(dir, { recursive: true });
+	} catch (error) {
+		throw unusablePath(dir, error) ?? error;
+	}
+}
+
+/** `dir`, or the nearest folder above it that is there already. */
+function existingFolder(dir) {
+	while (!existsSync(dir) && dirname(dir) !== dir) dir = dirname(dir);
+	return dir;
 }
 
 /** Whether a run that stops at `to` goes to the end of the item. */
@@ -1131,7 +1147,7 @@ function keepExistingFile(path) {
 }
 
 /** The downloading itself, once it is settled which name the parts go under. */
-async function downloadPlan({ isStream = true, sourceUrl, sound = null, renew = null, outputDir, outputName, registry, grown = false, changed = false, signature, from, openEnd = false, rangeTo, media, options, variant, provider, onFetch = null, signal = null }) {
+async function downloadPlan({ isStream = true, sourceUrl, sound = null, renew = null, outputDir, outputName, registry, grown = false, changed = false, longer = false, signature, from, openEnd = false, rangeTo, media, options, variant, provider, onFetch = null, signal = null }) {
 	const byChapter = isChapterSplit(options.split);
 	const bytesPerSecond = variant?.bandwidth ? variant.bandwidth / 8 : null;
 	// Worked out only when a plan by time is actually made or checked: a resumed
@@ -1155,6 +1171,7 @@ async function downloadPlan({ isStream = true, sourceUrl, sound = null, renew = 
 	if (registry && item && !registry.item) registry.item = item;
 	// Before anything is fetched: stopped half way, the next run has to find it so.
 	if (registry && changed && !grown) await saveRegistry(registryFile, registry);
+	if (registry && longer) info(`The video has grown since this download was planned: carrying on to its new end, ${formatDuration(rangeTo)}.`);
 	const again = registry?.parts.filter((part) => part.again && !part.done) ?? [];
 	if (again.length > 0) {
 		info(`Fetching ${again.map((part) => `part ${part.index}`).join(', ')} again: saved while the stream was running, and there is more of it now, or no telling.`);
@@ -1389,6 +1406,13 @@ export async function run(argv) {
 
 	const target = provider.parseTarget(targetInput);
 	if (options.live) return runLive(target, provider, options);
+	// With --json nothing is downloaded either way, and programs may rely on it.
+	if (options.list && !options.json && target.type !== 'channel') {
+		throw new UserFacingError(
+			'--list shows what a channel has, and this is a link to a single VOD or clip.',
+			'Leave --list out to download it, or give the channel instead.'
+		);
+	}
 	const { from, to } = parseTimeRange(options);
 
 	const chosen = await resolveMedia(target, provider, options);
@@ -1501,7 +1525,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	}
 
 	const outputDir = outputDirFor(media, options);
-	mkdirSync(outputDir, { recursive: true });
+	makeFolder(outputDir);
 
 	// Relative to outputDir, and possibly with folders in it when a template
 	// asks for them. A template using {quality} cannot be expanded until the
@@ -1536,8 +1560,11 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	process.stderr.write('\n');
 
 	// How much video is actually being fetched — what the size estimates describe.
-	const sliceSeconds = (to ?? media.durationSec ?? 0) - (from ?? 0);
-	const freeBytes = freeSpaceBytes(outputDir);
+	const ends = media.durationSec > 0 ? Math.min(to ?? Infinity, media.durationSec) : (to ?? 0);
+	const sliceSeconds = ends - (from ?? 0);
+	// An --output with a folder of its own can be on another disk than --dir.
+	const targetDir = requestedName ? existingFolder(placeOutput(outputDir, requestedName).dir) : outputDir;
+	const freeBytes = freeSpaceBytes(targetDir);
 
 	let variant = null;
 	let pickedFromList = false;
@@ -1649,14 +1676,14 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	if (tooBig) {
 		if (alreadyFetched > 0) {
 			warn(
-				`This needs about ${formatBytes(peakBytes)} more while it runs — the rest of the video plus the MP4 made from it — but only ${formatBytes(freeBytes)} is free on ${outputDir}.`
+				`This needs about ${formatBytes(peakBytes)} more while it runs — the rest of the video plus the MP4 made from it — but only ${formatBytes(freeBytes)} is free on ${targetDir}.`
 			);
 		} else if (isStream) {
 			warn(
-				`This needs about ${formatBytes(peakBytes)} while it runs — ${formatBytes(estimate)} of pieces plus the MP4 built from them — but only ${formatBytes(freeBytes)} is free on ${outputDir}.`
+				`This needs about ${formatBytes(peakBytes)} while it runs — ${formatBytes(estimate)} of pieces plus the MP4 built from them — but only ${formatBytes(freeBytes)} is free on ${targetDir}.`
 			);
 		} else {
-			warn(`This needs about ${formatBytes(peakBytes)} but only ${formatBytes(freeBytes)} is free on ${outputDir}.`);
+			warn(`This needs about ${formatBytes(peakBytes)} but only ${formatBytes(freeBytes)} is free on ${targetDir}.`);
 		}
 
 		if (options.yes || !isInteractive()) {
@@ -1700,7 +1727,7 @@ export async function downloadMedia(chosen, provider, options, { from, to, batch
 	let lock;
 	for (;;) {
 		placed = placeOutput(outputDir, requestedName);
-		mkdirSync(placed.dir, { recursive: true });
+		makeFolder(placed.dir);
 		lock = await acquireLock(placed.path, { onWait: info });
 		const name = nameFor(variant);
 		if (name === requestedName) break;
@@ -2217,7 +2244,7 @@ async function runBatch(options) {
 	if (options.all && options.clips) {
 		if (!options.outputTemplate) itemOptions.outputTemplate = BULK_CLIP_TEMPLATE;
 		else if (!templateUses(options.outputTemplate, 'id')) {
-			warn('--output-template has no {id}: clips with the same title and date get the same name, and only the first is saved.');
+			warn('--output-template has no {id}: of clips with the same title and date, the first gets the name as it is and the others get their id added.');
 		}
 	}
 
@@ -2637,7 +2664,7 @@ async function runLive(target, provider, options) {
 	}
 
 	const outputDir = outputDirFor(media, options);
-	mkdirSync(outputDir, { recursive: true });
+	makeFolder(outputDir);
 
 	process.stderr.write('\n');
 	info(c.bold(media.title));
@@ -2663,7 +2690,7 @@ async function runLive(target, provider, options) {
 
 	const requestedName = nameOf(media, provider, options, variant);
 	const placed = placeOutput(outputDir, requestedName);
-	mkdirSync(placed.dir, { recursive: true });
+	makeFolder(placed.dir);
 	const place = () => liveOutputPath(placed.path, media, variant, Boolean(archive));
 	let { path: outputPath, append } = await place();
 	info(`File:    ${outputPath}`);

@@ -107,7 +107,8 @@ export function parseQuality(keywords) {
 
 /** Whether the video is still as long as when the file was saved. */
 function sameLength(stretch, itemSec) {
-	if (!(itemSec > 0)) return true;
+	// A site can give a stream no length until it is over, so there may be more by now.
+	if (!(itemSec > 0)) return !stretch.soFar;
 	if (stretch.total == null) return false;
 	// A running stream lists itself ahead of what can be fetched, so there any
 	// growth at all means more to fetch.
@@ -117,7 +118,7 @@ function sameLength(stretch, itemSec) {
 /** Whether the stretch runs to the end of a video now `itemSec` long. */
 function reachesEnd(stretch, itemSec) {
 	if (!stretch.end) return false;
-	return sameLength(stretch, itemSec) || stretch.to >= itemSec - LISTING_TOLERANCE_SECONDS;
+	return sameLength(stretch, itemSec) || (itemSec > 0 && stretch.to >= itemSec - LISTING_TOLERANCE_SECONDS);
 }
 
 /**

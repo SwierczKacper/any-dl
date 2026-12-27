@@ -3,7 +3,7 @@ import { readFileSync, readlinkSync, rmSync } from 'node:fs';
 import { open, readFile, rm, utimes } from 'node:fs/promises';
 import { hostname } from 'node:os';
 
-import { UserFacingError } from './util.js';
+import { unusablePath, UserFacingError } from './util.js';
 
 /**
  * One writer per download.
@@ -155,7 +155,7 @@ export async function acquireLock(outputPath, watching = {}) {
 			await writeLock(path, id);
 			break;
 		} catch (error) {
-			if (error.code !== 'EEXIST') throw error;
+			if (error.code !== 'EEXIST') throw unusablePath(outputPath, error) ?? error;
 
 			let holder = await readHolder(path);
 			if (!holder) {

@@ -188,9 +188,29 @@ test('pageClips fails plainly when Kick refuses the very first page', async () =
 	await assert.rejects(pageClips({ fetchPage, wait: noWait, rateLimitWaits: [1] }), /Kick is refusing to list clips right now/);
 });
 
-test('pageClips passes any other failure straight on', async () => {
-	const { fetchPage } = fakeKick([[clip('a', 9, null)]], { failures: { 1: 500 } });
-	await assert.rejects(pageClips({ fetchPage, wait: noWait }), /HTTP 500/);
+test('pageClips passes any other failure straight on, and any on the first page', async () => {
+	const refused = fakeKick([[clip('a', 9, null)]], { failures: { 1: 400 } });
+	await assert.rejects(pageClips({ fetchPage: refused.fetchPage, wait: noWait }), /HTTP 400/);
+	assert.equal(refused.calls.length, 1);
+	// With nothing listed yet there is nothing to lose, and the failure is said at once.
+	const down = fakeKick([[clip('a', 9, null)]], { failures: { 1: 500 } });
+	await assert.rejects(pageClips({ fetchPage: down.fetchPage, wait: noWait }), /HTTP 500/);
+	assert.equal(down.calls.length, 1);
+});
+
+test('pageClips does not lose a long listing to a server error or a dropped connection', async () => {
+	const once = fakeKick([[clip('a', 9, null)], [clip('b', 8, null)]], { failures: { 2: 502 } });
+	assert.deepEqual(ids(await pageClips({ fetchPage: once.fetchPage, wait: noWait })), ['a', 'b']);
+
+	const limits = [];
+	let asked = 0;
+	const fetchPage = async () => {
+		asked += 1;
+		if (asked > 1) throw Object.assign(new Error('Could not reach kick'), { noAnswer: true });
+		return { clips: [{ id: 'a' }], cursor: '1' };
+	};
+	assert.deepEqual(ids(await pageClips({ fetchPage, wait: noWait, rateLimitWaits: [1], onLimit: (message) => limits.push(message) })), ['a']);
+	assert.match(limits[0], /stopped answering after 1 pages \(no answer\)/);
 });
 
 test('normalizeClip reads both of Kick\'s clip shapes', () => {

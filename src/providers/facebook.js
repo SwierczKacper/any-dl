@@ -1,7 +1,7 @@
 import { getBytes, getPage } from '../http.js';
 import { fragmentedHeader } from '../join.js';
 import { walkBoxes } from '../mp4tags.js';
-import { UserFacingError } from '../util.js';
+import { plainTitle, UserFacingError } from '../util.js';
 
 /**
  * Facebook videos and reels, read from the video's own page.
@@ -305,7 +305,7 @@ export function titleFrom(found, html) {
 	for (const candidate of candidates) {
 		const line = String(candidate ?? '')
 			.split(/\r?\n/)
-			.map((part) => part.trim())
+			.map(plainTitle)
 			.find(Boolean);
 		if (line && !/^facebook$/i.test(line)) return line;
 	}

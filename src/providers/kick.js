@@ -2,8 +2,8 @@ import { clipPagingDone } from '../batch.js';
 import { fetchJson, findChrome } from '../browser.js';
 import { retryAfterMs, sleep } from '../downloader.js';
 import { getVariants } from '../hls.js';
-import { getJson, getText, postJson } from '../http.js';
-import { isUuid, parseTimestamp, UserFacingError, uuidV7Timestamp } from '../util.js';
+import { getJson, getText, mayPass, postJson, whyRefused } from '../http.js';
+import { isUuid, parseTimestamp, plainTitle, UserFacingError, uuidV7Timestamp } from '../util.js';
 
 const API_BASE = 'https://kick.com/api';
 
@@ -80,7 +80,10 @@ function parseUrl(rawUrl) {
 		return { type: 'clip', id: segments[clipIndex + 1], channel: segments[0] };
 	}
 
-	if (segments.length === 1) return { type: 'channel', channel: segments[0] };
+	// https://kick.com/<channel>  |  one of its tabs
+	if (segments.length === 1 || (segments.length === 2 && /^(?:videos|clips|about)$/i.test(segments[1]))) {
+		return { type: 'channel', channel: segments[0] };
+	}
 
 	throw new UserFacingError(`Could not tell what this link points at: ${rawUrl}`);
 }
@@ -300,12 +303,18 @@ async function requestPlayback(id, channel, { signal = null, onWait = null, ask 
 	}
 }
 
+/**
+ * A running broadcast's playlist claims to be finished, so only this tells that
+ * there will be more of it. The playback answer has `dvr` for as long as it runs.
+ */
+const isRunning = (playback, entry = null) => entry?.is_live === true || Boolean(playback?.playback_url?.dvr);
+
 /** Shape a web API listing entry into the provider's common object. */
 export function normalizeVod(entry, channelName) {
 	return {
 		kind: 'vod',
 		id: entry.id,
-		title: entry.title?.trim() || 'Untitled stream',
+		title: plainTitle(entry.title) || 'Untitled stream',
 		channel: entry.channel?.slug || channelName || 'kick',
 		startTime: utcTime(entry.start_time),
 		durationSec: Number(entry.duration) > 0 ? Number(entry.duration) : null,
@@ -361,20 +370,22 @@ export async function getVideo(id, { channel, ...waiting } = {}) {
 	if (session.creator_id) {
 		listed = (await listVods(session.creator_id).catch(() => [])).find((entry) => entry.id === id);
 	}
-	if (listed) return { ...normalizeVod(listed, slug), masterUrl };
+	const running = isRunning(playback, listed) && { running: true };
+	if (listed) return { ...normalizeVod(listed, slug), masterUrl, ...running };
 
 	// A Kick VOD id is a UUIDv7 whose timestamp is the stream's start time.
 	const startedAt = uuidV7Timestamp(id);
 	return {
 		kind: 'vod',
 		id,
-		title: session.video_title?.trim() || 'Untitled stream',
+		title: plainTitle(session.video_title) || 'Untitled stream',
 		channel: slug || 'kick',
 		startTime: startedAt ? startedAt.toISOString() : null,
 		durationSec: Number(session.video_duration) > 0 ? Number(session.video_duration) : null,
 		views: 0,
 		category: null,
 		masterUrl,
+		...running,
 	};
 }
 
@@ -388,9 +399,10 @@ export async function getVideo(id, { channel, ...waiting } = {}) {
 export async function resolvePlayable(media, waiting = {}) {
 	if (media.masterUrl || media.variants?.length) return media;
 	if (media.kind === 'clip') return clipWithVariants(media.directUrl ? media : await getClip(media.id));
-	const masterUrl = await playableMaster(await requestPlayback(media.id, media.channel, waiting), waiting);
+	const playback = await requestPlayback(media.id, media.channel, waiting);
+	const masterUrl = await playableMaster(playback, waiting);
 	if (!masterUrl) throw new UserFacingError(`VOD ${media.id} has no playable source.`);
-	return { ...media, masterUrl };
+	return { ...media, masterUrl, ...(isRunning(playback) && { running: true }) };
 }
 
 export async function getChannelVods(channel, { limit = 20 } = {}) {
@@ -450,7 +462,7 @@ export async function pageClips({
 				page = await fetchPage(cursor);
 				break;
 			} catch (error) {
-				if (error.status !== 429) throw error;
+				if (!mayPass(error) || (error.status !== 429 && collected.length === 0)) throw error;
 				if (attempt < rateLimitWaits.length) {
 					await wait(rateLimitWaits[attempt]);
 					continue;
@@ -462,7 +474,7 @@ export async function pageClips({
 					);
 				}
 				onLimit?.(
-					`Kick stopped answering after ${pages} pages (HTTP 429, too many requests): ${collected.length} clips were listed and the rest were not reached. Running the same command later skips what is saved.`
+					`Kick stopped answering after ${pages} pages (${whyRefused(error)}): ${collected.length} clips were listed and the rest were not reached. Running the same command later skips what is saved.`
 				);
 				return collected;
 			}
@@ -527,7 +539,7 @@ export function normalizeClip(clip, channelName) {
 	return {
 		kind: 'clip',
 		id: clip.id,
-		title: clip.title?.trim() || 'Untitled clip',
+		title: plainTitle(clip.title) || 'Untitled clip',
 		channel: channelName || clip.channel?.slug || 'kick',
 		startTime: utcTime(clip.created_at),
 		durationSec: Number(clip.duration) || null,
@@ -543,7 +555,7 @@ export function normalizeLive(live, channel) {
 	return {
 		kind: 'live',
 		id: String(live.id),
-		title: live.session_title?.trim() || 'Untitled stream',
+		title: plainTitle(live.session_title) || 'Untitled stream',
 		channel,
 		startTime: utcTime(live.created_at),
 		durationSec: null,
@@ -666,11 +678,14 @@ async function clipWithVariants(clip) {
  * changes next.
  */
 export async function getClip(id) {
+	let unanswered = null;
 	try {
 		const data = await getJson(`${WEB_API}/clips/${encodeURIComponent(id)}`, { headers: WEB_HEADERS });
 		if (data?.data?.playback_url) return normalizeClip(data.data, data.data.channel?.slug);
-	} catch {
-		// Fall through to the old endpoint, which says plainly when there is no clip.
+	} catch (err) {
+		// The old endpoint says plainly when there is no clip, but it knows only the
+		// older ones.
+		if (err.status !== 404) unanswered = err;
 	}
 
 	let data;
@@ -682,6 +697,7 @@ export async function getClip(id) {
 	const clip = data?.clip ?? data;
 
 	if (!clip || (!clip.clip_url && !clip.video_url)) {
+		if (unanswered) throw unanswered;
 		throw new UserFacingError(`Clip ${id} has no downloadable video.`, 'It may have been deleted, or the id is mistyped.');
 	}
 

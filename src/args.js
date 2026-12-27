@@ -520,9 +520,16 @@ function checkLiveOptions(options) {
 /**
  * The ways of choosing a range that contradict each other. --length is an end
  * by another name, and --chapter is a whole range, so either beside the options
- * it stands in for would leave one of them quietly ignored.
+ * it stands in for would leave one of them quietly ignored. So would --json
+ * beside --qualities.
  */
 function checkRangeOptions(options) {
+	if (options.qualities && options.json) {
+		throw new UserFacingError(
+			'--qualities prints a plain list, so it cannot be combined with --json.',
+			'--json alone has them too, under "availableQualities".'
+		);
+	}
 	if (options.length != null && options.to != null) {
 		throw new UserFacingError(
 			'--length and --to both say where to stop; use one of them.',

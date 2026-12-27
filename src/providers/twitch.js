@@ -1,6 +1,6 @@
 import { PERIOD_MS, selectClips } from '../batch.js';
-import { postJson } from '../http.js';
-import { UserFacingError } from '../util.js';
+import { mayPass, postJson, whyRefused } from '../http.js';
+import { plainTitle, UserFacingError } from '../util.js';
 
 /**
  * Twitch, read through the same GraphQL API its own web player uses.
@@ -156,7 +156,7 @@ function normalizeVod(video, channelFallback) {
 	return {
 		kind: 'vod',
 		id: video.id,
-		title: video.title?.trim() || 'Untitled stream',
+		title: plainTitle(video.title) || 'Untitled stream',
 		channel: video.owner?.login || channelFallback || 'twitch',
 		startTime: video.publishedAt || null,
 		durationSec: Number(video.lengthSeconds) || null,
@@ -247,7 +247,7 @@ export function chaptersFromMoments(moments, lengthSeconds) {
 			if (videoEnd != null) durationSec = Math.min(durationSec, videoEnd - startSec);
 
 			return {
-				title: node.details?.game?.displayName || node.description || node.details?.game?.name || 'Untitled',
+				title: plainTitle(node.details?.game?.displayName || node.description || node.details?.game?.name) || 'Untitled',
 				startSec,
 				durationSec,
 			};
@@ -315,7 +315,7 @@ function normalizeClip(clip, channelFallback) {
 	return {
 		kind: 'clip',
 		id: clip.slug,
-		title: clip.title?.trim() || 'Untitled clip',
+		title: plainTitle(clip.title) || 'Untitled clip',
 		channel: clip.broadcaster?.login || channelFallback || 'twitch',
 		startTime: clip.createdAt || null,
 		durationSec: Number(clip.durationSeconds) || null,
@@ -580,6 +580,7 @@ export async function windowClips({
 	const crowded = [];
 	let requests = 0;
 	let stopped = null;
+	let refusal = '';
 	const filters = { sort, minViews, since, limit };
 
 	const ask = async (from, to) => {
@@ -589,7 +590,7 @@ export async function windowClips({
 				requests += 1;
 				return await fetchWindow(from, to);
 			} catch (error) {
-				if (error.status !== 429) throw error;
+				if (!mayPass(error) || (error.status !== 429 && found.size === 0)) throw error;
 				if (attempt < rateLimitWaits.length) {
 					await wait(rateLimitWaits[attempt]);
 					continue;
@@ -600,6 +601,7 @@ export async function windowClips({
 						'Wait a few minutes and run the same command again.'
 					);
 				}
+				refusal = whyRefused(error);
 				return null;
 			}
 		}
@@ -650,8 +652,10 @@ export async function windowClips({
 	await visit(Math.floor(start / CLIP_BUCKET_MS), Math.ceil(end / CLIP_BUCKET_MS));
 
 	if (stopped === 'refused') {
+		// Whatever was not looked into may hold clips that belong before these.
 		onLimit?.(
-			`Twitch stopped answering after ${requests} requests (HTTP 429, too many requests): ${found.size} clips were listed and the rest were not reached. Running the same command later skips what is saved.`
+			`Twitch stopped answering after ${requests} requests (${refusal}): ${found.size} clips were listed and the rest were not reached. Running the same command later skips what is saved.`,
+			{ always: true }
 		);
 	}
 	if (crowded.length) {
@@ -728,7 +732,7 @@ export function normalizeLive(user, token) {
 	return {
 		kind: 'live',
 		id: String(stream.id),
-		title: stream.title?.trim() || 'Untitled stream',
+		title: plainTitle(stream.title) || 'Untitled stream',
 		channel: login,
 		startTime: stream.createdAt || null,
 		durationSec: null,
