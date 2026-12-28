@@ -1,5 +1,36 @@
 # Changelog
 
+## 4.24.1
+
+- **A disk that fills up in the last moment no longer ends in "Saved".** ffmpeg can
+  say all is well when only the index of the MP4 did not fit: the file did not
+  play, and the pieces were already removed. Now it is an error and they are kept.
+- **A cut or a `--split` part of a Facebook video that lost its last seconds** to a
+  dropped connection is an error, not a finished part. Up to 15 s could be missing.
+- **A live recording carried on later says what it missed also when it begins with
+  an advert**, or when the playlist has only dates and no numbers.
+- **A recording that lost its end in a power cut goes back to the last whole piece**
+  it still has. It went on in the middle of one, without a word. With
+  `--from-start` the rest is fetched again; otherwise what is gone is reported.
+- **A live piece that only trickles in is given up on.** One very slow answer held
+  up the whole recording for as long as it lasted.
+- **Ctrl+C no longer waits up to half a minute for a site that does not answer**
+  while `--live` looks for the stream again or `--wait` asks whether it is on.
+- **A lock left from before the computer was restarted is no longer in the way** on
+  Linux, whatever program has its process number now.
+- **The picker is no longer garbled by a fairly long title**, which could swallow
+  the start of the next line, and does not leave copies of its header behind in a
+  narrow terminal.
+- **A clip saved with `--clips --all` keeps its whole id in the name.** A long title
+  cut it off; now the title is what gets shorter. Clips already saved are still
+  recognised.
+- **`--batch` refuses `--clips`, `--since`, `--sort`, `--period` and `--min-views`**
+  instead of ignoring them.
+- **`~` works in `--output=~/...` and `--batch=~/...`**, and `--output` with only a
+  folder is refused: it saved a hidden file named `.mp4`.
+- **No colour codes in a log** made with `2>file`, and zsh offers `--chapter` again
+  after the first one.
+
 ## 4.24.0
 
 - **`--split chapters` carries on when the stream has grown**, as a split by time

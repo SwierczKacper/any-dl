@@ -29,7 +29,7 @@ export const OPTIONS = [
 	{ name: '--from', value: 'time', description: 'start at this position, e.g. 00:12:30' },
 	{ name: '--to', value: 'time', description: 'stop at this position, e.g. 01:45:00' },
 	{ name: '--length', value: 'time', description: 'stop this long after --from, e.g. 90s, 15m or 00:01:30' },
-	{ name: '--chapter', value: 'name', description: 'only the chapter (game) whose title contains name' },
+	{ name: '--chapter', value: 'name', repeatable: true, description: 'only the chapter (game) whose title contains name' },
 	{ name: '--clips', description: 'work on the clips of a channel instead of its VODs' },
 	{ name: '--list', short: '-l', description: 'list the VODs or clips of a channel and exit' },
 	{ name: '--limit', short: '-n', value: 'n', description: 'how many entries to list, or to take with --all' },
@@ -407,6 +407,12 @@ export function parseArgs(words) {
 		}
 	}
 
+	if (options.output && (/[\\/]$/.test(options.output) || options.output === '~')) {
+		throw new UserFacingError(
+			`--output names a file, and ${options.output} is a folder.`,
+			'Choose the folder with --dir, or add a file name.'
+		);
+	}
 	if (options.output && options.outputTemplate) {
 		throw new UserFacingError(
 			'--output and --output-template both name the file; use one of them.',
@@ -563,6 +569,20 @@ function checkRangeOptions(options) {
  * fetched rather than half-done item by item.
  */
 function checkBulkOptions(options) {
+	for (const [flag, set] of [
+		['--clips', options.clips],
+		['--since', options.since != null],
+		['--sort', options.sort != null],
+		['--period', options.period != null],
+		['--min-views', options.minViews > 0],
+	]) {
+		if (set && options.batch) {
+			throw new UserFacingError(
+				`${flag} does not apply to --batch.`,
+				"It chooses from a channel's list; every line of the file is downloaded."
+			);
+		}
+	}
 	if (options.since && !options.all && !options.clips) {
 		throw new UserFacingError(
 			'--since applies to --all, or to a channel\'s clips.',

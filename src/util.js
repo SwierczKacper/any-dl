@@ -197,7 +197,11 @@ export function normalizeTitle(title, maxLength = 90) {
 	return clean || 'untitled';
 }
 
-function expandHome(path, platform) {
+/**
+ * "~" as the home folder. A shell leaves it as it is in "--output=~/x", and does
+ * not touch it in quotes either.
+ */
+export function expandHome(path, platform = process.platform) {
 	if (path === '~') return homedir();
 	if (path.startsWith('~/')) return join(homedir(), path.slice(2));
 	// Neither cmd nor PowerShell expands "~" for a program, so on Windows it

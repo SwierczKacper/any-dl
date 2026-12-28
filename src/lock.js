@@ -47,6 +47,16 @@ const MACHINE = (() => {
 	}
 })();
 
+// Pids begin again at every start of the computer, so after a power cut the one in
+// a lock may be anything by now. Linux names each start; elsewhere only the pid is left.
+const BOOT = (() => {
+	try {
+		return readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() || null;
+	} catch {
+		return null;
+	}
+})();
+
 // Locks that lockedByAnother() has found to be leftovers.
 const leftovers = new Map();
 
@@ -109,6 +119,8 @@ async function isHeld(holder, path, watching) {
 	if (holder == null) return false;
 	if (held.has(path)) return true;
 	if (holder.host != null && holder.host !== MACHINE) return isTouched(path, watching);
+	// From before the computer was started again: whatever has that pid now is another program.
+	if (holder.boot && BOOT && holder.boot !== BOOT) return false;
 	return holder.pid !== process.pid && isRunning(holder.pid);
 }
 
@@ -133,7 +145,7 @@ export async function lockedByAnother(outputPath, watching = {}) {
 async function writeLock(path, id) {
 	const handle = await open(path, 'wx');
 	try {
-		await handle.writeFile(`${JSON.stringify({ pid: process.pid, host: MACHINE, id, startedAt: new Date().toISOString() })}\n`);
+		await handle.writeFile(`${JSON.stringify({ pid: process.pid, host: MACHINE, boot: BOOT ?? undefined, id, startedAt: new Date().toISOString() })}\n`);
 	} finally {
 		await handle.close();
 	}

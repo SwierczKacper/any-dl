@@ -232,6 +232,12 @@ export function createLiveTracker({ lastLiveSeq = null, lastPdt = null } = {}) {
 	let lastSeq = null;
 	let liveSeq = lastLiveSeq;
 	let pdtEnd = lastPdt;
+	// A new session whose first broadcast piece is still to come: what went by
+	// before it is told by that piece, however many adverts come first.
+	let between = true;
+	// Carried on from an earlier run, which was away for as long as the dates say.
+	// While this one runs they only show that the broadcaster was.
+	let away = true;
 	// Segment URLs seen from this playlist session. They tell a media sequence
 	// that steps back because a load-balanced CDN answered from an edge a few
 	// seconds behind the last one (nothing new) from a genuinely new session, and
@@ -259,6 +265,7 @@ export function createLiveTracker({ lastLiveSeq = null, lastPdt = null } = {}) {
 		/** A new playlist session: its media sequence says nothing about the last one's. */
 		newSession() {
 			lastSeq = null;
+			between = true;
 			seen = new Set();
 		},
 
@@ -278,6 +285,7 @@ export function createLiveTracker({ lastLiveSeq = null, lastPdt = null } = {}) {
 				// Otherwise a sequence that went backwards is a new session, whatever
 				// the caller thinks.
 				lastSeq = null;
+				between = true;
 				renumbered = true;
 			}
 
@@ -297,14 +305,20 @@ export function createLiveTracker({ lastLiveSeq = null, lastPdt = null } = {}) {
 			}
 
 			// What slipped past unseen. Within a session the media sequence says it
-			// exactly; across sessions only the broadcast's own numbering can.
-			let missedSegments = 0;
-			if (sameSession) {
-				missedSegments = Math.max(0, firstSeq - lastSeq - 1);
-			} else if (liveSeq != null && fresh[0]?.liveSeq != null) {
-				missedSegments = Math.max(0, fresh[0].liveSeq - liveSeq - 1);
-			}
+			// exactly; across sessions only the broadcast's own numbering can, or between
+			// two runs the dates in a playlist that has none.
 			const average = segments.reduce((total, s) => total + s.seconds, 0) / segments.length;
+			let missedSeconds = 0;
+			const first = fresh[0];
+			if (between && first && liveSeq != null && first.liveSeq != null) {
+				missedSeconds = Math.max(0, first.liveSeq - liveSeq - 1) * average;
+			} else if (between && away && first && pdtEnd != null && first.pdt != null) {
+				const gap = (first.pdt - pdtEnd) / 1000;
+				if (gap > first.seconds / 2) missedSeconds = gap;
+			} else if (sameSession) {
+				missedSeconds = Math.max(0, firstSeq - lastSeq - 1) * average;
+			}
+			if (first) between = away = false;
 
 			lastSeq = segments.at(-1).seq;
 			const last = fresh.at(-1);
@@ -314,7 +328,7 @@ export function createLiveTracker({ lastLiveSeq = null, lastPdt = null } = {}) {
 				if (last.pdt != null) pdtEnd = last.pdt + last.seconds * 1000;
 			}
 
-			return { fresh, adverts, missedSeconds: missedSegments * average, changed: added.length > 0 };
+			return { fresh, adverts, missedSeconds, changed: added.length > 0 };
 		},
 
 		/** What a later run needs to carry on without repeating anything. */
@@ -373,6 +387,8 @@ export function createArchiveReader({ next = 0, source = null, lastPdt = null, e
 		 * piece: five requests for what one can bring would be wasteful.
 		 */
 		pending(playlist, limit) {
+			// Another recording just begun: where to carry on is not known until it lists something.
+			if (playlist.segments.length === 0) return [];
 			if (opened !== source) {
 				next = positionIn(playlist);
 				source = opened;
@@ -456,6 +472,12 @@ export function patienceMs(playlist) {
 // needs to append to it rather than start again. Written after the data it
 // describes, as the VOD path's resume state is.
 const STATE_VERSION = 1;
+// The record says where the last pieces end, and now and then an earlier one.
+// After a power cut the file can be missing what the system had not yet put on
+// the disk: half a minute of writing as a rule, which is hours of video while a
+// recording from the start is catching up.
+const MARKS_KEPT = 60;
+const EVERY_SO_MANY_KEPT = 100;
 
 export function liveStatePath(target) {
 	return `${target}.live`;
@@ -592,12 +614,27 @@ export async function recordLive({
 	const now = deps.now ?? Date.now;
 	expectManyListeners(signal);
 
-	const previous = append ? await readLiveState(target) : null;
+	let previous = append ? await readLiveState(target) : null;
 	let bytes = 0;
+	let marks = [];
+	let lost = 0;
 	if (previous) {
-		// Anything past the recorded size is a segment cut short; the record is
-		// written after the data, so it never claims more than the file holds.
+		// Anything past the recorded size is a segment cut short. The record is
+		// written after the data, but a power cut can take the data and leave the
+		// record: then the file goes back to the last whole piece it still has, and
+		// so does the position, for the rest to be fetched again or counted as missed.
 		const size = (await stat(target).catch(() => ({ size: 0 }))).size;
+		marks = Array.isArray(previous.marks) ? previous.marks : [];
+		if (size < (previous.bytes ?? 0)) {
+			marks = marks.filter((mark) => mark.bytes <= size);
+			if (marks.length > 0) {
+				previous = { ...previous, ...marks.at(-1) };
+			} else {
+				// Nothing says where a piece ends any more.
+				lost = (previous.seconds ?? 0) * (1 - size / previous.bytes);
+				previous = { ...previous, seconds: (previous.seconds ?? 0) - lost };
+			}
+		}
 		bytes = Math.min(size, previous.bytes ?? 0);
 		if (size !== bytes) await truncate(target, bytes);
 	} else {
@@ -664,6 +701,7 @@ export async function recordLive({
 			missedSeconds: missedSeconds - missedSince,
 			...((clock || previous?.clock) && { clock: clock?.state() ?? previous.clock }),
 			...(archive ? archive.snapshot() : position),
+			marks,
 		};
 		try {
 			await writeFile(`${target}.tmp`, JSON.stringify(record));
@@ -730,6 +768,13 @@ export async function recordLive({
 		return 'ok';
 	};
 
+	/** Note where the file has got to, once a piece is in it and the position is past it. */
+	const mark = () => {
+		marks.push({ bytes, seconds, segments, missedSeconds: missedSeconds - missedSince, ...(clock && { clock: clock.state() }), ...(archive ? archive.snapshot() : position) });
+		const old = marks.at(-1 - MARKS_KEPT);
+		if (old && old.segments % EVERY_SO_MANY_KEPT !== 0) marks.splice(-1 - MARKS_KEPT, 1);
+	};
+
 	const addPiece = async (piece, data) => {
 		clock?.fix(data, seconds, apart || piece.discontinuity);
 		await addToFile(data);
@@ -757,6 +802,8 @@ export async function recordLive({
 
 	const heartbeat = setInterval(report, 500);
 	heartbeat.unref?.();
+
+	missed(lost, 'lost');
 
 	try {
 		while (!signal?.aborted) {
@@ -947,6 +994,7 @@ export async function recordLive({
 					await addPiece(piece, results[index].buffer);
 				}
 				archive.done(piece);
+				if (ready !== 'missing') mark();
 				changed = true;
 			}
 
@@ -962,7 +1010,9 @@ export async function recordLive({
 	 * false when recording has to stop: aborted, or a change of format.
 	 */
 	async function writeSegments(fresh, withinMs) {
-		const results = await fetchAll(fresh, concurrency, (segment) => fetchSegment(segment.url, signal, null, null, { withinMs }));
+		// Fetched together they share the line, and each takes that much longer.
+		const giveUpMs = 2 * withinMs * Math.min(concurrency, fresh.length);
+		const results = await fetchAll(fresh, concurrency, (segment) => fetchSegment(segment.url, signal, null, null, { withinMs, giveUpMs }));
 		if (signal?.aborted) return false;
 
 		for (const [index, segment] of fresh.entries()) {
@@ -986,6 +1036,7 @@ export async function recordLive({
 			}
 			await addPiece(segment, result.buffer);
 			passed(segment);
+			mark();
 		}
 
 		await saveState();

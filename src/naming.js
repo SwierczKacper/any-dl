@@ -1,11 +1,11 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 
-import { isPartTitle, keyFromUrl } from './batch.js';
+import { BULK_CLIP_TEMPLATE, isPartTitle, keyFromUrl } from './batch.js';
 import { readMp4Tags } from './mp4tags.js';
 import { registryPath } from './parts.js';
 import { formatDate } from './ui.js';
-import { NAME_MAX_BYTES, normalizeTitle, sanitizeFilename, truncateBytes, UserFacingError } from './util.js';
+import { expandHome, NAME_MAX_BYTES, normalizeTitle, sanitizeFilename, truncateBytes, UserFacingError } from './util.js';
 
 /**
  * Where a download lands, relative to the output directory.
@@ -118,6 +118,23 @@ function fieldValues(media, { provider, quality } = {}) {
 }
 
 /**
+ * A bulk clip's name with the title shortened when it would otherwise be cut
+ * before the end of the id: the id is what tells two of them apart. Not for a
+ * template of the user's own, whose unfinished downloads are found by the name
+ * they were started under.
+ */
+function withWholeId(fill, title, id) {
+	const full = fill(title);
+	if (!id) return full;
+	if (sanitizeFilename(full, SEGMENT_MAX).includes(id)) return full;
+	for (let length = title.length - 1; length > 0; length -= 1) {
+		const shorter = fill(sanitizeFilename(title, length, ''));
+		if (sanitizeFilename(shorter, SEGMENT_MAX) === sanitizeFilename(shorter, Infinity, '', Infinity)) return shorter;
+	}
+	return full;
+}
+
+/**
  * Expand a template into a relative path such as "xqc/2026-08-07 - Title.mp4".
  *
  * Folder separators come only from the template itself; each component is then
@@ -133,7 +150,8 @@ export function expandTemplate(template, media, context = {}) {
 		.split(SEPARATOR)
 		.map((segment) => {
 			if (!segment.trim()) return '';
-			const expanded = segment.replace(FIELD_PATTERN, (_, name) => cleanValue(values[name]));
+			const fill = (title) => segment.replace(FIELD_PATTERN, (_, name) => (name === 'title' ? title : cleanValue(values[name])));
+			const expanded = withWholeId(fill, cleanValue(values.title), template === BULK_CLIP_TEMPLATE && cleanValue(values.id));
 			// A component left with nothing but whitespace and punctuation once its
 			// fields came out empty is dropped rather than named "video".
 			if (!/[\p{L}\p{N}]/u.test(expanded)) return '';
@@ -289,6 +307,9 @@ function listDirSafe(dir) {
  */
 export function outputName(media, { output = null, template = null, provider = null, quality = null } = {}) {
 	if (template) return expandTemplate(template, media, { provider, quality });
-	if (output) return output.toLowerCase().endsWith('.mp4') ? output : `${output}.mp4`;
+	if (output) {
+		const path = expandHome(output);
+		return path.toLowerCase().endsWith('.mp4') ? path : `${path}.mp4`;
+	}
 	return buildFilename(media);
 }

@@ -403,7 +403,10 @@ function runFfmpeg({ ffmpegPath, url, sound, soundFrom, output, durationSec, fro
 				resolve({ output, interrupted: true, seconds: writtenSeconds });
 				return;
 			}
-			if (code === 0) {
+			// Some versions exit 0 when the disk fills up while the index of the MP4 is
+			// written, which comes last: all the video is there, and nothing plays it.
+			const unfinished = code === 0 && /Error writing trailer|No space left on device/i.test(stderrTail.join(''));
+			if (code === 0 && !unfinished) {
 				resolve({ output, interrupted: false, seconds: writtenSeconds });
 				return;
 			}
@@ -425,7 +428,7 @@ function runFfmpeg({ ffmpegPath, url, sound, soundFrom, output, durationSec, fro
 
 			reject(
 				new UserFacingError(
-					signal ? `ffmpeg was killed by ${signal}.` : `ffmpeg failed (exit code ${code}).`,
+					signal ? `ffmpeg was killed by ${signal}.` : unfinished ? 'ffmpeg could not finish the MP4.' : `ffmpeg failed (exit code ${code}).`,
 					detail || undefined
 				)
 			);
@@ -451,9 +454,12 @@ const REMUX_TOLERANCE_RATIO = 0.01;
  * checking because ffmpeg exits 0 on a short read — a concurrent run truncating
  * the pieces mid-remux produced a part missing half an hour of video and
  * reported success, with the length as the only trace.
+ *
+ * `exact` is for a cut out of the middle of a video read straight from its
+ * address: there is more after it, so no listing can be to blame.
  */
-export function remuxFellShort(writtenSeconds, expectedSeconds) {
+export function remuxFellShort(writtenSeconds, expectedSeconds, { exact = false } = {}) {
 	if (!(expectedSeconds > 0)) return false;
-	const tolerance = Math.max(REMUX_TOLERANCE_SECONDS, expectedSeconds * REMUX_TOLERANCE_RATIO);
+	const tolerance = exact ? Math.min(2, expectedSeconds / 2) : Math.max(REMUX_TOLERANCE_SECONDS, expectedSeconds * REMUX_TOLERANCE_RATIO);
 	return (writtenSeconds ?? 0) + tolerance < expectedSeconds;
 }

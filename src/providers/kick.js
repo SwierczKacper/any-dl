@@ -325,10 +325,10 @@ export function normalizeVod(entry, channelName) {
 }
 
 /** Kick's numeric channel id, which the web API wants in place of the slug. */
-async function channelId(channel) {
+async function channelId(channel, { signal } = {}) {
 	let data;
 	try {
-		data = await kickApi(`/v2/channels/${encodeURIComponent(channel)}`);
+		data = await kickApi(`/v2/channels/${encodeURIComponent(channel)}`, { signal });
 	} catch (err) {
 		if (err.status !== 404) throw err;
 	}
@@ -338,8 +338,8 @@ async function channelId(channel) {
 	return data.id;
 }
 
-async function listVods(id) {
-	const data = await getJson(`${WEB_API}/channels/${id}/videos`, { headers: WEB_HEADERS });
+async function listVods(id, { signal } = {}) {
+	const data = await getJson(`${WEB_API}/channels/${id}/videos`, { headers: WEB_HEADERS, signal });
 	return listingOf(data?.data, 'VODs');
 }
 
@@ -580,11 +580,11 @@ export function normalizeLive(live, channel) {
  *
  * The browser half is a parameter so the choice can be tested without one.
  */
-export async function kickApi(path, { viaBrowser = fetchJson, chromePath = findChrome } = {}) {
+export async function kickApi(path, { viaBrowser = fetchJson, chromePath = findChrome, signal } = {}) {
 	try {
-		return await getJson(`${API_BASE}${path}`, { headers: { 'User-Agent': WEB_HEADERS['User-Agent'] }, timeout: 15_000 });
+		return await getJson(`${API_BASE}${path}`, { headers: { 'User-Agent': WEB_HEADERS['User-Agent'] }, timeout: 15_000, signal });
 	} catch (err) {
-		if (err.status === 404) throw err;
+		if (err.status === 404 || signal?.aborted) throw err;
 		if (err.status != null && err.status !== 403 && err.status !== 429) throw err;
 		if (!chromePath()) {
 			if (err.status == null) throw err;
@@ -610,10 +610,10 @@ export async function kickApi(path, { viaBrowser = fetchJson, chromePath = findC
  * takes a slug — its playback endpoint wants the broadcast's own id, which is
  * what this would have to look up first.
  */
-export async function getLive(channel) {
+export async function getLive(channel, { signal } = {}) {
 	let body;
 	try {
-		body = await kickApi(`/v2/channels/${encodeURIComponent(channel)}/livestream`);
+		body = await kickApi(`/v2/channels/${encodeURIComponent(channel)}/livestream`, { signal });
 	} catch (err) {
 		if (err.status === 404 || /not found/i.test(err.message)) {
 			throw new UserFacingError(`Channel "${channel}" not found on Kick.`, 'Check the spelling — the channel name is what appears in the URL.');
@@ -650,7 +650,7 @@ const SAME_BROADCAST_MS = 5 * 60_000;
  */
 export async function getLiveArchive(media, waiting = {}) {
 	const startedAt = parseTimestamp(media.startTime)?.getTime();
-	const running = (await listVods(await channelId(media.channel))).find((entry) => {
+	const running = (await listVods(await channelId(media.channel, waiting), waiting)).find((entry) => {
 		if (!entry.id || !entry.is_live) return false;
 		const listedAt = parseTimestamp(entry.start_time)?.getTime();
 		return !startedAt || !listedAt || Math.abs(listedAt - startedAt) < SAME_BROADCAST_MS;
