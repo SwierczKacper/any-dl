@@ -207,6 +207,9 @@ before it becomes anything more than a line in this section.
   listed length runs a few seconds ahead of what can be fetched. If the finished
   VOD has to the second the length listed when the last part was saved, a later
   run sees nothing new and does not look for the rest.
+- **The last half second of a Facebook video split with `--split` can stay out.**
+  Its length is rounded to a second, and the last part ends there. A whole
+  download runs to the real end.
 - **Closing up a break in fragmented MP4 knows one kind of clock.** Only `tfdt` is
   put right (`src/fragments.js`). ffmpeg goes by a `sidx` where a piece has one,
   so such a piece would keep its standstill; none seen from Twitch had one.

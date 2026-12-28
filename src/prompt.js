@@ -19,22 +19,34 @@ const graphemes = new Intl.Segmenter();
 
 const columnsOf = (character) => (NO_WIDTH.test(character) ? 0 : WIDE.test(character) ? 2 : 1);
 
+const COLOUR_CODE = /(\x1b\[[\d;]*m)/;
+
 /**
- * Cut a raw (uncoloured) string so a rendered line never wraps. Only line
- * breaks and tabs are flattened — runs of spaces are load-bearing, since
- * callers use them to align columns.
+ * Cut a string so a rendered line never wraps. Only line breaks and tabs are
+ * flattened — runs of spaces are load-bearing, since callers use them to align
+ * columns. Colour codes take no columns and are all kept, so that whatever is
+ * switched on before the cut is switched off after it.
  */
 export function fit(text, reserved = 4) {
 	const max = Math.max(20, terminalWidth() - reserved);
 	const flat = String(text).replace(/[\r\n\t]+/g, ' ');
 	let columns = 0;
 	let short = '';
-	for (const { segment } of graphemes.segment(flat)) {
-		columns += columnsOf(segment);
-		if (columns > max) return `${short}…`;
-		if (columns < max) short += segment;
+	for (const [i, text] of flat.split(COLOUR_CODE).entries()) {
+		if (i % 2 === 1) {
+			short += text;
+			continue;
+		}
+		if (columns > max) continue;
+		for (const { segment } of graphemes.segment(text)) {
+			columns += columnsOf(segment);
+			if (columns < max) short += segment;
+			if (columns <= max) continue;
+			short += '…';
+			break;
+		}
 	}
-	return flat;
+	return columns > max ? short : flat;
 }
 
 /**
@@ -88,7 +100,7 @@ export function select({ message, choices, pageSize = 8, actions = [] }) {
 			if (index >= offset + pageSize) offset = index - pageSize + 1;
 
 			const hints = ['↑/↓ move', 'Enter select', ...actions.map((action) => action.hint), 'q quit'];
-			const lines = [`${c.cyan('?')} ${c.bold(message)} ${c.gray(`— ${hints.join(', ')}`)}`];
+			const lines = [fit(`${c.cyan('?')} ${c.bold(message)} ${c.gray(`— ${hints.join(', ')}`)}`, 1)];
 
 			choices.slice(offset, offset + pageSize).forEach((choice, i) => {
 				const active = offset + i === index;

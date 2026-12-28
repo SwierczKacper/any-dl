@@ -173,9 +173,10 @@ function grownFrom(recorded, signature) {
  * and throws to refuse it: an error with `final` set is not tried again, and its
  * `reason` is passed on. `finalStatuses` are HTTP statuses a retry cannot help.
  * `withinMs` is for a piece that others wait behind while they go out of reach: it
- * is not tried again when that could take longer.
+ * is not tried again when that could take longer, and one that is still trickling
+ * in after `giveUpMs` is given up on.
  */
-export async function fetchSegment(url, signal, onBytes, byteRange = null, { check = null, finalStatuses = [], withinMs = null } = {}) {
+export async function fetchSegment(url, signal, onBytes, byteRange = null, { check = null, finalStatuses = [], withinMs = null, giveUpMs = withinMs && 2 * withinMs } = {}) {
 	let lastError;
 	const headers = { 'User-Agent': USER_AGENT };
 	if (byteRange) headers.Range = `bytes=${byteRange.offset}-${byteRange.offset + byteRange.length - 1}`;
@@ -205,6 +206,14 @@ export async function fetchSegment(url, signal, onBytes, byteRange = null, { che
 		signal?.addEventListener('abort', forward, { once: true });
 		let stalled = false;
 		let stallTimer = null;
+		let overdue = false;
+		const overdueTimer =
+			giveUpMs == null
+				? null
+				: setTimeout(() => {
+						overdue = true;
+						controller.abort();
+					}, Math.max(started + giveUpMs - Date.now(), 0));
 		const touch = () => {
 			clearTimeout(stallTimer);
 			stallTimer = setTimeout(() => {
@@ -291,11 +300,13 @@ export async function fetchSegment(url, signal, onBytes, byteRange = null, { che
 		} catch (error) {
 			onBytes?.(-received);
 			if (signal?.aborted) throw error;
+			if (overdue) error = new Error(`not all there after ${Math.round((Date.now() - started) / 1000)} s`);
 			lastError = stalled ? new Error(`nothing arrived for ${stallMs >= 1000 ? `${Math.round(stallMs / 1000)} s` : `${stallMs} ms`}`) : error;
 			if (lastError.final || (withinMs != null && Date.now() - started + wait + stallMs > withinMs)) break;
 			if (attempt < ATTEMPTS - 1) await sleep(wait, signal);
 		} finally {
 			clearTimeout(stallTimer);
+			clearTimeout(overdueTimer);
 			signal?.removeEventListener('abort', forward);
 		}
 	}

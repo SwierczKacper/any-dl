@@ -102,7 +102,7 @@ test('a file that lost its end keeps what was put right before', async () => {
 	const first = [playlist([[0, 100], [1, 131.5, BREAK], [2, 133.5], [3, 135.5]])];
 	const second = [playlist([[4, 137.5]], { ended: true })];
 	const { starts } = await record([first, second], { cut: fragment(0).length });
-	assert.deepEqual(starts, [100, 102, 104, 108]);
+	assert.deepEqual(starts, [100, 102, 104, 106]);
 });
 
 test('a playlist that starts its numbering anew is a break too', async () => {

@@ -1222,7 +1222,7 @@ and three events of their own:
 | Event | Fields | When |
 | --- | --- | --- |
 | `advert` | `seconds` | after each advert left out, with its length |
-| `missed` | `seconds`, `reason` | after each stretch that could not be fetched; `reason` is `window` (it left the playlist before it could be fetched, as after a lost connection) or `failed` (a piece kept failing) |
+| `missed` | `seconds`, `reason` | after each stretch that could not be fetched; `reason` is `window` (it left the playlist before it could be fetched, as after a lost connection), `failed` (a piece kept failing) or `lost` (recorded by an earlier run, but gone from the file, as after a power cut) |
 | `waiting` | `provider`, `channel`, `nextCheckSec` | with `--wait`, once before each check while the channel is not live, or its stream cannot be opened yet |
 
 When the recording stops, it is combined into the MP4 with `combining` lines as

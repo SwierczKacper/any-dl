@@ -225,6 +225,8 @@ function fishText(text) {
 function zshScript(options, providers) {
 	const specs = options.map((option) => {
 		const names = option.short ? [option.short, option.name] : [option.name];
+		// zsh offers an option once unless told that it can be given again.
+		const again = option.repeatable ? '*' : '';
 		const exclusion = option.short ? `'(${names.join(' ')})'` : '';
 		const description = zshText(option.description);
 		let tail = '';
@@ -243,7 +245,7 @@ function zshScript(options, providers) {
 		const body = `[${description}]${tail}`;
 		return option.short
 			? `\t\t${exclusion}{${spelled.join(',')}}'${body}'`
-			: `\t\t'${spelled[0]}${body}'`;
+			: `\t\t'${again}${spelled[0]}${body}'`;
 	});
 
 	return `#compdef ${COMMAND}

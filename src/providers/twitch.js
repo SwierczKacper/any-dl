@@ -126,11 +126,11 @@ function parseUrl(rawUrl) {
 	throw new UserFacingError(`Could not tell what this link points at: ${rawUrl}`);
 }
 
-async function gql(query, variables) {
+async function gql(query, variables, { signal } = {}) {
 	const body = await postJson(
 		GQL_ENDPOINT,
 		{ query, variables },
-		{ headers: { 'Client-ID': CLIENT_ID } }
+		{ headers: { 'Client-ID': CLIENT_ID }, signal }
 	);
 
 	const failure = body?.errors?.[0]?.message;
@@ -750,7 +750,7 @@ export function normalizeLive(user, token) {
  * VOD one. Twitch issues the token whether or not the channel is live, so the
  * stream itself is what says whether there is anything to record.
  */
-export async function getLive(channel) {
+export async function getLive(channel, { signal } = {}) {
 	const data = await gql(
 		`query ($login: String!) {
 			user(login: $login) {
@@ -759,7 +759,8 @@ export async function getLive(channel) {
 			}
 			streamPlaybackAccessToken(channelName: $login, ${LIVE_TOKEN_PARAMS}) { value signature }
 		}`,
-		{ login: channel }
+		{ login: channel },
+		{ signal }
 	);
 
 	if (!data.user) {
@@ -780,17 +781,16 @@ export async function getLive(channel) {
  * adverts in it. A subscriber-only one is refused by usher with a 403 when the
  * playlist is asked for, or by the token here.
  */
-export async function getLiveArchive(media) {
-	const data = await gql(`query ($login: String!) { user(login: $login) { stream { id archiveVideo { id } } } }`, {
-		login: media.channel,
-	});
+export async function getLiveArchive(media, { signal } = {}) {
+	const data = await gql(`query ($login: String!) { user(login: $login) { stream { id archiveVideo { id } } } }`, { login: media.channel }, { signal });
 	const stream = data.user?.stream;
 	if (!stream?.archiveVideo?.id || String(stream.id) !== String(media.id)) return null;
 
 	const id = stream.archiveVideo.id;
 	const { videoPlaybackAccessToken: token } = await gql(
 		`query ($id: ID!) { videoPlaybackAccessToken(id: $id, ${TOKEN_PARAMS}) { value signature } }`,
-		{ id }
+		{ id },
+		{ signal }
 	);
 	return token ? masterUrlFor(id, token) : null;
 }

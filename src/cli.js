@@ -691,6 +691,9 @@ async function combine({
 	return result;
 }
 
+// A cut this close to the listed end may reach past the real one.
+const LISTED_TOO_LONG_SECONDS = 15;
+
 /**
  * Fetch one range into one file, and report what came of it.
  *
@@ -959,7 +962,8 @@ async function fetchRange({
 		const inFile = readMp4Tags(outputPath)?.durationSec;
 		const written = inFile > 0 ? Math.min(result.seconds, inFile) : result.seconds;
 		const whole = from == null && to == null;
-		const short = whole ? !holdsWholeItem(written, expected) : remuxFellShort(result.seconds, expected);
+		const inTheMiddle = to != null && media.durationSec > 0 && to <= media.durationSec - LISTED_TOO_LONG_SECONDS;
+		const short = whole ? !holdsWholeItem(written, expected) : remuxFellShort(result.seconds, expected, { exact: inTheMiddle });
 		// One Kick clip in 75 was listed as three minutes and is served as 44 s.
 		const served = short && whole ? await servedSeconds(sourceUrl, signal) : null;
 		if (served != null && served < expected && holdsWholeItem(written, served)) {
@@ -2378,7 +2382,7 @@ export async function waitForLive(provider, channel, options, { wait = sleep } =
 	const open = async (media, signal = null) => {
 		const archive = options.fromStart ? await findLiveArchive(provider, media, { wait, signal }) : null;
 		if (signal?.aborted) return null;
-		return { media, archive, variants: archive ?? (await getVariants(media.masterUrl)) };
+		return { media, archive, variants: archive ?? (await getVariants(media.masterUrl, { signal })) };
 	};
 	let refused = 0;
 	const notYet = (err) => {
@@ -2423,9 +2427,10 @@ export async function waitForLive(provider, channel, options, { wait = sleep } =
 
 			let live = null;
 			try {
-				live = await provider.getLive(channel);
+				live = await provider.getLive(channel, { signal: controller.signal });
 				if (!live) refused = 0;
 			} catch (err) {
+				if (controller.signal.aborted) return null;
 				// A failed check is not a reason to give up hours of waiting: the
 				// network drops, a site has a bad minute. The next round tries again.
 				if (!(err instanceof UserFacingError)) throw err;
@@ -2486,7 +2491,7 @@ export async function findLiveArchive(provider, media, { wait = sleep, signal = 
 		let worthAsking = (Date.now() - Date.parse(media.startTime ?? '')) / 1000 < ARCHIVE_EXPECTED_WITHIN_SECONDS;
 		try {
 			const masterUrl = await provider.getLiveArchive?.(media, { onWait: info, signal });
-			if (masterUrl) return await getVariants(masterUrl);
+			if (masterUrl) return await getVariants(masterUrl, { signal });
 			why = 'the site offers none, as when a channel keeps no VODs';
 		} catch (err) {
 			if (signal?.aborted) return null;
@@ -2545,6 +2550,9 @@ function makeLiveReporter(mode) {
 		if (event.type === 'advert-start') return 'Advert running — leaving it out.';
 		if (event.type === 'advert-end') return `Back to the broadcast after ${formatDuration(event.seconds)} of adverts.`;
 		if (event.type === 'missed') {
+			if (event.why === 'lost') {
+				return `About ${formatDuration(event.seconds)} recorded earlier is no longer in the file, as after a power cut, and is missing from the recording.`;
+			}
 			return event.why === 'failed'
 				? `A piece of ${event.seconds.toFixed(1)} s could not be fetched and is missing from the recording.`
 				: `${formatDuration(event.seconds)} of the broadcast passed before it could be fetched and is missing from the recording.`;
@@ -2774,13 +2782,13 @@ async function recordAndSave({ media, provider, options, variant, outputPath, ap
 		result = await recordLive({
 			playlistUrl: variant.url,
 			reopen: async () => {
-				const again = await provider.getLive(media.channel);
+				const again = await provider.getLive(media.channel, { signal });
 				if (!again || String(again.id) !== String(media.id)) return null;
 				if (fromStart) {
 					const masterUrl = await provider.getLiveArchive(again, { signal, onWait: info });
-					return masterUrl ? sameVariant(await getVariants(masterUrl), variant).url : variant.url;
+					return masterUrl ? sameVariant(await getVariants(masterUrl, { signal }), variant).url : variant.url;
 				}
-				return sameVariant(await getVariants(again.masterUrl), variant).url;
+				return sameVariant(await getVariants(again.masterUrl, { signal }), variant).url;
 			},
 			target: partPath,
 			broadcast: media.id,

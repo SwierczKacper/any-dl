@@ -69,8 +69,9 @@ export function parseMasterPlaylist(text, masterUrl) {
 	return variants.sort((a, b) => b.bandwidth - a.bandwidth || (b.height ?? 0) - (a.height ?? 0));
 }
 
-export async function getVariants(masterUrl) {
+export async function getVariants(masterUrl, { signal } = {}) {
 	const text = await getText(masterUrl, {
+		signal,
 		hint: 'The video may have been pruned, made private, or restricted to subscribers.',
 	});
 	return parseMasterPlaylist(text, masterUrl);

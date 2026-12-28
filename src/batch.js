@@ -4,7 +4,7 @@ import { basename, dirname, join } from 'node:path';
 import { readMp4Tags } from './mp4tags.js';
 import { checkPlan, numberedRegisters, planParts, registerCovers, registryPath, wellFormedRegister } from './parts.js';
 import { chainStretches, parseQuality, parseStretch, stretchCovers, stretchSeconds } from './stretch.js';
-import { parseTimestamp, UserFacingError } from './util.js';
+import { expandHome, parseTimestamp, UserFacingError } from './util.js';
 
 /**
  * The pieces of --batch and --all that do not touch the network: reading the
@@ -41,7 +41,7 @@ function decodeText(bytes) {
 export function readBatchList(path, { readStdin = () => readFileSync(0) } = {}) {
 	let text;
 	try {
-		text = decodeText(path === '-' ? readStdin() : readFileSync(path));
+		text = decodeText(path === '-' ? readStdin() : readFileSync(expandHome(path)));
 	} catch (error) {
 		throw new UserFacingError(
 			`Could not read the batch file ${path}: ${error.code === 'ENOENT' ? 'no such file' : error.message}`

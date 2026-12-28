@@ -1,7 +1,8 @@
 import { parseTimestamp } from './util.js';
 
+// Everything coloured goes to stderr; stdout is for programs and stays plain.
 const useColor =
-	process.stdout.isTTY && !process.env.NO_COLOR && process.env.TERM !== 'dumb';
+	process.stderr.isTTY && !process.env.NO_COLOR && process.env.TERM !== 'dumb';
 
 const wrap = (open, close) => (text) =>
 	useColor ? `\x1b[${open}m${text}\x1b[${close}m` : String(text);
